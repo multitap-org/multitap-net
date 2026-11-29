@@ -238,6 +238,25 @@ static void test_list_pages()
     check(net_share_read_list_result(out, size, &id, &status, &got_start, &total, &page) && page.size() == 1 &&
               page[0].kind == NetShareKind::folder && page[0].name == "ROMS",
           "unknown kind read as a folder");
+    // Names no path of ours could carry come back empty, in their place
+    // (review 2026-11-29, share A14).
+    std::vector<NetShareEntry> hostile;
+    const char* hostile_names[] = {"fine.gba", "a/b", "..", "x\\y", "Zelda: Link.gba", "tab\there", "trail.", "NUL", "ok"};
+    for (size_t i = 0; i < sizeof(hostile_names) / sizeof(hostile_names[0]); i++)
+    {
+        NetShareEntry entry;
+        entry.name = hostile_names[i];
+        hostile.push_back(entry);
+    }
+    size = net_share_write_list_result(out, sizeof(out), 25, NetShareStatus::ok, &hostile, 0);
+    bool kept = net_share_read_list_result(out, size, &id, &status, &got_start, &total, &page) &&
+                page.size() == hostile.size() && total == hostile.size();
+    for (size_t i = 0; kept && i < page.size(); i++)
+    {
+        bool safe = i == 0 || i == hostile.size() - 1;
+        kept = safe ? page[i].name == hostile[i].name : page[i].name.empty();
+    }
+    check(kept, "unsafe names in a listing read with no name, the others as they are");
     one[0].kind = NetShareKind::screenshots;
     one[0].name = "SCREENSHOTS";
     size = net_share_write_list_result(out, sizeof(out), 24, NetShareStatus::ok, &one, 0);

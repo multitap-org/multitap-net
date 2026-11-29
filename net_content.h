@@ -104,7 +104,8 @@ struct NetContentCore
 // Shared with net_share_folders.h: the same rules for every path a device sends.
 
 // One part of a virtual path, before it goes near the disk: not "", "." or
-// "..", no '\\', ':' or control characters, no trailing '.' or ' ' and no
+// "..", no '/', '\\', ':' or control characters (a '/' can't come out of
+// net_content_split_path, but a name a device lists can have one), no trailing '.' or ' ' and no
 // Windows device name (CON, PRN, AUX, NUL, COM1-9, LPT1-9, any case, with or
 // without an extension): Windows would open another file or a device.
 bool net_content_part_is_safe(const std::string* part);

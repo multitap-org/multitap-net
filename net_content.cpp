@@ -75,7 +75,7 @@ bool net_content_part_is_safe(const std::string* part)
     for (size_t i = 0; i < part->size(); i++)
     {
         uint8_t c = static_cast<uint8_t>((*part)[i]);
-        if (c < 0x20 || c == 0x7F || c == '\\' || c == ':')
+        if (c < 0x20 || c == 0x7F || c == '\\' || c == ':' || c == '/')
         {
             return false;
         }

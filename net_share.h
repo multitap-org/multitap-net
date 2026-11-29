@@ -111,7 +111,8 @@ struct NetShareEntry
 // Writers return the size, 0 if `capacity` is too small. Readers are false
 // unless the payload is exactly that message (texts without NUL bytes, at
 // most NET_WIRE_TEXT_MAX bytes, statuses known; an unknown kind reads as
-// NetShareKind::folder).
+// NetShareKind::folder; a list entry whose name isn't a safe path part,
+// net_content_part_is_safe, reads with an empty name: callers skip those).
 
 size_t net_share_write_list_request(uint8_t* out, size_t capacity, uint32_t id, uint32_t start, const char* path);
 bool   net_share_read_list_request(const uint8_t* data, size_t size, uint32_t* id, uint32_t* start,

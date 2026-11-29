@@ -82,7 +82,10 @@ static void handle_list_result(NetShareClient* client, const uint8_t* data, size
     }
     for (size_t i = 0; i < client->page.size(); i++)
     {
-        client->list_entries.push_back(client->page[i]);
+        if (!client->page[i].name.empty())   // empty: unsafe, see net_share_read_list_result
+        {
+            client->list_entries.push_back(client->page[i]);
+        }
     }
     // In 64 bits: start + page can't wrap and restart the listing. A next
     // below `total` fits 32 bits.

@@ -2,6 +2,7 @@
 
 #include <cstring>
 
+#include "net_content.h"
 #include "net_wire.h"
 
 // The message's type byte and id.
@@ -118,6 +119,14 @@ bool net_share_read_list_result(const uint8_t* data, size_t size, uint32_t* id, 
         entry.size = net_wire_get_u64(&reader);
         entry.mtime = net_wire_get_u64(&reader);
         net_wire_get_text(&reader, &entry.name);
+        if (!net_content_part_is_safe(&entry.name))
+        {
+            // A name the other side lists that no path of ours could carry
+            // ("a/b", "..", a ':' ...; review 2026-11-29, share A14): it
+            // keeps its place in the page (the page arithmetic counts it) but
+            // with no name, and the client drops it.
+            entry.name.clear();
+        }
         entries->push_back(entry);
     }
     return net_wire_done(&reader);
