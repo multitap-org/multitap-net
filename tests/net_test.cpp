@@ -17,6 +17,11 @@
 #include <vector>
 
 #include <enet.h>
+#ifdef _WIN32
+#include <direct.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "net_discovery.h"
 #include "net_host.h"
@@ -1007,6 +1012,16 @@ static void test_trust_files(const char* folder)
     check(saved.devices.size() == 2, "the merged list is saved");
 }
 
+// Removes an empty folder (std::remove only does on POSIX).
+static void remove_folder(const char* path)
+{
+#ifdef _WIN32
+    _rmdir(path);
+#else
+    rmdir(path);
+#endif
+}
+
 // A paired-devices file that is there but can't be read (a folder stands in
 // for it: opening it fails) is not an empty list (review 2026-11-29, access
 // A7): the copy in memory stays, nothing is saved over it (a save, even a
@@ -1015,6 +1030,7 @@ static void test_unreadable_trust(const char* folder)
 {
     std::string path = std::string(folder) + "/unreadable_devices.cfg";
     std::remove(path.c_str());
+    remove_folder(path.c_str());   // what an earlier run that failed may have left
     NetTrust list;
     uint8_t key[NET_KEY_SIZE] = {7};
     net_trust_add(&list, key, "Ana");
@@ -1042,7 +1058,7 @@ static void test_unreadable_trust(const char* folder)
     check(net_trust_generation() == generation, "and nothing is saved over the file");
     check(!access->trust_readable && !client->trust_readable, "they remember it was unreadable");
 
-    std::remove(path.c_str());
+    remove_folder(path.c_str());
     NetTrust back;
     net_trust_add(&back, key, "Ana");
     check(net_trust_save(&back, path.c_str()), "the file is back");
