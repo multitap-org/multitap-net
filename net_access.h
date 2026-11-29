@@ -17,8 +17,9 @@
 // a code first (net_access_show_code): any device that asks while it's shown
 // pairs with that code and its grants, without a request.
 // Only authorized peers' messages reach the frontend, and only the ones their
-// capabilities cover (net_pairing.h: the message type says the capability it
-// needs): the stored grant ∩ what we offer ∩ what the device uses. A paired
+// capabilities cover, on every channel (net_pairing.h: the message type says
+// the capability it needs; input takes pad packets, files share chunks,
+// stream nothing from a client): the stored grant ∩ what we offer ∩ what the device uses. A paired
 // device's name, kind and build follow it at every connection, and it says
 // what it grants us (grant), stored as `granted`.
 //
