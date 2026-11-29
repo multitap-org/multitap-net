@@ -133,7 +133,10 @@ bool   net_guest_read_port(const uint8_t* data, size_t size, uint8_t* port);
 // A game's file name as a card title: "Teenage Mutant Ninja Turtles IV (USA)
 // [!]" -> "Teenage Mutant Ninja Turtles IV" (groups in () and [] dropped,
 // spaces tidied, cut to NET_GUEST_MAX_TITLE bytes at a UTF-8 boundary, no
-// control characters). `out` holds NET_GUEST_MAX_TITLE + 1 bytes.
+// control characters). A name that is nothing but groups keeps their words:
+// "[BIOS] (World)" -> "BIOS World". Only a name with no text at all gives
+// "": the caller says what it runs then (the core's name). `out` holds
+// NET_GUEST_MAX_TITLE + 1 bytes.
 void net_guest_title_clean(const char* name, char* out);
 
 // The beacon's card upload body: card key, title, PNG (PROTOCOL.md); no PNG

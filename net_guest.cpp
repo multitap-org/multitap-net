@@ -456,54 +456,72 @@ bool net_guest_read_port(const uint8_t* data, size_t size, uint8_t* port)
 // The card
 // ---------------------------------------------------------------------------
 
-void net_guest_title_clean(const char* name, char* out)
+// `name` as a title's text: control characters and runs of spaces / '_' as
+// one space, nothing hanging at the end. Groups in () and [] are dropped, or
+// with `keep_groups` only their brackets (the words inside stay).
+static void title_text(const char* name, bool keep_groups, std::vector<char>* text)
 {
-    // Groups dropped, control characters and runs of spaces / '_' as one space.
-    std::vector<char> text;
+    text->clear();
     int32_t depth_round = 0;
     int32_t depth_square = 0;
     for (size_t i = 0; name[i] != '\0'; i++)
     {
         char c = name[i];
+        bool bracket = false;
         if (c == '(')
         {
             depth_round++;
-            continue;
+            bracket = true;
         }
-        if (c == '[')
+        else if (c == '[')
         {
             depth_square++;
-            continue;
+            bracket = true;
         }
-        if (c == ')' && depth_round > 0)
+        else if (c == ')' && depth_round > 0)
         {
             depth_round--;
-            continue;
+            bracket = true;
         }
-        if (c == ']' && depth_square > 0)
+        else if (c == ']' && depth_square > 0)
         {
             depth_square--;
+            bracket = true;
+        }
+        if (bracket && !keep_groups)
+        {
             continue;
         }
-        if (depth_round > 0 || depth_square > 0)
+        if (!bracket && !keep_groups && (depth_round > 0 || depth_square > 0))
         {
             continue;
         }
         uint8_t byte = static_cast<uint8_t>(c);
-        bool space = c == ' ' || c == '_' || c == '\t' || byte < 0x20 || byte == 0x7f;
+        bool space = bracket || c == ' ' || c == '_' || c == '\t' || byte < 0x20 || byte == 0x7f;
         if (space)
         {
-            if (!text.empty() && text.back() != ' ')
+            if (!text->empty() && text->back() != ' ')
             {
-                text.push_back(' ');
+                text->push_back(' ');
             }
             continue;
         }
-        text.push_back(c);
+        text->push_back(c);
     }
-    while (!text.empty() && (text.back() == ' ' || text.back() == '-' || text.back() == ','))
+    while (!text->empty() && (text->back() == ' ' || text->back() == '-' || text->back() == ','))
     {
-        text.pop_back();
+        text->pop_back();
+    }
+}
+
+void net_guest_title_clean(const char* name, char* out)
+{
+    std::vector<char> text;
+    title_text(name, false, &text);
+    if (text.empty())
+    {
+        // Nothing but groups ("[BIOS] (World)"): their words are the name.
+        title_text(name, true, &text);
     }
     // Cut at NET_GUEST_MAX_TITLE bytes, at a UTF-8 boundary.
     size_t used = text.size() < NET_GUEST_MAX_TITLE ? text.size() : NET_GUEST_MAX_TITLE;
@@ -519,11 +537,6 @@ void net_guest_title_clean(const char* name, char* out)
         out[i] = text[i];
     }
     out[used] = '\0';
-    // A name that was nothing but groups: keep something.
-    if (used == 0)
-    {
-        std::snprintf(out, NET_GUEST_MAX_TITLE + 1, "%s", "A game");
-    }
 }
 
 bool net_guest_card_body(const NetGuestLink* link, const char* title, const uint8_t* png, size_t png_size,
