@@ -587,6 +587,13 @@ bool net_share_finish_put(const char* part, const char* target, uint64_t mtime)
     }
     if (mtime != 0)
     {
+        // The date comes from the other side (put_request, get_ready): a huge
+        // one overflows the file clock's 64-bit count in host_fs_set_mtime
+        // (signed overflow, review 2026-11-29, share A13). Clamped to 2100.
+        if (mtime > NET_SHARE_MTIME_MAX)
+        {
+            mtime = NET_SHARE_MTIME_MAX;
+        }
         host_fs_set_mtime(target, mtime);   // a date that can't be set isn't worth failing the copy
     }
     return true;

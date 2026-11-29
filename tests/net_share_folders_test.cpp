@@ -9,6 +9,7 @@
 // Exit code 0 = all checks passed. Each failure is printed.
 
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -267,6 +268,12 @@ int main(int argc, char** argv)
           "finished: part renamed");
     check(host_fs_file_info(target.c_str(), &file_size, &mtime) && file_size == 4 && mtime == 1600000000,
           "finished file has its size and date");
+    check(net_share_begin_put(&folders, "roms/gba/Late.gba", 4, 0, 0, &target, &part, &offset) == NetShareStatus::ok,
+          "a put with a date from the far future");
+    write_text(&part, "LATE");
+    check(net_share_finish_put(part.c_str(), target.c_str(), UINT64_MAX) &&
+              host_fs_file_info(target.c_str(), &file_size, &mtime) && mtime == NET_SHARE_MTIME_MAX,
+          "a date past the limit is clamped, not overflowed");
     check(net_share_begin_put(&folders, "roms/gba/Bad.gba", 4, 0, 0, &target, &part, &offset) == NetShareStatus::ok,
           "another put");
     write_text(&part, "BAD!");

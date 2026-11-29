@@ -96,8 +96,13 @@ NetShareStatus net_share_begin_put(const NetShareFolders* folders, const char* p
 // (the space can't be read). A get asks again once the host says the size.
 NetShareStatus net_share_check_space(const char* part, uint64_t file_size, uint64_t already);
 
+// The latest date a file is given (seconds since 1970, the start of 2100):
+// what the other side sends is clamped to it.
+constexpr uint64_t NET_SHARE_MTIME_MAX = 4102444800ull;
+
 // The whole file arrived and its hash matched: the part replaces the target
-// and takes `mtime` (0 = leave the date it has). False (logged) if the
+// and takes `mtime` (0 = leave the date it has, above NET_SHARE_MTIME_MAX
+// it is NET_SHARE_MTIME_MAX). False (logged) if the
 // rename failed; the part is then left for a later try.
 bool net_share_finish_put(const char* part, const char* target, uint64_t mtime);
 
