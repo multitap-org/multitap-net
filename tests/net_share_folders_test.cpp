@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -26,6 +27,7 @@
 #include "net_share_folders.h"
 #include "net_share_client.h"
 #include "net_share_host.h"
+#include "net_share_link.h"
 
 static int g_failures = 0;
 
@@ -507,6 +509,41 @@ int main(int argc, char** argv)
     net_share_host_progress(&share_host, 4, &share_progress);
     check(share_progress.id == 0, "a device that lost SHARE has its copy stopped");
     net_share_host_stop(&share_host);
+
+    // The presence lookup doesn't remember a name that didn't resolve
+    // (review 2026-11-29, transport A7): its first round is at once, then it
+    // waits NET_SHARE_LINK_PRESENCE_SECONDS; the name stays unset so the next
+    // round looks it up again. The final dot keeps a search domain from
+    // completing it (a wildcard one would resolve it). (Fails before the fix when DNS answers within
+    // the time given here, as it does offline.)
+    if (net_init())
+    {
+        NetShareLink* presence_link = new NetShareLink();
+        NetKeypair presence_identity;
+        net_keypair_generate(&presence_identity);
+        NetDeviceInfo presence_info;
+        net_device_info_set_name(&presence_info, "Presence test");
+        std::string presence_devices = base + "/presence_devices.cfg";
+        net_share_link_set_beacon(presence_link, "no-such-host.invalid.");
+        check(net_share_link_start(presence_link, &presence_identity, &presence_info, presence_devices.c_str()),
+              "the link starts");
+        bool asked = false;
+        for (int i = 0; i < 100 && !asked; i++)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            presence_link->lock.lock();
+            asked = presence_link->presence_next > 0.0;   // the first round started
+            presence_link->lock.unlock();
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        presence_link->lock.lock();
+        check(asked && presence_link->presence_name.empty() && presence_link->presence_count == 0,
+              "a beacon name that didn't resolve isn't remembered (it is looked up again next round)");
+        presence_link->lock.unlock();
+        net_share_link_stop(presence_link);
+        delete presence_link;
+        net_shutdown();
+    }
 
     if (g_failures == 0)
     {
