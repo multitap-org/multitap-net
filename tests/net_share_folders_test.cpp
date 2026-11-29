@@ -23,6 +23,7 @@
 #include "net_content.h"
 #include "net_link.h"
 #include "net_share_folders.h"
+#include "net_share_client.h"
 #include "net_share_host.h"
 
 static int g_failures = 0;
@@ -390,6 +391,39 @@ int main(int argc, char** argv)
               !has_entry(&entries, "innocent.txt"),
           "and left out of the listing");
 #endif
+
+    // The client holds the host to the size it listed (review 2026-11-29,
+    // share A4): get_ready with another size ends the copy, with the same one
+    // the copy goes on.
+    NetShareClient share_client;
+    net_share_client_start(&share_client, &folders);
+    uint8_t wire[NET_LINK_MAX_PAYLOAD];
+    NetChannel wire_channel = NetChannel::control;
+    uint32_t get_ids[2] = {0, 0};
+    uint64_t get_sizes[2] = {99, 10};
+    for (int i = 0; i < 2; i++)
+    {
+        get_ids[i] = net_share_client_copy(&share_client, false, i == 0 ? "roms/gba/Liar.gba" : "roms/gba/Honest.gba",
+                                           "roms/x.gba", 10, 0, 0);
+        check(net_share_client_take(&share_client, true, wire, sizeof(wire), &wire_channel) > 0, "the get is asked");
+        size_t ready = net_share_write_get_ready(wire, sizeof(wire), get_ids[i], NetShareStatus::ok, get_sizes[i], 0);
+        check(net_share_client_handle(&share_client, wire, ready), "get_ready is the share's");
+        if (i == 0)
+        {
+            check(share_client.done.size() == 1 && share_client.done[0].status == NetShareStatus::failed &&
+                      share_client.step == NetShareClientStep::idle,
+                  "a host that says another size than it listed: the copy fails");
+            size_t cancel = net_share_client_take(&share_client, true, wire, sizeof(wire), &wire_channel);
+            check(cancel > 0 && wire[0] == static_cast<uint8_t>(NetShareMessage::cancel), "and is told to stop");
+        }
+        else
+        {
+            check(share_client.done.size() == 1 && share_client.step == NetShareClientStep::copying,
+                  "the listed size goes on");
+        }
+    }
+    net_share_client_disconnected(&share_client);
+    net_share_client_stop(&share_client);
 
     // The host's handler serves only a device with SHARE, not a guest, on the
     // channel the message belongs to (review 2026-11-29, access A1). The

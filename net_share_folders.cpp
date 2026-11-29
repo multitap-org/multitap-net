@@ -561,6 +561,24 @@ NetShareStatus net_share_begin_put(const NetShareFolders* folders, const char* p
     return NetShareStatus::ok;
 }
 
+NetShareStatus net_share_check_space(const char* part, uint64_t file_size, uint64_t already)
+{
+    std::string path = part;
+    size_t slash = path.rfind('/');
+    std::string folder = slash == std::string::npos ? std::string(".") : path.substr(0, slash == 0 ? 1 : slash);
+    uint64_t free_bytes = 0;
+    if (!host_fs_free_space(folder.c_str(), &free_bytes))
+    {
+        return NetShareStatus::failed;
+    }
+    uint64_t needed = file_size > already ? file_size - already : 0;
+    if (free_bytes < needed || free_bytes - needed < FREE_SPACE_MARGIN)
+    {
+        return NetShareStatus::no_space;
+    }
+    return NetShareStatus::ok;
+}
+
 bool net_share_finish_put(const char* part, const char* target, uint64_t mtime)
 {
     if (!host_fs_rename(part, target))

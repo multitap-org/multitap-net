@@ -179,6 +179,22 @@ static void handle_get_ready(NetShareClient* client, const uint8_t* data, size_t
         status = NetShareStatus::failed;   // the file got shorter than our part: can't be its beginning
         client->cancel_due = true;
     }
+    // What the host says now is not what we listed and checked the room for
+    // (review 2026-11-29, share A4): a host could list 1 byte and then stream
+    // a terabyte into our disk. The size must be the listed one, and the
+    // room is checked again for it, with the margin.
+    if (status == NetShareStatus::ok && file_size != client->current.size)
+    {
+        host_log(LogLevel::warning, "Network: share: the host's get_ready says %llu bytes, listed %llu: refused",
+                 static_cast<unsigned long long>(file_size), static_cast<unsigned long long>(client->current.size));
+        status = NetShareStatus::failed;
+        client->cancel_due = true;
+    }
+    if (status == NetShareStatus::ok)
+    {
+        status = net_share_check_space(client->part.c_str(), file_size, client->offset);
+        client->cancel_due = status != NetShareStatus::ok;
+    }
     if (status == NetShareStatus::ok &&
         !net_share_engine_receive(&client->engine, id, client->part.c_str(), client->target.c_str(), file_size, mtime,
                                   client->offset))

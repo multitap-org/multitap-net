@@ -91,6 +91,11 @@ NetShareStatus net_share_resolve_get(const NetShareFolders* folders, const char*
 NetShareStatus net_share_begin_put(const NetShareFolders* folders, const char* path, uint64_t file_size,
                                    uint64_t mtime, uint8_t flags, std::string* target, std::string* part, uint64_t* offset);
 
+// The room for `file_size - already` more bytes where `part` is (its folder
+// exists), with the margin net_share_begin_put keeps: ok, no_space, or failed
+// (the space can't be read). A get asks again once the host says the size.
+NetShareStatus net_share_check_space(const char* part, uint64_t file_size, uint64_t already);
+
 // The whole file arrived and its hash matched: the part replaces the target
 // and takes `mtime` (0 = leave the date it has). False (logged) if the
 // rename failed; the part is then left for a later try.
