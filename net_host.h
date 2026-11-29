@@ -54,10 +54,13 @@ constexpr uint32_t NET_MAX_BEACON_QUEUED = 16;   // beacon messages kept between
 // files channel sends 16 KiB chunks, input and stream packets are about 1 KiB.
 // 70 KiB is the headroom NET_RTC_MAX_MESSAGE gives WebRTC. Waiting data is what
 // one peer may have received and not yet had polled (reliable data held for
-// order, fragments being put together): 1 MiB is 16 largest messages, far over
-// the 128 KiB a file copy keeps in flight (NET_SHARE_HOST_PENDING).
+// order, fragments being put together). The same limit holds on the client's
+// side, where the host's stream arrives: one coded frame may be 4.5 MB
+// (NET_STREAM_MAX_CHUNKS, frontends-common) in a burst between two polls, and
+// a limit under it would drop pieces of every large keyframe. 8 MiB holds one
+// with room, and is still a quarter of ENet's default.
 constexpr size_t NET_HOST_MAX_PACKET = 70 * 1024;
-constexpr size_t NET_HOST_MAX_WAITING = 1024 * 1024;
+constexpr size_t NET_HOST_MAX_WAITING = 8 * 1024 * 1024;
 
 enum class NetChannel : uint8_t
 {
