@@ -1333,6 +1333,51 @@ static void test_pairing(const char* folder)
     loop->client_mistypes = 0;
     pump_for(loop, 200);
 
+    // A device waiting with the shown code takes the ticks as they are now,
+    // and ends with the code (review 2026-11-29, access A2 and A3): the user
+    // unticks after it connected; then cancels, or the code is replaced.
+    char first_code[NET_PAIR_CODE_DIGITS + 1];
+    char second_code[NET_PAIR_CODE_DIGITS + 1];
+    loop->client_types = false;
+    for (int round = 0; round < 2; round++)
+    {
+        check(net_access_show_code(&loop->host, NET_CAPS_ALL, first_code), "a code shown for a waiting device");
+        check(net_client_connect(&loop->client, address, true), "a device asks while the code is shown");
+        pump_for(loop, 300);
+        NetAccessPeer* waiting = nullptr;
+        for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+        {
+            if (loop->host.peers[i].shown_code && loop->host.peers[i].state == NetAccessPeerState::requested)
+            {
+                waiting = &loop->host.peers[i];
+            }
+        }
+        check(waiting != nullptr && waiting->grants == (NET_CAP_GAMEPAD | NET_CAP_STREAM),
+              "it waits with the ticks as they were");
+        if (waiting == nullptr)
+        {
+            break;
+        }
+        net_access_set_shown_grants(&loop->host, NET_CAP_GAMEPAD);
+        check(waiting->grants == NET_CAP_GAMEPAD, "the user's new ticks reach the device already waiting");
+        if (round == 0)
+        {
+            net_access_end_code(&loop->host);
+        }
+        else
+        {
+            check(net_access_show_code(&loop->host, NET_CAPS_ALL, second_code), "the code is replaced");
+        }
+        check(waiting->state == NetAccessPeerState::none && !waiting->shown_code,
+              "the pairing that took the old code ends with it");
+        pump_for(loop, 300);
+        check(loop->host.trust.devices.empty(), "nothing was stored for it");
+        net_client_close(&loop->client);
+        pump_for(loop, 300);
+        net_access_end_code(&loop->host);
+    }
+    loop->client_types = true;
+
     // The shown code's time runs out (5 minutes): it's gone.
     loop->host_code_expired = false;
     check(net_access_show_code(&loop->host, NET_CAP_GAMEPAD, shown), "another code shown");

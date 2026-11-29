@@ -8,6 +8,8 @@
 
 static void beacon_refresh_ids(NetAccess* access);
 static void remap_peers(NetAccess* access);
+static void refuse_pairing(NetAccess* access, uint32_t index);
+static NetCaps default_grants(const NetAccess* access, const NetAccessPeer* peer, NetCaps base);
 
 // --- the paired devices: our copy, and changes under the file lock ----------
 
@@ -209,12 +211,39 @@ static void remap_peers(NetAccess* access)
     }
 }
 
+// A pairing in progress that took the shown code (a peer waiting in
+// `requested` or `pairing` with shown_code) ends with that code (review
+// 2026-11-29, access A3): cancelled, expired, replaced or used by another
+// device, the code is gone and so must be what would finish with it, or a
+// device that saw it could still pair with the old ticks for the rest of its
+// request time. Told it was refused; the state goes to none at once so that
+// nothing it sends while the connection closes can finish the pairing.
+static void end_shown_pairings(NetAccess* access)
+{
+    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+    {
+        NetAccessPeer* peer = &access->peers[i];
+        if (!peer->shown_code ||
+            (peer->state != NetAccessPeerState::requested && peer->state != NetAccessPeerState::pairing))
+        {
+            continue;
+        }
+        host_log(LogLevel::info, "Network: the shown code ended: pairing with \"%s\" refused", peer->info.name);
+        crypto_wipe(peer->isk, sizeof(peer->isk));
+        crypto_wipe(peer->code, sizeof(peer->code));
+        peer->shown_code = false;
+        refuse_pairing(access, i);
+        peer->state = NetAccessPeerState::none;
+    }
+}
+
 bool net_access_show_code(NetAccess* access, NetCaps grants, char* code)
 {
     if (!net_pair_code_generate(access->shown_code))
     {
         return false;
     }
+    end_shown_pairings(access);   // those of the code this one replaces
     std::memcpy(code, access->shown_code, NET_PAIR_CODE_DIGITS + 1);
     std::memcpy(access->invite_slot, access->shown_code, NET_PAIR_SLOT_DIGITS);
     access->invite_slot[NET_PAIR_SLOT_DIGITS] = '\0';
@@ -229,6 +258,18 @@ bool net_access_show_code(NetAccess* access, NetCaps grants, char* code)
 void net_access_set_shown_grants(NetAccess* access, NetCaps grants)
 {
     access->shown_grants = grants & access->info.offers;
+    // The pairings already waiting with the shown code take the ticks as they
+    // are now (review 2026-11-29, access A2): the user unticks SETTINGS after
+    // a device connected, and the device must not be stored with the old ones.
+    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+    {
+        NetAccessPeer* peer = &access->peers[i];
+        if (peer->shown_code &&
+            (peer->state == NetAccessPeerState::requested || peer->state == NetAccessPeerState::pairing))
+        {
+            peer->grants = default_grants(access, peer, access->shown_grants);
+        }
+    }
 }
 
 void net_access_end_code(NetAccess* access)
@@ -238,6 +279,7 @@ void net_access_end_code(NetAccess* access)
     crypto_wipe(access->shown_code, sizeof(access->shown_code));
     std::memset(access->invite_slot, 0, sizeof(access->invite_slot));
     access->shown_grants = 0;
+    end_shown_pairings(access);
     if (was)
     {
         beacon_refresh_ids(access);   // and leaves
