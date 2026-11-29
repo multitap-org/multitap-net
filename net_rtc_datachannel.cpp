@@ -529,9 +529,25 @@ bool net_rtc_poll(NetRtc* rtc, NetRtcEvent* event, double now)
         }
         int size = static_cast<int>(rtc->receive.size());
         int result = rtcReceiveMessage(peer->dc[channel], reinterpret_cast<char*>(rtc->receive.data()), &size);
+        if (result == RTC_ERR_TOO_SMALL)
+        {
+            // A message larger than our buffer (up to maxMessageSize, 256 KiB,
+            // while ours is NET_RTC_MAX_MESSAGE): libdatachannel leaves it
+            // queued (rtcReceiveMessage only discards what it copied), so
+            // every later call meets it again and nothing after it on this
+            // channel is ever delivered (review 2026-11-29, transport A3). No
+            // honest peer sends one (the link's largest message fits): this
+            // peer is closed, reported as disconnected like a failed one.
+            host_log(LogLevel::warning, "Network: WebRTC peer %u sent a message of %d bytes (largest %u): closed",
+                     static_cast<unsigned>(peer->index), size, static_cast<unsigned>(NET_RTC_MAX_MESSAGE));
+            teardown(rtc, peer);
+            event->type = NetRtcEventType::disconnected;
+            event->index = peer->index;
+            return true;
+        }
         if (result != RTC_ERR_SUCCESS)
         {
-            continue;   // nothing waiting (or a message larger than ours: dropped by the link anyway)
+            continue;   // nothing waiting
         }
         rtc->receive_cursor = slot + 1;
         if (size <= 0)
