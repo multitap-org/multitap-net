@@ -129,6 +129,7 @@ struct NetAccess
     NetTrust      trust;             // our copy of the paired devices (net_trust.h: shared with the client side)
     std::string   trust_path;
     uint32_t      trust_generation = 0;   // of our copy
+    bool          trust_readable = true;  // the last load of the file worked (else it is never saved over)
     NetDeviceInfo info;              // ours: name (as discovery shows it), kind, offers, uses, build proof
     std::string   name;              // info.name
     NetVerifyBuildFn verify_build = nullptr;

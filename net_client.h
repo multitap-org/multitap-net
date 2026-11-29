@@ -99,6 +99,7 @@ struct NetClient
     NetTrust       trust;                // our copy of the paired devices (net_trust.h: shared with the host side)
     std::string    trust_path;
     uint32_t       trust_generation = 0;
+    bool           trust_readable = true;   // the last load of the file worked (else it is never saved over)
     NetDeviceInfo  info;                 // ours: name (as the host will show it), kind, offers, uses, build proof
     std::string    name;                 // info.name
     NetVerifyBuildFn verify_build = nullptr;

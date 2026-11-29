@@ -87,7 +87,9 @@ struct NetTrust
 // a key that changes every launch would undo every pairing).
 bool net_identity_load_or_create(const char* path, NetKeypair* identity);
 
-// A missing file is an empty list. Malformed sections are logged and skipped.
+// A missing file is an empty list. A file that is there but can't be read
+// returns false and leaves `trust` as it was (never an empty list: saving that
+// would erase every pairing). Malformed sections are logged and skipped.
 bool net_trust_load(NetTrust* trust, const char* path);
 bool net_trust_save(const NetTrust* trust, const char* path);
 

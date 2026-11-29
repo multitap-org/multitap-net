@@ -974,6 +974,53 @@ static void test_trust_files(const char* folder)
     check(saved.devices.size() == 2, "the merged list is saved");
 }
 
+// A paired-devices file that is there but can't be read (a folder stands in
+// for it: opening it fails) is not an empty list (review 2026-11-29, access
+// A7): the copy in memory stays, nothing is saved over it (a save, even a
+// failed one, advances net_trust_generation), and a missing file is still empty.
+static void test_unreadable_trust(const char* folder)
+{
+    std::string path = std::string(folder) + "/unreadable_devices.cfg";
+    std::remove(path.c_str());
+    NetTrust list;
+    uint8_t key[NET_KEY_SIZE] = {7};
+    net_trust_add(&list, key, "Ana");
+    check(net_trust_load(&list, path.c_str()) && list.devices.empty(), "a missing file is an empty list");
+    net_trust_add(&list, key, "Ana");
+    check(net_trust_save(&list, path.c_str()), "a list saved for the next checks");
+    NetDeviceInfo info = make_info("Living room", NetAppKind::piccolo, NET_CAPS_ALL, NET_CAP_SHARE);
+    NetKeypair identity;
+    net_keypair_generate(&identity);
+    NetAccess* access = new NetAccess();
+    NetClient* client = new NetClient();
+    check(net_access_create(access, 0, &info, &identity, path.c_str()), "host created");
+    check(net_client_create(client, &identity, &info, path.c_str()), "client created");
+    check(access->trust.devices.size() == 1 && client->trust.devices.size() == 1, "both read the list");
+
+    std::remove(path.c_str());
+    check(host_fs_make_directories(path.c_str()), "the file is replaced by something unreadable");
+    check(!net_trust_load(&list, path.c_str()) && list.devices.size() == 1, "an unreadable file: false, list kept");
+    uint32_t generation = net_trust_generation();
+    net_access_set_grants(access, 0, NET_CAP_GAMEPAD);
+    net_client_set_grants(client, 0, NET_CAP_SHARE);
+    check(access->trust.devices.size() == 1 && access->trust.devices[0].grants == NET_CAP_GAMEPAD &&
+              client->trust.devices.size() == 1,
+          "the host and the client keep their devices when the load fails");
+    check(net_trust_generation() == generation, "and nothing is saved over the file");
+    check(!access->trust_readable && !client->trust_readable, "they remember it was unreadable");
+
+    std::remove(path.c_str());
+    NetTrust back;
+    net_trust_add(&back, key, "Ana");
+    check(net_trust_save(&back, path.c_str()), "the file is back");
+    net_access_set_grants(access, 0, NET_CAP_STREAM);
+    check(access->trust_readable && net_trust_generation() != generation, "a good load saves again");
+    net_access_destroy(access);
+    net_client_destroy(client);
+    delete access;
+    delete client;
+}
+
 static void test_pairing(const char* folder)
 {
     std::string host_trust = std::string(folder) + "/host_devices.cfg";
@@ -1316,6 +1363,7 @@ int main(int argc, char** argv)
     {
         host_fs_make_directories(argv[1]);
         test_trust_files(argv[1]);
+        test_unreadable_trust(argv[1]);
         test_pairing(argv[1]);
     }
     else

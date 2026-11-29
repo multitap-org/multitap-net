@@ -308,12 +308,22 @@ static bool load_devices(const char* path, std::vector<NetTrustedDevice>* device
 
 bool net_trust_load(NetTrust* trust, const char* path)
 {
-    trust->devices.clear();
     if (!host_fs_exists(path))
     {
+        trust->devices.clear();   // no file: nobody is paired yet
         return true;
     }
-    return load_devices(path, &trust->devices);
+    // A file that is there but can't be read (a sync halfway, permissions) is
+    // not an empty list: the caller's copy stays as it was (review
+    // 2026-11-29, access A7).
+    std::vector<NetTrustedDevice> devices;
+    if (!load_devices(path, &devices))
+    {
+        host_log(LogLevel::error, "Network: could not read the paired devices from %s: list kept as it was", path);
+        return false;
+    }
+    trust->devices.swap(devices);
+    return true;
 }
 
 bool net_trust_save(const NetTrust* trust, const char* path)
