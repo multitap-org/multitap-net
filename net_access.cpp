@@ -683,7 +683,9 @@ static bool guest_may_send(const NetAccess* access, NetChannel channel, const ui
 {
     if (channel == NetChannel::input)
     {
-        return access->guest_level == NetGuestLevel::play;
+        // A pad packet (a type below NET_MESSAGE_FIRST_APP): an application
+        // message here (share requests ...) is not a pad.
+        return access->guest_level == NetGuestLevel::play && net_message_type(data, size) < NET_MESSAGE_FIRST_APP;
     }
     if (channel != NetChannel::control)
     {
@@ -758,11 +760,35 @@ static bool on_message(NetAccess* access, const NetSessionEvent* session_event, 
     bool filled = false;
     if (peer->state == NetAccessPeerState::authorized)
     {
+        // Every channel is gated here, by what a client legitimately sends on
+        // it (review 2026-11-29, access A1): a paired device must not reach,
+        // through a channel nobody checked, what its capabilities don't cover.
+        //   input:   pad and speed-test packets (types below NET_MESSAGE_FIRST_APP,
+        //            told apart from application messages by that first byte),
+        //            GAMEPAD. An application message here (share requests ...)
+        //            belongs on control: dropped.
+        //   stream:  host -> client only; a client never sends on it: dropped.
+        //   files:   share chunks only: a SHARE type (net_message_required_cap
+        //            says SHARE for it), so only a device with SHARE.
+        //   control: below.
         if (session_event->channel == NetChannel::input)
         {
-            // Pad packets need the GAMEPAD grant, like the control messages
-            // need theirs: a device granted only SHARE can't press buttons.
-            if ((effective_caps(access, peer) & NET_CAP_GAMEPAD) == 0)
+            if ((effective_caps(access, peer) & NET_CAP_GAMEPAD) == 0 ||
+                net_message_type(session_event->data, session_event->size) >= NET_MESSAGE_FIRST_APP)
+            {
+                access->dropped_by_access++;
+                return false;
+            }
+        }
+        else if (session_event->channel == NetChannel::stream)
+        {
+            access->dropped_by_access++;
+            return false;
+        }
+        else if (session_event->channel == NetChannel::files)
+        {
+            uint8_t type = net_message_type(session_event->data, session_event->size);
+            if (type < NET_MESSAGE_FIRST_SHARE || !net_caps_allow(effective_caps(access, peer), type))
             {
                 access->dropped_by_access++;
                 return false;

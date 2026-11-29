@@ -224,6 +224,18 @@ bool net_share_host_handle(NetShareHost* share, NetAccess* access, const NetAcce
     {
         return true;   // ours, but not running: dropped
     }
+    // Whatever NetAccess let through, this is the rule for serving files
+    // (review 2026-11-29, access A1): the device must have SHARE now, must not
+    // be a guest (guests have no capabilities, only the stream), and the
+    // message must come on the channel it belongs to: requests, progress,
+    // end, result and cancel on control, chunks on files. Dropped silently
+    // (a flood would flood the log; NetAccess counts what it drops).
+    NetChannel channel = event->data[0] == static_cast<uint8_t>(NetShareMessage::chunk) ? NetChannel::files
+                                                                                        : NetChannel::control;
+    if (event->guest || (event->caps & NET_CAP_SHARE) == 0 || event->channel != channel)
+    {
+        return true;
+    }
     switch (static_cast<NetShareMessage>(event->data[0]))
     {
     case NetShareMessage::list_request:
@@ -246,6 +258,14 @@ bool net_share_host_handle(NetShareHost* share, NetAccess* access, const NetAcce
 
 static void pump_copy(NetShareHost* share, NetShareHostCopy* copy, NetAccess* access, bool streaming)
 {
+    if ((net_access_peer_caps(access, copy->peer) & NET_CAP_SHARE) == 0)
+    {
+        // The device lost FILE TRANSFER while its copy runs (its grant was
+        // taken back, or it unpaired): the copy stops. NetAccess already drops
+        // its chunks; a put keeps its part file as on a disconnect (hidden,
+        // never served, finished or removed by a later put of the same file).
+        net_share_engine_cancel(&copy->engine);
+    }
     for (;;)
     {
         bool may_send = !streaming && net_access_peer_pending(access, copy->peer) < NET_SHARE_HOST_PENDING;

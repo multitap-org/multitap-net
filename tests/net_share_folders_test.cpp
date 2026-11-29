@@ -22,6 +22,7 @@
 #include "host_fs.h"
 #include "net_link.h"
 #include "net_share_folders.h"
+#include "net_share_host.h"
 
 static int g_failures = 0;
 
@@ -324,6 +325,59 @@ int main(int argc, char** argv)
     check(net_share_begin_put(&config_folders, "CONFIG/piccolo.cfg", 1, 0, NET_SHARE_PUT_REPLACE, &target, &part,
                               &offset) == NetShareStatus::not_found,
           "nor the frontend's global settings");
+
+    // The host's handler serves only a device with SHARE, not a guest, on the
+    // channel the message belongs to (review 2026-11-29, access A1). The
+    // test drives net_share_host_handle with events NetAccess would never
+    // make, as the second layer of the rule.
+    NetShareHost share_host;
+    NetAccess share_access;   // not created: no peer is authorized in it
+    net_share_host_start(&share_host);
+    net_share_host_set_folders(&share_host, &paths);
+    uint8_t put[256];
+    size_t put_size = net_share_write_put_request(put, sizeof(put), 7, 10, 0, 0, "roms/gba/handler.gba");
+    NetAccessEvent put_event;
+    put_event.type = NetAccessEventType::message;
+    put_event.data = put;
+    put_event.size = put_size;
+    put_event.channel = NetChannel::control;
+    NetCaps put_caps[5] = {NET_CAPS_ALL & ~NET_CAP_SHARE, NET_CAPS_ALL, NET_CAPS_ALL, NET_CAPS_ALL, NET_CAPS_ALL};
+    bool put_guest[5] = {false, true, false, false, false};
+    NetChannel put_channel[5] = {NetChannel::control, NetChannel::control, NetChannel::input, NetChannel::files,
+                                 NetChannel::control};
+    for (uint32_t i = 0; i < 5; i++)
+    {
+        put_event.peer = i;
+        put_event.caps = put_caps[i];
+        put_event.guest = put_guest[i];
+        put_event.channel = put_channel[i];
+        bool taken = net_share_host_handle(&share_host, &share_access, &put_event);
+        bool running = false;
+        for (uint32_t c = 0; c < NET_SHARE_HOST_MAX_COPIES; c++)
+        {
+            running = running || share_host.copies[c].peer == i;
+        }
+        check(taken, "a share message is the share's, whoever sent it");
+        check(running == (i == 4), "a put runs only for a device with SHARE, not a guest, on control");
+    }
+    // Chunks: right channel and SHARE, or nothing arrives at the copy.
+    uint8_t chunk[NET_SHARE_CHUNK_HEADER + 4];
+    const uint8_t bytes[4] = {1, 2, 3, 4};
+    size_t chunk_size = net_share_write_chunk(chunk, sizeof(chunk), 7, 0, bytes, sizeof(bytes));
+    put_event.data = chunk;
+    put_event.size = chunk_size;
+    put_event.peer = 4;
+    put_event.channel = NetChannel::control;   // chunks belong on files
+    net_share_host_handle(&share_host, &share_access, &put_event);
+    NetShareProgress share_progress;
+    net_share_host_progress(&share_host, 4, &share_progress);
+    check(share_progress.done == 0, "a chunk on the wrong channel isn't written");
+    // The device loses SHARE (this NetAccess has no authorized peer: caps 0):
+    // the next pump stops its copy.
+    net_share_host_pump(&share_host, &share_access, false);
+    net_share_host_progress(&share_host, 4, &share_progress);
+    check(share_progress.id == 0, "a device that lost SHARE has its copy stopped");
+    net_share_host_stop(&share_host);
 
     if (g_failures == 0)
     {

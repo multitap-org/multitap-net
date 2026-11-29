@@ -702,6 +702,7 @@ struct PairLoop
     bool host_got_message = false;
     bool host_got_stream_message = false;
     uint8_t host_last_key[NET_KEY_SIZE] = {};   // the key of the last pad packet's event
+    uint32_t host_messages[NET_CHANNEL_COUNT] = {};   // message events that reached the frontend, per channel
     bool host_got_pad_packet = false;   // an input-channel packet of 2 bytes {5, 'p'} reached the frontend
     bool client_got_message = false;
     bool client_got_caps = false;
@@ -776,6 +777,10 @@ static void pair_pump(PairLoop* loop)
         {
             loop->host_unpaired = true;
             loop->host_unpaired_name = host_event.info.name;
+        }
+        if (host_event.type == NetAccessEventType::message)
+        {
+            loop->host_messages[static_cast<size_t>(host_event.channel)]++;
         }
         if (host_event.type == NetAccessEventType::message && host_event.channel == NetChannel::input &&
             host_event.size == 2 && host_event.data[0] == 5 && host_event.data[1] == 'p')
@@ -1138,6 +1143,64 @@ static void test_pairing(const char* folder)
     check(loop->host_got_pad_packet, "with GAMEPAD: pad packet delivered");
     check(std::memcmp(loop->host_last_key, client_key.public_key, NET_KEY_SIZE) == 0,
           "the message event carries the device's key");
+
+    // Every channel is gated, not only input and control (review 2026-11-29,
+    // access A1). This device uses no SHARE (so its effective caps never
+    // include it), but has GAMEPAD, STREAM and SETTINGS: a share request, a
+    // share chunk and a stream message on input, stream and files are dropped
+    // and counted; on control the share request is, the stream message isn't.
+    const uint8_t share_request[] = {192, 0, 0, 0, 0};
+    const uint8_t share_chunk[] = {198, 0, 0, 0, 0};
+    const uint8_t stream_start[] = {NET_MESSAGE_FIRST_STREAM, 's'};
+    const uint8_t* probes[3] = {share_request, share_chunk, stream_start};
+    const size_t probe_sizes[3] = {sizeof(share_request), sizeof(share_chunk), sizeof(stream_start)};
+    const NetChannel gated[3] = {NetChannel::input, NetChannel::stream, NetChannel::files};
+    pump_for(loop, 100);
+    for (size_t c = 0; c < 3; c++)
+    {
+        for (size_t m = 0; m < 3; m++)
+        {
+            uint32_t before = loop->host.dropped_by_access;
+            uint32_t got = loop->host_messages[static_cast<size_t>(gated[c])];
+            net_client_send(&loop->client, gated[c], probes[m], probe_sizes[m]);
+            pump_for(loop, 100);
+            check(loop->host_messages[static_cast<size_t>(gated[c])] == got && loop->host.dropped_by_access == before + 1,
+                  "no SHARE: a share or stream message on input / stream / files is dropped and counted");
+        }
+    }
+    uint32_t control_before = loop->host_messages[static_cast<size_t>(NetChannel::control)];
+    net_client_send(&loop->client, NetChannel::control, share_request, sizeof(share_request));
+    pump_for(loop, 100);
+    check(loop->host_messages[static_cast<size_t>(NetChannel::control)] == control_before,
+          "no SHARE: a share request on control is dropped");
+
+    // With SHARE (the device now uses it, reconnected): the share request goes
+    // through on control, the chunk on files; on the other channels they still don't.
+    net_client_close(&loop->client);
+    pump_for(loop, 200);
+    NetCaps uses_before = loop->client.info.uses;
+    loop->client.info.uses = NET_CAPS_ALL;
+    result = pair_attempt(loop, address, false);
+    check(result.type == NetClientEventType::ready && (result.caps & NET_CAP_SHARE) != 0, "reconnected with SHARE");
+    pump_for(loop, 100);
+    uint32_t input_before = loop->host_messages[static_cast<size_t>(NetChannel::input)];
+    uint32_t stream_before = loop->host_messages[static_cast<size_t>(NetChannel::stream)];
+    uint32_t files_before = loop->host_messages[static_cast<size_t>(NetChannel::files)];
+    control_before = loop->host_messages[static_cast<size_t>(NetChannel::control)];
+    net_client_send(&loop->client, NetChannel::control, share_request, sizeof(share_request));
+    net_client_send(&loop->client, NetChannel::files, share_chunk, sizeof(share_chunk));
+    net_client_send(&loop->client, NetChannel::files, stream_start, sizeof(stream_start));   // not a share type
+    net_client_send(&loop->client, NetChannel::input, share_request, sizeof(share_request));
+    net_client_send(&loop->client, NetChannel::stream, share_chunk, sizeof(share_chunk));
+    pump_for(loop, 200);
+    check(loop->host_messages[static_cast<size_t>(NetChannel::control)] == control_before + 1,
+          "with SHARE: the share request on control is delivered");
+    check(loop->host_messages[static_cast<size_t>(NetChannel::files)] == files_before + 1,
+          "with SHARE: the chunk on files is delivered, a stream message on files is not");
+    check(loop->host_messages[static_cast<size_t>(NetChannel::input)] == input_before &&
+              loop->host_messages[static_cast<size_t>(NetChannel::stream)] == stream_before,
+          "with SHARE: share messages on input and stream are still dropped");
+    loop->client.info.uses = uses_before;
 
     loop->client_closed = false;
     net_access_remove_device(&loop->host, 0);
