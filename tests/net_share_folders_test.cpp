@@ -20,6 +20,7 @@
 #endif
 
 #include "host_fs.h"
+#include "net_content.h"
 #include "net_link.h"
 #include "net_share_folders.h"
 #include "net_share_host.h"
@@ -325,6 +326,70 @@ int main(int argc, char** argv)
     check(net_share_begin_put(&config_folders, "CONFIG/piccolo.cfg", 1, 0, NET_SHARE_PUT_REPLACE, &target, &part,
                               &offset) == NetShareStatus::not_found,
           "nor the frontend's global settings");
+
+    // Typed names Windows would resolve to a refused file, and device names
+    // (review 2026-11-29, share A1): pure string checks, on every platform.
+    const char* unsafe_names[] = {"net_identity.cfg.", "net_identity.cfg ", "net_identity.cfg. . ", ".", "x ", "CON", "con",
+                                  "Nul.txt", "aux.tar.gz", "COM1", "com9.x", "LPT5", "lpt1 .x", "PRN "};
+    for (size_t i = 0; i < sizeof(unsafe_names) / sizeof(unsafe_names[0]); i++)
+    {
+        std::string name = unsafe_names[i];
+        check(!net_content_part_is_safe(&name), "a trailing dot or space and a device name are refused");
+    }
+    const char* safe_names[] = {"net_identity.cfg", "console.gba", "COM0", "COM10", "LPT", "nullable", "a.b", "Metroid Fusion.gba"};
+    for (size_t i = 0; i < sizeof(safe_names) / sizeof(safe_names[0]); i++)
+    {
+        std::string name = safe_names[i];
+        check(net_content_part_is_safe(&name), "ordinary names are still safe");
+    }
+    check(net_share_resolve_get(&config_folders, "CONFIG/net_identity.cfg.", &real_path, &file_size, &mtime) ==
+              NetShareStatus::refused,
+          "a typed name with a trailing dot is refused before the disk");
+
+    // A games folder that holds the settings folder doesn't serve the files
+    // of this device through its own path (review 2026-11-29, share A2).
+    std::string identity_tmp = config + "/net_identity.cfg.tmp";
+    write_text(&identity_tmp, "half");
+    NetShareFolders holder;
+    NetShareFolderPaths holder_paths;
+    holder_paths.games.push_back(base);
+    net_share_set_folders(&holder, &holder_paths);
+    std::string holder_name = holder.roots.empty() ? std::string() : holder.roots[0].name;
+    check(!holder_name.empty(), "the folder holding the settings is shared as a games folder");
+    check(net_share_resolve_get(&holder, (holder_name + "/config/remaps/mGBA/Metroid Fusion.rmp").c_str(), &real_path,
+                                &file_size, &mtime) == NetShareStatus::ok,
+          "other files of that folder are served");
+    check(net_share_resolve_get(&holder, (holder_name + "/config/net_identity.cfg").c_str(), &real_path, &file_size,
+                                &mtime) == NetShareStatus::not_found,
+          "the identity isn't served through a games folder");
+    check(net_share_resolve_get(&holder, (holder_name + "/config/NET_Identity.CFG").c_str(), &real_path, &file_size,
+                                &mtime) == NetShareStatus::not_found,
+          "nor under another case");
+    check(net_share_resolve_get(&holder, (holder_name + "/config/net_identity.cfg.tmp").c_str(), &real_path,
+                                &file_size, &mtime) == NetShareStatus::not_found &&
+              net_share_resolve_get(&holder, (holder_name + "/config/net_devices.cfg").c_str(), &real_path, &file_size,
+                                    &mtime) == NetShareStatus::not_found,
+          "nor its leftover, nor the paired devices");
+    check(net_share_list(&holder, (holder_name + "/config").c_str(), &entries) == NetShareStatus::ok &&
+              !has_entry(&entries, "net_identity.cfg") && !has_entry(&entries, "net_identity.cfg.tmp") &&
+              !has_entry(&entries, "net_devices.cfg") && has_entry(&entries, "piccolo.cfg") &&
+              has_entry(&entries, "cache"),
+          "and they aren't listed (a folder called cache is)");
+    check(net_share_begin_put(&holder, (holder_name + "/config/net_identity.cfg").c_str(), 1, 0, NET_SHARE_PUT_REPLACE,
+                              &target, &part, &offset) == NetShareStatus::not_found &&
+              net_share_begin_put(&holder, (holder_name + "/config/NET_IDENTITY.cfg").c_str(), 1, 0,
+                                  NET_SHARE_PUT_REPLACE, &target, &part, &offset) == NetShareStatus::not_found,
+          "the identity can't be overwritten through a games folder");
+#if !defined(_WIN32)
+    std::string disguise = config + "/innocent.txt";
+    check(symlink(identity.c_str(), disguise.c_str()) == 0, "a link to the identity made");
+    check(net_share_resolve_get(&holder, (holder_name + "/config/innocent.txt").c_str(), &real_path, &file_size,
+                                &mtime) == NetShareStatus::not_found,
+          "a link to it is judged by the real name, and refused");
+    check(net_share_list(&holder, (holder_name + "/config").c_str(), &entries) == NetShareStatus::ok &&
+              !has_entry(&entries, "innocent.txt"),
+          "and left out of the listing");
+#endif
 
     // The host's handler serves only a device with SHARE, not a guest, on the
     // channel the message belongs to (review 2026-11-29, access A1). The

@@ -144,6 +144,39 @@ static bool config_refused(const NetShareFolders* folders, const NetShareRoot* r
     return false;
 }
 
+// A FILE name that is never served from any root (review 2026-11-29, share
+// A2): what config_refused hides in CONFIG, and what host_fs's atomic write
+// leaves beside it ("<name>.tmp"), ignoring case. CONFIG is the settings
+// folder, so a games folder that holds it (a home, a synced folder) would
+// serve the identity key through its own path. Folders are not looked at: a
+// games folder called "cache" is the user's.
+static bool refused_file_name(const NetShareFolders* folders, const std::string* name)
+{
+    for (size_t i = 0; i < folders->config_refused.size(); i++)
+    {
+        std::string temporary = folders->config_refused[i] + ".tmp";
+        if (same_ignoring_case(name, &folders->config_refused[i]) || same_ignoring_case(name, &temporary))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Judged by the real path (a symlink or a short name leading to a refused
+// file has the refused name there): `canonical` is a file with such a name.
+static bool real_file_refused(const NetShareFolders* folders, const char* canonical)
+{
+    if (host_fs_is_directory(canonical))
+    {
+        return false;
+    }
+    std::string path = canonical;
+    size_t slash = path.rfind('/');
+    std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
+    return refused_file_name(folders, &name);
+}
+
 // A virtual path split and checked: every part safe, the first naming a
 // root, none a name CONFIG refuses. Nothing on disk is touched.
 static NetShareStatus split_checked(const NetShareFolders* folders, const char* path, std::vector<std::string>* parts,
@@ -218,6 +251,11 @@ static NetShareStatus resolve_existing(const NetShareFolders* folders, const cha
     if (!host_fs_canonical(disk.c_str(), canonical, sizeof(canonical)))
     {
         return NetShareStatus::not_found;
+    }
+    if (real_file_refused(folders, canonical))
+    {
+        host_log(LogLevel::warning, "Network: share: \"%s\" isn't shared (a file of this device)", path);
+        return NetShareStatus::not_found;   // as if it weren't there
     }
     *real_path = canonical;
     return NetShareStatus::ok;
@@ -314,12 +352,21 @@ NetShareStatus net_share_list(const NetShareFolders* folders, const char* path, 
         {
             continue;   // hidden (part files included), or never shared in CONFIG
         }
+        if (!item->is_directory && refused_file_name(folders, &item->name))
+        {
+            continue;   // a file of this device, wherever the folder is
+        }
         if (item->is_symlink)
         {
             std::string item_path = join(&real_path, &item->name);
             if (!host_fs_is_inside(root->path.c_str(), item_path.c_str()))
             {
                 continue;   // leads out: left out rather than shown and refused later
+            }
+            char target[NET_WIRE_TEXT_MAX] = {};
+            if (host_fs_canonical(item_path.c_str(), target, sizeof(target)) && real_file_refused(folders, target))
+            {
+                continue;   // a link to one of them
             }
         }
         NetShareEntry entry;
@@ -441,6 +488,19 @@ NetShareStatus net_share_begin_put(const NetShareFolders* folders, const char* p
         folder = join(&folder, &parts[i]);
     }
     std::string file = join(&folder, &parts.back());
+    char file_real[NET_WIRE_TEXT_MAX] = {};
+    bool refused = refused_file_name(folders, &parts.back());
+    if (!refused && host_fs_canonical(file.c_str(), file_real, sizeof(file_real)))
+    {
+        refused = real_file_refused(folders, file_real);   // exists: its real name (a short name, say)
+    }
+    if (refused)
+    {
+        // Not writable from any root (the identity of a games folder that
+        // holds the settings); its part file is derived from this name.
+        host_log(LogLevel::warning, "Network: share: \"%s\" isn't shared (a file of this device)", path);
+        return NetShareStatus::not_found;
+    }
 
     if (host_fs_exists(file.c_str()) || host_fs_is_symlink(file.c_str()))
     {

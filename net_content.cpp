@@ -35,9 +35,40 @@ static bool read_status(NetReader* reader, NetContentStatus* status)
 // Virtual paths
 // ---------------------------------------------------------------------------
 
+// A Windows device name, with or without an extension and in any case
+// ("nul", "COM1.txt", "lpt9 .x"): opening it opens the device, not a file.
+static bool is_device_name(const std::string* part)
+{
+    size_t stem_end = part->find('.');
+    std::string stem = part->substr(0, stem_end);
+    while (!stem.empty() && stem.back() == ' ')
+    {
+        stem.pop_back();   // Win32 drops the spaces before the dot too
+    }
+    for (size_t i = 0; i < stem.size(); i++)
+    {
+        char c = stem[i];
+        stem[i] = c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c;
+    }
+    if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL")
+    {
+        return true;
+    }
+    return stem.size() == 4 && (stem.compare(0, 3, "COM") == 0 || stem.compare(0, 3, "LPT") == 0) && stem[3] >= '1' &&
+           stem[3] <= '9';
+}
+
 bool net_content_part_is_safe(const std::string* part)
 {
     if (part->empty() || *part == "." || *part == "..")
+    {
+        return false;
+    }
+    // Windows strips a trailing '.' or ' ' when it opens a file, so
+    // "net_identity.cfg." is "net_identity.cfg" there: a name a deny-list
+    // would miss. And a device name opens the device. A path that is illegal
+    // on one side doesn't travel (review 2026-11-29, share A1).
+    if (part->back() == '.' || part->back() == ' ' || is_device_name(part))
     {
         return false;
     }
