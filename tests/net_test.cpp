@@ -14,6 +14,7 @@
 #include <cstring>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <enet.h>
 
@@ -275,6 +276,8 @@ struct Loopback
     uint32_t listener_peer = NET_NO_PEER;
     bool got_control = false;
     bool got_input = false;
+    bool got_largest = false;     // a control message of NET_NOISE_MAX_MESSAGE bytes
+    bool got_oversized = false;   // one of 100000 bytes
     bool client_disconnected = false;
     uint32_t unexpected = 0;
 };
@@ -298,6 +301,14 @@ static void pump(Loopback* loop)
             else if (event.channel == NetChannel::input && event.size == 3 && std::memcmp(event.data, "abc", 3) == 0)
             {
                 loop->got_input = true;
+            }
+            else if (event.channel == NetChannel::control && event.size == NET_NOISE_MAX_MESSAGE)
+            {
+                loop->got_largest = true;
+            }
+            else if (event.channel == NetChannel::control && event.size == 100000)
+            {
+                loop->got_oversized = true;
             }
             else
             {
@@ -407,6 +418,28 @@ static void test_loopback()
     check(net_host_send(&loop.client, peer, NetChannel::input, abc, sizeof(abc)), "send on input");
     check(pump_until(&loop, &loop.got_control), "control message arrived");
     check(pump_until(&loop, &loop.got_input), "input message arrived");
+
+    // ENet's own limits are ours (review 2026-11-29, access A6): our largest
+    // message goes through, one past the limit isn't sent, and a peer that
+    // sends more anyway (its limit raised here) is not delivered.
+    check(loop.listener.enet->maximumPacketSize == NET_HOST_MAX_PACKET &&
+              loop.listener.enet->maximumWaitingData == NET_HOST_MAX_WAITING &&
+              loop.client.enet->maximumPacketSize == NET_HOST_MAX_PACKET,
+          "ENet's packet and waiting-data limits are set");
+    std::vector<uint8_t> big(100000, 7);
+    check(net_host_send(&loop.client, peer, NetChannel::control, big.data(), NET_NOISE_MAX_MESSAGE),
+          "the largest message is sent");
+    check(pump_until(&loop, &loop.got_largest), "and arrives");
+    check(!net_host_send(&loop.client, peer, NetChannel::control, big.data(), NET_HOST_MAX_PACKET + 1),
+          "one past the limit isn't sent");
+    loop.client.enet->maximumPacketSize = 1024 * 1024;   // a peer that doesn't keep to it
+    check(net_host_send(&loop.client, peer, NetChannel::control, big.data(), big.size()), "an oversized message goes out");
+    for (int i = 0; i < 100; i++)
+    {
+        pump(&loop);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    check(!loop.got_oversized, "and is not delivered");
 
     net_host_disconnect(&loop.listener, loop.listener_peer);
     check(pump_until(&loop, &loop.client_disconnected), "client saw the disconnect");

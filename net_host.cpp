@@ -254,6 +254,8 @@ static bool host_create(NetHost* host, const ENetAddress* bind_address)
         return false;
     }
     host->enet->intercept = intercept;
+    host->enet->maximumPacketSize = NET_HOST_MAX_PACKET;
+    host->enet->maximumWaitingData = NET_HOST_MAX_WAITING;
     return true;
 }
 

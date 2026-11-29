@@ -46,6 +46,18 @@ constexpr uint32_t NET_MAX_PEERS = 8;
 constexpr uint32_t NET_NO_PEER = UINT32_MAX;
 constexpr uint32_t NET_MAX_DISCOVERED = 16;   // replies kept between two polls; more are dropped
 constexpr uint32_t NET_MAX_BEACON_QUEUED = 16;   // beacon messages kept between two polls; more are dropped
+// What ENet accepts from a peer (net_host_create_*), instead of its defaults of
+// 32 MiB each (review 2026-11-29, access A6: a peer that hasn't authenticated
+// could announce a 32 MiB message and make us allocate its reassembly buffer).
+// The largest packet we send is one sealed Noise message, NET_NOISE_MAX_MESSAGE
+// (65535 bytes: the control channel's biggest, a share listing page); the
+// files channel sends 16 KiB chunks, input and stream packets are about 1 KiB.
+// 70 KiB is the headroom NET_RTC_MAX_MESSAGE gives WebRTC. Waiting data is what
+// one peer may have received and not yet had polled (reliable data held for
+// order, fragments being put together): 1 MiB is 16 largest messages, far over
+// the 128 KiB a file copy keeps in flight (NET_SHARE_HOST_PENDING).
+constexpr size_t NET_HOST_MAX_PACKET = 70 * 1024;
+constexpr size_t NET_HOST_MAX_WAITING = 1024 * 1024;
 
 enum class NetChannel : uint8_t
 {
