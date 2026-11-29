@@ -20,6 +20,10 @@
 #include "net_share_engine.h"
 #include "net_share_folders.h"
 
+// The most entries a listing may have (a hostile host can answer pages
+// forever); past it the listing fails.
+constexpr size_t NET_SHARE_LIST_MAX = 200000;
+
 struct NetShareClientCopy
 {
     uint32_t    id = 0;

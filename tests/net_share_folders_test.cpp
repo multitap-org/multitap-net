@@ -425,6 +425,29 @@ int main(int argc, char** argv)
     net_share_client_disconnected(&share_client);
     net_share_client_stop(&share_client);
 
+    // A host that answers pages without end: the listing stops at the cap
+    // (review 2026-11-29, share A10).
+    NetShareClient list_client;
+    net_share_client_start(&list_client, &folders);
+    std::vector<NetShareEntry> endless(NET_SHARE_LIST_MAX + 10);
+    for (size_t i = 0; i < endless.size(); i++)
+    {
+        endless[i].name = "f" + std::to_string(i);
+    }
+    net_share_client_list(&list_client, "");
+    uint32_t pages = 0;
+    while (!list_client.list_done && pages < 100000 &&
+           net_share_client_take(&list_client, true, wire, sizeof(wire), &wire_channel) > 0)
+    {
+        size_t page = net_share_write_list_result(wire, sizeof(wire), list_client.list_id, NetShareStatus::ok, &endless,
+                                                  list_client.list_next);
+        net_share_client_handle(&list_client, wire, page);
+        pages++;
+    }
+    check(list_client.list_done && list_client.list_status == NetShareStatus::failed && list_client.list_entries.empty(),
+          "a listing past the cap fails, and keeps nothing");
+    net_share_client_stop(&list_client);
+
     // The host's handler serves only a device with SHARE, not a guest, on the
     // channel the message belongs to (review 2026-11-29, access A1). The
     // test drives net_share_host_handle with events NetAccess would never

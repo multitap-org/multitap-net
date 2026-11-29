@@ -69,14 +69,27 @@ static void handle_list_result(NetShareClient* client, const uint8_t* data, size
         client->list_done = true;
         return;
     }
+    // The host chooses `total` and the pages: a listing past the cap fails
+    // (review 2026-11-29, share A10) instead of filling our memory.
+    if (client->list_entries.size() + client->page.size() > NET_SHARE_LIST_MAX)
+    {
+        host_log(LogLevel::warning, "Network: share: the host's listing of %s is past %llu entries: refused",
+                 client->list_path.c_str(), static_cast<unsigned long long>(NET_SHARE_LIST_MAX));
+        client->list_status = NetShareStatus::failed;
+        client->list_entries.clear();
+        client->list_done = true;
+        return;
+    }
     for (size_t i = 0; i < client->page.size(); i++)
     {
         client->list_entries.push_back(client->page[i]);
     }
-    uint32_t next = start + static_cast<uint32_t>(client->page.size());
+    // In 64 bits: start + page can't wrap and restart the listing. A next
+    // below `total` fits 32 bits.
+    uint64_t next = static_cast<uint64_t>(start) + client->page.size();
     if (next < total && !client->page.empty())
     {
-        client->list_next = next;
+        client->list_next = static_cast<uint32_t>(next);
         client->list_send = true;
     }
     else
