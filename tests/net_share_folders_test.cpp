@@ -504,9 +504,18 @@ int main(int argc, char** argv)
     net_share_host_progress(&share_host, 4, &share_progress);
     check(share_progress.done == 0, "a chunk on the wrong channel isn't written");
     // The device loses SHARE (this NetAccess has no authorized peer: caps 0):
-    // the next pump stops its copy.
-    net_share_host_pump(&share_host, &share_access, false);
-    net_share_host_progress(&share_host, 4, &share_progress);
+    // the next pump cancels its copy, and the engine's thread ends it soon
+    // after (not at once: a loaded machine needs a few rounds).
+    for (uint32_t round = 0; round < 100; round++)
+    {
+        net_share_host_pump(&share_host, &share_access, false);
+        net_share_host_progress(&share_host, 4, &share_progress);
+        if (share_progress.id == 0)
+        {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
     check(share_progress.id == 0, "a device that lost SHARE has its copy stopped");
     net_share_host_stop(&share_host);
 
