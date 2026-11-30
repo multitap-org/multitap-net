@@ -5,7 +5,8 @@
 // a folder should be), puts that refuse to overwrite unless asked, resume
 // from a part file, and finishing / discarding a put. It also checks the
 // share client (listed size, list cap), the host's handler gate and the
-// link's presence lookup.
+// link's presence lookup. One function per topic (test_*), run in this order
+// by main on the same Fixture.
 //
 // Usage: multitap_net_share_folders_test <scratch folder>
 // Exit code 0 = all checks passed. Each failure is printed.
@@ -231,22 +232,34 @@ static void copy_progress(NetShareHost* host, uint32_t peer, NetShareProgress* p
     }
 }
 
-int main(int argc, char** argv)
+// What the checks share: a scratch folder with the folders and files they
+// work on, and the roots made from them (net_share_set_folders).
+struct Fixture
 {
-    if (argc < 2)
-    {
-        std::printf("FAIL no scratch folder given\n");
-        return 1;
-    }
+    std::string         base;
+    std::string         roms;
+    std::string         states;
+    std::string         outside;
+    std::string         game;
+    std::string         old_part;
+    std::string         secret;
+    NetShareFolders     folders;
+    NetShareFolderPaths paths;
+    NetShareFolders     config_folders;   // made by test_config, read by test_windows_names
+};
+
+// Makes the scratch folder under `scratch` and what the checks work on.
+static bool make_fixture(Fixture* fixture, const char* scratch)
+{
     // A folder of its own per run (the links and files of an earlier run stay
     // behind), canonical so paths compare with the roots'.
-    std::string run = std::string(argv[1]) + "/run-" + std::to_string(std::time(nullptr)) + "-" +
+    std::string run = std::string(scratch) + "/run-" + std::to_string(std::time(nullptr)) + "-" +
                       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
     char canonical_base[4096] = {};
     if (!host_fs_make_directories(run.c_str()) || !host_fs_canonical(run.c_str(), canonical_base, sizeof(canonical_base)))
     {
         std::printf("FAIL scratch folder\n");
-        return 1;
+        return false;
     }
     std::string base = canonical_base;
     std::string roms = base + "/roms";
@@ -281,33 +294,48 @@ int main(int argc, char** argv)
     check(symlink((roms + "/gba").c_str(), link_in.c_str()) == 0, "symlink in made");
 #endif
 
-    NetShareFolders folders;
-    NetShareFolderPaths paths;
-    paths.games.push_back(roms);
-    paths.games.push_back(roms2);
-    paths.games.push_back(base + "/missing");
+    fixture->paths.games.push_back(roms);
+    fixture->paths.games.push_back(roms2);
+    fixture->paths.games.push_back(base + "/missing");
     std::string named_saves = base + "/SAVES";
     host_fs_make_directories(named_saves.c_str());
-    paths.games.push_back(named_saves);
-    paths.saves = saves;
-    paths.states = states;
-    paths.screenshots = screenshots;
-    net_share_set_folders(&folders, &paths);
-    check(folders.roots.size() == 6, "missing folders left out");
-    check(folders.roots.size() == 6 && folders.roots[0].name == "roms" && folders.roots[1].name == "roms 2" &&
-              folders.roots[2].name == "SAVES 2" && folders.roots[3].name == "SAVES" &&
-              folders.roots[3].kind == NetShareKind::saves && folders.roots[4].name == "STATES" &&
-              folders.roots[4].kind == NetShareKind::states && folders.roots[5].name == "SCREENSHOTS" &&
-              folders.roots[5].kind == NetShareKind::screenshots,
-          "roots: game folders first, SAVES / STATES / SCREENSHOTS keep their names");
+    fixture->paths.games.push_back(named_saves);
+    fixture->paths.saves = saves;
+    fixture->paths.states = states;
+    fixture->paths.screenshots = screenshots;
+    net_share_set_folders(&fixture->folders, &fixture->paths);
+    fixture->base = base;
+    fixture->roms = roms;
+    fixture->states = states;
+    fixture->outside = outside;
+    fixture->game = game;
+    fixture->old_part = old_part;
+    fixture->secret = secret;
+    return true;
+}
 
-    // Listing.
+static void test_roots(Fixture* fixture)
+{
+    NetShareFolders* folders = &fixture->folders;
+    check(folders->roots.size() == 6, "missing folders left out");
+    check(folders->roots.size() == 6 && folders->roots[0].name == "roms" && folders->roots[1].name == "roms 2" &&
+              folders->roots[2].name == "SAVES 2" && folders->roots[3].name == "SAVES" &&
+              folders->roots[3].kind == NetShareKind::saves && folders->roots[4].name == "STATES" &&
+              folders->roots[4].kind == NetShareKind::states && folders->roots[5].name == "SCREENSHOTS" &&
+              folders->roots[5].kind == NetShareKind::screenshots,
+          "roots: game folders first, SAVES / STATES / SCREENSHOTS keep their names");
+}
+
+// Listing.
+static void test_listing(Fixture* fixture)
+{
+    NetShareFolders* folders = &fixture->folders;
     std::vector<NetShareEntry> entries;
-    check(net_share_list(&folders, "", &entries) == NetShareStatus::ok && entries.size() == 6 &&
+    check(net_share_list(folders, "", &entries) == NetShareStatus::ok && entries.size() == 6 &&
               entries[0].kind == NetShareKind::games && entries[3].kind == NetShareKind::saves &&
               entries[5].kind == NetShareKind::screenshots,
           "root listing with kinds");
-    check(net_share_list(&folders, "roms/gba", &entries) == NetShareStatus::ok, "folder listed");
+    check(net_share_list(folders, "roms/gba", &entries) == NetShareStatus::ok, "folder listed");
     check(has_entry(&entries, "Metroid Fusion.gba") && !has_entry(&entries, ".hidden") &&
               !has_entry(&entries, ".Zero Mission.gba.piccolo-part"),
           "hidden and part files left out");
@@ -320,21 +348,26 @@ int main(int argc, char** argv)
     }
 #if !defined(_WIN32)
     check(!has_entry(&entries, "secret.txt"), "file link leading out left out");
-    check(net_share_list(&folders, "roms", &entries) == NetShareStatus::ok && !has_entry(&entries, "out") &&
+    check(net_share_list(folders, "roms", &entries) == NetShareStatus::ok && !has_entry(&entries, "out") &&
               has_entry(&entries, "same"),
           "folder link out left out, link inside kept");
-    check(net_share_list(&folders, "roms/out", &entries) == NetShareStatus::refused, "listing through a link out refused");
+    check(net_share_list(folders, "roms/out", &entries) == NetShareStatus::refused, "listing through a link out refused");
 #endif
-    check(net_share_list(&folders, "roms/..", &entries) == NetShareStatus::refused, "\"..\" refused");
-    check(net_share_list(&folders, "roms/gba/Metroid Fusion.gba", &entries) == NetShareStatus::refused,
+    check(net_share_list(folders, "roms/..", &entries) == NetShareStatus::refused, "\"..\" refused");
+    check(net_share_list(folders, "roms/gba/Metroid Fusion.gba", &entries) == NetShareStatus::refused,
           "a file isn't listed");
-    check(net_share_list(&folders, "nope", &entries) == NetShareStatus::not_found, "unknown root");
+    check(net_share_list(folders, "nope", &entries) == NetShareStatus::not_found, "unknown root");
+}
 
-    // Paged answers.
+// Paged answers.
+static void test_paged(Fixture* fixture)
+{
+    NetShareFolders* folders = &fixture->folders;
+    std::vector<NetShareEntry> entries;
     uint8_t request[256];
     static uint8_t out[NET_LINK_MAX_PAYLOAD];
     size_t size = net_share_write_list_request(request, sizeof(request), 5, 0, "roms/gba");
-    size_t answer = net_share_answer_list(&folders, request, size, out, sizeof(out));
+    size_t answer = net_share_answer_list(folders, request, size, out, sizeof(out));
     uint32_t id = 0;
     NetShareStatus status = NetShareStatus::failed;
     uint32_t start = 0;
@@ -342,115 +375,138 @@ int main(int argc, char** argv)
     check(answer > 0 && net_share_read_list_result(out, answer, &id, &status, &start, &total, &entries) && id == 5 &&
               status == NetShareStatus::ok && total == entries.size() && has_entry(&entries, "Metroid Fusion.gba"),
           "list answered");
+}
 
-    // Get.
+// Get.
+static void test_get(Fixture* fixture)
+{
+    NetShareFolders* folders = &fixture->folders;
     std::string real;
     uint64_t file_size = 0;
     uint64_t mtime = 0;
-    check(net_share_resolve_get(&folders, "roms/gba/Metroid Fusion.gba", &real, &file_size, &mtime) ==
+    check(net_share_resolve_get(folders, "roms/gba/Metroid Fusion.gba", &real, &file_size, &mtime) ==
                   NetShareStatus::ok &&
               file_size == 6 && mtime == 1700000000,
           "get resolved");
-    check(net_share_resolve_get(&folders, "roms/gba", &real, &file_size, &mtime) == NetShareStatus::refused,
+    check(net_share_resolve_get(folders, "roms/gba", &real, &file_size, &mtime) == NetShareStatus::refused,
           "get of a folder refused");
-    check(net_share_resolve_get(&folders, "roms/gba/.hidden", &real, &file_size, &mtime) == NetShareStatus::not_found,
+    check(net_share_resolve_get(folders, "roms/gba/.hidden", &real, &file_size, &mtime) == NetShareStatus::not_found,
           "hidden file can't be got");
-    check(net_share_resolve_get(&folders, "roms/gba/../../outside/secret.txt", &real, &file_size, &mtime) ==
+    check(net_share_resolve_get(folders, "roms/gba/../../outside/secret.txt", &real, &file_size, &mtime) ==
               NetShareStatus::refused,
           "get with \"..\" refused");
-    check(net_share_resolve_get(&folders, "roms/gba\\..\\x", &real, &file_size, &mtime) == NetShareStatus::refused,
+    check(net_share_resolve_get(folders, "roms/gba\\..\\x", &real, &file_size, &mtime) == NetShareStatus::refused,
           "backslash refused");
-    check(net_share_resolve_get(&folders, "roms/C:x", &real, &file_size, &mtime) == NetShareStatus::refused,
+    check(net_share_resolve_get(folders, "roms/C:x", &real, &file_size, &mtime) == NetShareStatus::refused,
           "':' refused");
 #if !defined(_WIN32)
-    check(net_share_resolve_get(&folders, "roms/gba/secret.txt", &real, &file_size, &mtime) == NetShareStatus::refused,
+    check(net_share_resolve_get(folders, "roms/gba/secret.txt", &real, &file_size, &mtime) == NetShareStatus::refused,
           "get through a file link out refused");
-    check(net_share_resolve_get(&folders, "roms/out/secret.txt", &real, &file_size, &mtime) == NetShareStatus::refused,
+    check(net_share_resolve_get(folders, "roms/out/secret.txt", &real, &file_size, &mtime) == NetShareStatus::refused,
           "get through a folder link out refused");
 #endif
+}
 
-    // Put.
+// Put.
+static void test_put(Fixture* fixture)
+{
+    NetShareFolders* folders = &fixture->folders;
+    std::string roms = fixture->roms;
+    std::string states = fixture->states;
+    std::string outside = fixture->outside;
+    std::string game = fixture->game;
+    std::string old_part = fixture->old_part;
     std::string target;
     std::string part;
     uint64_t offset = 99;
-    check(net_share_begin_put(&folders, "roms/gba/Metroid Fusion.gba", 10, 0, 0, &target, &part, &offset) ==
+    check(net_share_begin_put(folders, "roms/gba/Metroid Fusion.gba", 10, 0, 0, &target, &part, &offset) ==
               NetShareStatus::exists,
           "existing file not replaced unless asked");
     uint64_t there_size = 0;
     uint64_t there_mtime = 0;
     host_fs_file_info(game.c_str(), &there_size, &there_mtime);
-    check(net_share_begin_put(&folders, "roms/gba/Metroid Fusion.gba", there_size, there_mtime, 0, &target, &part,
+    check(net_share_begin_put(folders, "roms/gba/Metroid Fusion.gba", there_size, there_mtime, 0, &target, &part,
                               &offset) == NetShareStatus::same,
           "same size and date: nothing to copy");
-    check(net_share_begin_put(&folders, "roms/gba/Metroid Fusion.gba", there_size, there_mtime + 1, 0, &target, &part,
+    check(net_share_begin_put(folders, "roms/gba/Metroid Fusion.gba", there_size, there_mtime + 1, 0, &target, &part,
                               &offset) == NetShareStatus::exists,
           "another date: exists");
-    check(net_share_begin_put(&folders, "roms/gba/Metroid Fusion.gba", there_size, there_mtime, NET_SHARE_PUT_REPLACE,
+    check(net_share_begin_put(folders, "roms/gba/Metroid Fusion.gba", there_size, there_mtime, NET_SHARE_PUT_REPLACE,
                               &target, &part, &offset) == NetShareStatus::ok,
           "the same file is still replaced when asked");
-    check(net_share_begin_put(&folders, "roms/gba/Metroid Fusion.gba", 10, 0, NET_SHARE_PUT_REPLACE, &target, &part,
+    check(net_share_begin_put(folders, "roms/gba/Metroid Fusion.gba", 10, 0, NET_SHARE_PUT_REPLACE, &target, &part,
                               &offset) == NetShareStatus::ok &&
               offset == 0 && target == game && part == roms + "/gba/.Metroid Fusion.gba.piccolo-part",
           "replace allowed when asked");
-    check(net_share_begin_put(&folders, "roms/gba/Zero Mission.gba", 8, 0, 0, &target, &part, &offset) ==
+    check(net_share_begin_put(folders, "roms/gba/Zero Mission.gba", 8, 0, 0, &target, &part, &offset) ==
                   NetShareStatus::ok &&
               offset == 3 && part == old_part,
           "resume from the part file");
-    check(net_share_begin_put(&folders, "roms/gba/Zero Mission.gba", 2, 0, 0, &target, &part, &offset) ==
+    check(net_share_begin_put(folders, "roms/gba/Zero Mission.gba", 2, 0, 0, &target, &part, &offset) ==
                   NetShareStatus::ok &&
               offset == 0 && !host_fs_exists(old_part.c_str()),
           "a part longer than the file starts again");
-    check(net_share_begin_put(&folders, "roms/gba", 8, 0, NET_SHARE_PUT_REPLACE, &target, &part, &offset) ==
+    check(net_share_begin_put(folders, "roms/gba", 8, 0, NET_SHARE_PUT_REPLACE, &target, &part, &offset) ==
               NetShareStatus::refused,
           "a folder can't be replaced");
-    check(net_share_begin_put(&folders, "roms", 8, 0, NET_SHARE_PUT_REPLACE, &target, &part, &offset) ==
+    check(net_share_begin_put(folders, "roms", 8, 0, NET_SHARE_PUT_REPLACE, &target, &part, &offset) ==
               NetShareStatus::refused,
           "a root can't be written");
-    check(net_share_begin_put(&folders, "roms/gba/.evil", 8, 0, 0, &target, &part, &offset) == NetShareStatus::refused,
+    check(net_share_begin_put(folders, "roms/gba/.evil", 8, 0, 0, &target, &part, &offset) == NetShareStatus::refused,
           "hidden names can't be written");
-    check(net_share_begin_put(&folders, "roms/../outside/x", 8, 0, 0, &target, &part, &offset) ==
+    check(net_share_begin_put(folders, "roms/../outside/x", 8, 0, 0, &target, &part, &offset) ==
               NetShareStatus::refused,
           "put with \"..\" refused");
-    check(net_share_begin_put(&folders, "roms/gba/Metroid Fusion.gba/x", 8, 0, 0, &target, &part, &offset) ==
+    check(net_share_begin_put(folders, "roms/gba/Metroid Fusion.gba/x", 8, 0, 0, &target, &part, &offset) ==
               NetShareStatus::refused,
           "a file where a folder should be");
-    check(net_share_begin_put(&folders, "SAVES/mGBA/Golden Sun.srm", 8, 0, 0, &target, &part, &offset) ==
+    check(net_share_begin_put(folders, "SAVES/mGBA/Golden Sun.srm", 8, 0, 0, &target, &part, &offset) ==
               NetShareStatus::ok,
           "put into SAVES");
-    check(net_share_begin_put(&folders, "STATES/mGBA/Golden Sun.state1", 8, 0, 0, &target, &part, &offset) ==
+    check(net_share_begin_put(folders, "STATES/mGBA/Golden Sun.state1", 8, 0, 0, &target, &part, &offset) ==
                   NetShareStatus::ok &&
               host_fs_is_directory((states + "/mGBA").c_str()),
           "missing core folder made");
-    check(net_share_begin_put(&folders, "roms/gba/Huge.gba", UINT64_MAX / 2, 0, 0, &target, &part, &offset) ==
+    check(net_share_begin_put(folders, "roms/gba/Huge.gba", UINT64_MAX / 2, 0, 0, &target, &part, &offset) ==
               NetShareStatus::no_space,
           "no space for a huge file");
 #if !defined(_WIN32)
-    check(net_share_begin_put(&folders, "roms/out/new/file.bin", 8, 0, 0, &target, &part, &offset) ==
+    check(net_share_begin_put(folders, "roms/out/new/file.bin", 8, 0, 0, &target, &part, &offset) ==
                   NetShareStatus::refused &&
               !host_fs_exists((outside + "/new").c_str()),
           "put through a link out refused, nothing made outside");
-    check(net_share_begin_put(&folders, "roms/gba/secret.txt", 8, 0, NET_SHARE_PUT_REPLACE, &target, &part, &offset) ==
+    check(net_share_begin_put(folders, "roms/gba/secret.txt", 8, 0, NET_SHARE_PUT_REPLACE, &target, &part, &offset) ==
               NetShareStatus::refused,
           "a link target is never replaced");
-    check(net_share_begin_put(&folders, "roms/same/New.gba", 8, 0, 0, &target, &part, &offset) == NetShareStatus::ok,
+    check(net_share_begin_put(folders, "roms/same/New.gba", 8, 0, 0, &target, &part, &offset) == NetShareStatus::ok,
           "put through a link inside allowed");
 #endif
+}
 
-    // Finish and discard.
-    check(net_share_begin_put(&folders, "roms/gba/New Game.gba", 4, 0, 0, &target, &part, &offset) == NetShareStatus::ok,
+// Finish and discard.
+static void test_finish(Fixture* fixture)
+{
+    NetShareFolders* folders = &fixture->folders;
+    std::string secret = fixture->secret;
+    std::string target;
+    std::string part;
+    uint64_t offset = 0;
+    uint64_t file_size = 0;
+    uint64_t mtime = 0;
+    check(net_share_begin_put(folders, "roms/gba/New Game.gba", 4, 0, 0, &target, &part, &offset) == NetShareStatus::ok,
           "new put");
     write_text(&part, "NEW!");
     check(net_share_finish_put(part.c_str(), target.c_str(), 1600000000) && !host_fs_exists(part.c_str()),
           "finished: part renamed");
     check(host_fs_file_info(target.c_str(), &file_size, &mtime) && file_size == 4 && mtime == 1600000000,
           "finished file has its size and date");
-    check(net_share_begin_put(&folders, "roms/gba/Late.gba", 4, 0, 0, &target, &part, &offset) == NetShareStatus::ok,
+    check(net_share_begin_put(folders, "roms/gba/Late.gba", 4, 0, 0, &target, &part, &offset) == NetShareStatus::ok,
           "a put with a date from the far future");
     write_text(&part, "LATE");
     check(net_share_finish_put(part.c_str(), target.c_str(), UINT64_MAX) &&
               host_fs_file_info(target.c_str(), &file_size, &mtime) && mtime == NET_SHARE_MTIME_MAX,
           "a date past the limit is clamped, not overflowed");
-    check(net_share_begin_put(&folders, "roms/gba/Bad.gba", 4, 0, 0, &target, &part, &offset) == NetShareStatus::ok,
+    check(net_share_begin_put(folders, "roms/gba/Bad.gba", 4, 0, 0, &target, &part, &offset) == NetShareStatus::ok,
           "another put");
     write_text(&part, "BAD!");
     net_share_discard_put(part.c_str());
@@ -460,9 +516,20 @@ int main(int argc, char** argv)
     check(host_fs_read_file(secret.c_str(), &data, &data_size) && data_size == 6 && std::memcmp(data, "SECRET", 6) == 0,
           "the outside file is untouched");
     delete[] data;
+}
 
-    // RECORDINGS and CONFIG (2026-11-25). CONFIG never shows what makes a
-    // device itself, at any depth, nor the frontend's own names.
+// RECORDINGS and CONFIG (2026-11-25). CONFIG never shows what makes a
+// device itself, at any depth, nor the frontend's own names.
+static void test_config(Fixture* fixture)
+{
+    NetShareFolders* config_folders = &fixture->config_folders;
+    std::string base = fixture->base;
+    std::vector<NetShareEntry> entries;
+    std::string target;
+    std::string part;
+    uint64_t offset = 0;
+    uint64_t file_size = 0;
+    uint64_t mtime = 0;
     std::string recordings = base + "/recordings";
     std::string config = base + "/config";
     std::string remap = config + "/remaps/mGBA/Metroid Fusion.rmp";
@@ -482,37 +549,43 @@ int main(int argc, char** argv)
     more.recordings = recordings;
     more.config = config;
     more.config_refused.push_back("piccolo.cfg");
-    NetShareFolders config_folders;
-    net_share_set_folders(&config_folders, &more);
-    check(config_folders.roots.size() == 2 && config_folders.roots[0].name == "RECORDINGS" &&
-              config_folders.roots[0].kind == NetShareKind::recordings && config_folders.roots[1].name == "CONFIG" &&
-              config_folders.roots[1].kind == NetShareKind::config,
+    net_share_set_folders(config_folders, &more);
+    check(config_folders->roots.size() == 2 && config_folders->roots[0].name == "RECORDINGS" &&
+              config_folders->roots[0].kind == NetShareKind::recordings && config_folders->roots[1].name == "CONFIG" &&
+              config_folders->roots[1].kind == NetShareKind::config,
           "RECORDINGS and CONFIG roots, with their kinds");
-    check(net_share_list(&config_folders, "CONFIG", &entries) == NetShareStatus::ok && entries.size() == 1 &&
+    check(net_share_list(config_folders, "CONFIG", &entries) == NetShareStatus::ok && entries.size() == 1 &&
               entries[0].name == "remaps",
           "CONFIG lists only what doesn't belong to the device (no identity, devices, cache, frontend file)");
-    check(net_share_list(&config_folders, "CONFIG/remaps", &entries) == NetShareStatus::ok &&
+    check(net_share_list(config_folders, "CONFIG/remaps", &entries) == NetShareStatus::ok &&
               has_entry(&entries, "mGBA") && !has_entry(&entries, "Net_Devices.CFG"),
           "refused names at any depth, ignoring case");
     std::string real_path;
-    check(net_share_resolve_get(&config_folders, "CONFIG/net_identity.cfg", &real_path, &file_size, &mtime) ==
+    check(net_share_resolve_get(config_folders, "CONFIG/net_identity.cfg", &real_path, &file_size, &mtime) ==
               NetShareStatus::not_found,
           "the identity can't be read through CONFIG");
-    check(net_share_resolve_get(&config_folders, "CONFIG/remaps/mGBA/Metroid Fusion.rmp", &real_path, &file_size,
+    check(net_share_resolve_get(config_folders, "CONFIG/remaps/mGBA/Metroid Fusion.rmp", &real_path, &file_size,
                                 &mtime) == NetShareStatus::ok,
           "a remap can");
-    check(net_share_begin_put(&config_folders, "CONFIG/net_devices.cfg", 1, 0, NET_SHARE_PUT_REPLACE, &target, &part,
+    check(net_share_begin_put(config_folders, "CONFIG/net_devices.cfg", 1, 0, NET_SHARE_PUT_REPLACE, &target, &part,
                               &offset) == NetShareStatus::not_found,
           "the paired devices can't be written through CONFIG");
-    check(net_share_begin_put(&config_folders, "CONFIG/cache/new.bin", 1, 0, 0, &target, &part, &offset) ==
+    check(net_share_begin_put(config_folders, "CONFIG/cache/new.bin", 1, 0, 0, &target, &part, &offset) ==
               NetShareStatus::not_found,
           "nor anything in cache/");
-    check(net_share_begin_put(&config_folders, "CONFIG/piccolo.cfg", 1, 0, NET_SHARE_PUT_REPLACE, &target, &part,
+    check(net_share_begin_put(config_folders, "CONFIG/piccolo.cfg", 1, 0, NET_SHARE_PUT_REPLACE, &target, &part,
                               &offset) == NetShareStatus::not_found,
           "nor the frontend's global settings");
+}
 
-    // Typed names Windows would resolve to a refused file, and device names
-    // (review 2026-11-29, share A1): pure string checks, on every platform.
+// Typed names Windows would resolve to a refused file, and device names
+// (review 2026-11-29, share A1): pure string checks, on every platform.
+static void test_windows_names(Fixture* fixture)
+{
+    NetShareFolders* config_folders = &fixture->config_folders;
+    uint64_t file_size = 0;
+    uint64_t mtime = 0;
+    std::string real_path;
     const char* unsafe_names[] = {"net_identity.cfg.", "net_identity.cfg ", "net_identity.cfg. . ", ".", "x ", "CON", "con",
                                   "Nul.txt", "aux.tar.gz", "COM1", "com9.x", "LPT5", "lpt1 .x", "PRN "};
     for (size_t i = 0; i < sizeof(unsafe_names) / sizeof(unsafe_names[0]); i++)
@@ -526,12 +599,25 @@ int main(int argc, char** argv)
         std::string name = safe_names[i];
         check(net_content_part_is_safe(&name), "ordinary names are still safe");
     }
-    check(net_share_resolve_get(&config_folders, "CONFIG/net_identity.cfg.", &real_path, &file_size, &mtime) ==
+    check(net_share_resolve_get(config_folders, "CONFIG/net_identity.cfg.", &real_path, &file_size, &mtime) ==
               NetShareStatus::refused,
           "a typed name with a trailing dot is refused before the disk");
+}
 
-    // A games folder that holds the settings folder doesn't serve the files
-    // of this device through its own path (review 2026-11-29, share A2).
+// A games folder that holds the settings folder doesn't serve the files
+// of this device through its own path (review 2026-11-29, share A2).
+static void test_settings_inside_games(Fixture* fixture)
+{
+    std::string base = fixture->base;
+    std::vector<NetShareEntry> entries;
+    std::string target;
+    std::string part;
+    uint64_t offset = 0;
+    uint64_t file_size = 0;
+    uint64_t mtime = 0;
+    std::string real_path;
+    std::string config = base + "/config";
+    std::string identity = config + "/net_identity.cfg";
     std::string identity_tmp = config + "/net_identity.cfg.tmp";
     write_text(&identity_tmp, "half");
     NetShareFolders holder;
@@ -574,12 +660,16 @@ int main(int argc, char** argv)
               !has_entry(&entries, "innocent.txt"),
           "and left out of the listing");
 #endif
+}
 
-    // The client holds the host to the size it listed (review 2026-11-29,
-    // share A4): get_ready with another size ends the copy, with the same one
-    // the copy goes on.
+// The client holds the host to the size it listed (review 2026-11-29,
+// share A4): get_ready with another size ends the copy, with the same one
+// the copy goes on.
+static void test_client_listed_size(Fixture* fixture)
+{
+    NetShareFolders* folders = &fixture->folders;
     NetShareClient share_client;
-    net_share_client_start(&share_client, &folders);
+    net_share_client_start(&share_client, folders);
     uint8_t wire[NET_LINK_MAX_PAYLOAD];
     NetChannel wire_channel = NetChannel::control;
     uint32_t get_ids[2] = {0, 0};
@@ -607,11 +697,17 @@ int main(int argc, char** argv)
     }
     net_share_client_disconnected(&share_client);
     net_share_client_stop(&share_client);
+}
 
-    // A host that answers pages without end: the listing stops at the cap
-    // (review 2026-11-29, share A10).
+// A host that answers pages without end: the listing stops at the cap
+// (review 2026-11-29, share A10).
+static void test_client_list_cap(Fixture* fixture)
+{
+    NetShareFolders* folders = &fixture->folders;
+    uint8_t wire[NET_LINK_MAX_PAYLOAD];
+    NetChannel wire_channel = NetChannel::control;
     NetShareClient list_client;
-    net_share_client_start(&list_client, &folders);
+    net_share_client_start(&list_client, folders);
     std::vector<NetShareEntry> endless(NET_SHARE_LIST_MAX + 10);
     for (size_t i = 0; i < endless.size(); i++)
     {
@@ -630,15 +726,19 @@ int main(int argc, char** argv)
     check(list_client.list_done && list_client.list_status == NetShareStatus::failed && list_client.list_entries.empty(),
           "a listing past the cap fails, and keeps nothing");
     net_share_client_stop(&list_client);
+}
 
-    // The host's handler serves only a device with SHARE, not a guest, on the
-    // channel the message belongs to (review 2026-11-29, access A1). The
-    // test drives net_share_host_handle with events NetAccess would never
-    // make, as the second layer of the rule.
+// The host's handler serves only a device with SHARE, not a guest, on the
+// channel the message belongs to (review 2026-11-29, access A1). The
+// test drives net_share_host_handle with events NetAccess would never
+// make, as the second layer of the rule.
+static void test_host_gate(Fixture* fixture)
+{
+    const NetShareFolderPaths* paths = &fixture->paths;
     NetShareHost share_host;
     NetAccess share_access;   // not created: no peer is authorized in it
     net_share_host_start(&share_host);
-    net_share_host_set_folders(&share_host, &paths);
+    net_share_host_set_folders(&share_host, paths);
     uint8_t put[256];
     size_t put_size = net_share_write_put_request(put, sizeof(put), 7, 10, 0, 0, "roms/gba/handler.gba");
     NetAccessEvent put_event;
@@ -692,150 +792,158 @@ int main(int argc, char** argv)
     }
     check(share_progress.id == 0, "a device that lost SHARE has its copy stopped");
     net_share_host_stop(&share_host);
+}
 
-    // The host's disk work runs on its worker (review 2026-11-29, transport
-    // A5). The worker is held at a gate before each job, as a slow disk would
-    // hold it; the network thread's calls must come back meanwhile.
+// The host's disk work runs on its worker (review 2026-11-29, transport
+// A5). The worker is held at a gate before each job, as a slow disk would
+// hold it; the network thread's calls must come back meanwhile.
+static void test_worker(Fixture* fixture)
+{
+    const NetShareFolderPaths* paths = &fixture->paths;
+    JobGate gate;
+    gate_set(&gate, false);
+    NetShareHost worker_host;
+    NetAccess worker_access;
+    net_share_host_start(&worker_host);
+    net_share_host_set_folders(&worker_host, paths);
+    net_share_host_set_job_hook(&worker_host, gate_hook, &gate);
+    for (uint32_t peer = 0; peer < NET_MAX_PEERS; peer++)
     {
-        JobGate gate;
-        gate_set(&gate, false);
-        NetShareHost worker_host;
-        NetAccess worker_access;
-        net_share_host_start(&worker_host);
-        net_share_host_set_folders(&worker_host, &paths);
-        net_share_host_set_job_hook(&worker_host, gate_hook, &gate);
-        for (uint32_t peer = 0; peer < NET_MAX_PEERS; peer++)
-        {
-            fake_peer(&worker_access, peer, static_cast<uint8_t>(10 + peer));
-        }
-
-        // (b) A list request returns at once, with the worker stuck inside
-        // its first job: nothing was answered, and other devices' messages
-        // (and pumps) are handled meanwhile.
-        check(request_list(&worker_host, &worker_access, 0, 10, 1), "a list request is the share's");
-        check(gate_wait_entered(&gate, 1), "the worker took the list");
-        check(worker_host.answered == 0, "and the answer isn't made on the network thread");
-        check(request_list(&worker_host, &worker_access, 1, 11, 1), "another device's list request is taken while the first waits");
-        uint8_t other[4] = {16, 0, 0, 0};   // not piccolo-share's
-        NetAccessEvent other_event;
-        event_for(&other_event, 2, 12, other, sizeof(other));
-        check(!net_share_host_handle(&worker_host, &worker_access, &other_event),
-              "a message that isn't the share's is left to the frontend meanwhile");
-        net_share_host_pump(&worker_host, &worker_access, false);
-        check(worker_host.answered == 0 && jobs_waiting(&worker_host, NET_NO_PEER) == 2,
-              "pumping with the worker stuck sends nothing and keeps both requests");
-
-        // (d) The bounds: NET_SHARE_HOST_PEER_JOBS for a device, then
-        // NET_SHARE_HOST_MAX_JOBS in all; a request over either is answered
-        // `busy` at once and not queued.
-        uint32_t asked = 2;
-        for (uint32_t peer = 0; peer < 4; peer++)
-        {
-            uint32_t already = peer < 2 ? 1 : 0;
-            for (uint32_t k = already; k < NET_SHARE_HOST_PEER_JOBS + 2; k++)
-            {
-                request_list(&worker_host, &worker_access, peer, static_cast<uint8_t>(10 + peer), 100 + k);
-                asked++;
-            }
-            check(jobs_waiting(&worker_host, peer) == NET_SHARE_HOST_PEER_JOBS, "a device has at most PEER_JOBS waiting");
-        }
-        uint32_t refused = asked - NET_SHARE_HOST_MAX_JOBS;
-        check(jobs_waiting(&worker_host, NET_NO_PEER) == NET_SHARE_HOST_MAX_JOBS, "and all together at most MAX_JOBS");
-        check(worker_host.answered == refused, "every request over the bounds got its busy answer");
-        request_list(&worker_host, &worker_access, 4, 14, 1);
-        check(jobs_waiting(&worker_host, NET_NO_PEER) == NET_SHARE_HOST_MAX_JOBS && worker_host.answered == refused + 1,
-              "a device with nothing waiting is refused once the total is full");
-
-        // (c) Device 0 leaves and another takes its slot; device 1's slot is
-        // taken by another with no closed event at all: nothing queued for
-        // the old ones is answered, the new ones get nothing.
-        NetAccessEvent closed;
-        event_for(&closed, 0, 10, nullptr, 0);
-        closed.type = NetAccessEventType::closed;
-        check(!net_share_host_handle(&worker_host, &worker_access, &closed), "closed isn't the share's");
-        net_share_host_peer_closed(&worker_host, 0);
-        fake_peer(&worker_access, 0, 90);
-        check(jobs_waiting(&worker_host, 0) == 0, "a device that left has nothing waiting");
-        std::memset(worker_access.peers[1].key, 91, NET_KEY_SIZE);   // another device, nobody told the host
-        net_share_host_pump(&worker_host, &worker_access, false);
-        check(jobs_waiting(&worker_host, 1) == 0, "a slot taken by another device drops what the old one asked");
-        check(worker_host.discarded == 2 * NET_SHARE_HOST_PEER_JOBS, "those requests are counted as dropped");
-        uint32_t answered_before = worker_host.answered;
-        gate_set(&gate, true);
-        check(pump_until_idle(&worker_host, &worker_access), "the rest are answered once the disk is back");
-        check(worker_host.answered == answered_before + 2 * NET_SHARE_HOST_PEER_JOBS,
-              "only the devices still there (2 and 3) get answers");
-        check(gate_entered(&gate) == 1 + 2 * NET_SHARE_HOST_PEER_JOBS,
-              "the dropped requests that hadn't begun never reached the disk");
-
-        // A get taken by the worker holds its engine and is answered later;
-        // one whose device is gone (slot reused) frees the engine and starts
-        // no copy, another device's starts.
-        gate_set(&gate, false);
-        uint32_t entered_before = gate_entered(&gate);
-        check(request_get(&worker_host, &worker_access, 5, 15, 7, "roms/gba/Metroid Fusion.gba"), "a get is the share's");
-        check(copy_taken_by(&worker_host, 5), "a get takes an engine at once (nobody else can)");
-        check(gate_wait_entered(&gate, entered_before + 1), "the worker took the get");
-        check(request_get(&worker_host, &worker_access, 6, 16, 8, "roms/gba/Metroid Fusion.gba"), "a second get");
-        uint32_t answered_get = worker_host.answered;
-        std::memset(worker_access.peers[5].key, 95, NET_KEY_SIZE);
-        net_share_host_pump(&worker_host, &worker_access, false);
-        check(!copy_taken_by(&worker_host, 5), "the copy taken for a device that is gone is let go");
-        gate_set(&gate, true);
-        check(pump_until_idle(&worker_host, &worker_access), "the gets are done with");
-        check(worker_host.answered == answered_get + 1, "only the device still there is answered");
-
-        net_share_host_stop(&worker_host);
+        fake_peer(&worker_access, peer, static_cast<uint8_t>(10 + peer));
     }
 
-    // (e) Stopping with a job in the worker: the job is waited for, the ones
-    // behind it are never run, nothing is left (the ASan run checks leaks).
-    {
-        JobGate gate;
-        gate_set(&gate, false);
-        NetShareHost stop_host_state;
-        NetAccess stop_access;
-        net_share_host_start(&stop_host_state);
-        net_share_host_set_folders(&stop_host_state, &paths);
-        net_share_host_set_job_hook(&stop_host_state, gate_hook, &gate);
-        fake_peer(&stop_access, 0, 10);
-        for (uint32_t k = 0; k < NET_SHARE_HOST_PEER_JOBS; k++)
-        {
-            request_list(&stop_host_state, &stop_access, 0, 10, 1 + k);
-        }
-        check(gate_wait_entered(&gate, 1), "the worker is inside its first job");
-        std::atomic<bool> stopped(false);
-        std::thread stopper(stop_host, &stop_host_state, &stopped);
-        bool quitting = false;
-        std::chrono::steady_clock::time_point quit_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-        while (!quitting && std::chrono::steady_clock::now() < quit_deadline)
-        {
-            {
-                std::lock_guard<std::mutex> guard(stop_host_state.jobs_lock);
-                quitting = stop_host_state.quit;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-        check(quitting, "stop asks the worker to end");
-        check(!stopped.load(), "and waits for the job the disk is busy with");
-        gate_set(&gate, true);
-        std::chrono::steady_clock::time_point stop_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-        while (!stopped.load() && std::chrono::steady_clock::now() < stop_deadline)
-        {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-        check(stopped.load(), "stop returns once that job is over");
-        stopper.join();
-        check(gate_entered(&gate) == 1 && stop_host_state.jobs.empty() && !stop_host_state.started,
-              "the jobs behind it never ran and none is kept");
-    }
+    // (b) A list request returns at once, with the worker stuck inside
+    // its first job: nothing was answered, and other devices' messages
+    // (and pumps) are handled meanwhile.
+    check(request_list(&worker_host, &worker_access, 0, 10, 1), "a list request is the share's");
+    check(gate_wait_entered(&gate, 1), "the worker took the list");
+    check(worker_host.answered == 0, "and the answer isn't made on the network thread");
+    check(request_list(&worker_host, &worker_access, 1, 11, 1), "another device's list request is taken while the first waits");
+    uint8_t other[4] = {16, 0, 0, 0};   // not piccolo-share's
+    NetAccessEvent other_event;
+    event_for(&other_event, 2, 12, other, sizeof(other));
+    check(!net_share_host_handle(&worker_host, &worker_access, &other_event),
+          "a message that isn't the share's is left to the frontend meanwhile");
+    net_share_host_pump(&worker_host, &worker_access, false);
+    check(worker_host.answered == 0 && jobs_waiting(&worker_host, NET_NO_PEER) == 2,
+          "pumping with the worker stuck sends nothing and keeps both requests");
 
-    // The presence lookup doesn't remember a name that didn't resolve
-    // (review 2026-11-29, transport A7): its first round is at once, then it
-    // waits NET_SHARE_LINK_PRESENCE_SECONDS; the name stays unset so the next
-    // round looks it up again. The final dot keeps a search domain from
-    // completing it (a wildcard one would resolve it). (Fails before the fix when DNS answers within
-    // the time given here, as it does offline.)
+    // (d) The bounds: NET_SHARE_HOST_PEER_JOBS for a device, then
+    // NET_SHARE_HOST_MAX_JOBS in all; a request over either is answered
+    // `busy` at once and not queued.
+    uint32_t asked = 2;
+    for (uint32_t peer = 0; peer < 4; peer++)
+    {
+        uint32_t already = peer < 2 ? 1 : 0;
+        for (uint32_t k = already; k < NET_SHARE_HOST_PEER_JOBS + 2; k++)
+        {
+            request_list(&worker_host, &worker_access, peer, static_cast<uint8_t>(10 + peer), 100 + k);
+            asked++;
+        }
+        check(jobs_waiting(&worker_host, peer) == NET_SHARE_HOST_PEER_JOBS, "a device has at most PEER_JOBS waiting");
+    }
+    uint32_t refused = asked - NET_SHARE_HOST_MAX_JOBS;
+    check(jobs_waiting(&worker_host, NET_NO_PEER) == NET_SHARE_HOST_MAX_JOBS, "and all together at most MAX_JOBS");
+    check(worker_host.answered == refused, "every request over the bounds got its busy answer");
+    request_list(&worker_host, &worker_access, 4, 14, 1);
+    check(jobs_waiting(&worker_host, NET_NO_PEER) == NET_SHARE_HOST_MAX_JOBS && worker_host.answered == refused + 1,
+          "a device with nothing waiting is refused once the total is full");
+
+    // (c) Device 0 leaves and another takes its slot; device 1's slot is
+    // taken by another with no closed event at all: nothing queued for
+    // the old ones is answered, the new ones get nothing.
+    NetAccessEvent closed;
+    event_for(&closed, 0, 10, nullptr, 0);
+    closed.type = NetAccessEventType::closed;
+    check(!net_share_host_handle(&worker_host, &worker_access, &closed), "closed isn't the share's");
+    net_share_host_peer_closed(&worker_host, 0);
+    fake_peer(&worker_access, 0, 90);
+    check(jobs_waiting(&worker_host, 0) == 0, "a device that left has nothing waiting");
+    std::memset(worker_access.peers[1].key, 91, NET_KEY_SIZE);   // another device, nobody told the host
+    net_share_host_pump(&worker_host, &worker_access, false);
+    check(jobs_waiting(&worker_host, 1) == 0, "a slot taken by another device drops what the old one asked");
+    check(worker_host.discarded == 2 * NET_SHARE_HOST_PEER_JOBS, "those requests are counted as dropped");
+    uint32_t answered_before = worker_host.answered;
+    gate_set(&gate, true);
+    check(pump_until_idle(&worker_host, &worker_access), "the rest are answered once the disk is back");
+    check(worker_host.answered == answered_before + 2 * NET_SHARE_HOST_PEER_JOBS,
+          "only the devices still there (2 and 3) get answers");
+    check(gate_entered(&gate) == 1 + 2 * NET_SHARE_HOST_PEER_JOBS,
+          "the dropped requests that hadn't begun never reached the disk");
+
+    // A get taken by the worker holds its engine and is answered later;
+    // one whose device is gone (slot reused) frees the engine and starts
+    // no copy, another device's starts.
+    gate_set(&gate, false);
+    uint32_t entered_before = gate_entered(&gate);
+    check(request_get(&worker_host, &worker_access, 5, 15, 7, "roms/gba/Metroid Fusion.gba"), "a get is the share's");
+    check(copy_taken_by(&worker_host, 5), "a get takes an engine at once (nobody else can)");
+    check(gate_wait_entered(&gate, entered_before + 1), "the worker took the get");
+    check(request_get(&worker_host, &worker_access, 6, 16, 8, "roms/gba/Metroid Fusion.gba"), "a second get");
+    uint32_t answered_get = worker_host.answered;
+    std::memset(worker_access.peers[5].key, 95, NET_KEY_SIZE);
+    net_share_host_pump(&worker_host, &worker_access, false);
+    check(!copy_taken_by(&worker_host, 5), "the copy taken for a device that is gone is let go");
+    gate_set(&gate, true);
+    check(pump_until_idle(&worker_host, &worker_access), "the gets are done with");
+    check(worker_host.answered == answered_get + 1, "only the device still there is answered");
+
+    net_share_host_stop(&worker_host);
+}
+
+// (e) Stopping with a job in the worker: the job is waited for, the ones
+// behind it are never run, nothing is left (the ASan run checks leaks).
+static void test_stop_in_worker(Fixture* fixture)
+{
+    const NetShareFolderPaths* paths = &fixture->paths;
+    JobGate gate;
+    gate_set(&gate, false);
+    NetShareHost stop_host_state;
+    NetAccess stop_access;
+    net_share_host_start(&stop_host_state);
+    net_share_host_set_folders(&stop_host_state, paths);
+    net_share_host_set_job_hook(&stop_host_state, gate_hook, &gate);
+    fake_peer(&stop_access, 0, 10);
+    for (uint32_t k = 0; k < NET_SHARE_HOST_PEER_JOBS; k++)
+    {
+        request_list(&stop_host_state, &stop_access, 0, 10, 1 + k);
+    }
+    check(gate_wait_entered(&gate, 1), "the worker is inside its first job");
+    std::atomic<bool> stopped(false);
+    std::thread stopper(stop_host, &stop_host_state, &stopped);
+    bool quitting = false;
+    std::chrono::steady_clock::time_point quit_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!quitting && std::chrono::steady_clock::now() < quit_deadline)
+    {
+        {
+            std::lock_guard<std::mutex> guard(stop_host_state.jobs_lock);
+            quitting = stop_host_state.quit;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    check(quitting, "stop asks the worker to end");
+    check(!stopped.load(), "and waits for the job the disk is busy with");
+    gate_set(&gate, true);
+    std::chrono::steady_clock::time_point stop_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!stopped.load() && std::chrono::steady_clock::now() < stop_deadline)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    check(stopped.load(), "stop returns once that job is over");
+    stopper.join();
+    check(gate_entered(&gate) == 1 && stop_host_state.jobs.empty() && !stop_host_state.started,
+          "the jobs behind it never ran and none is kept");
+}
+
+// The presence lookup doesn't remember a name that didn't resolve
+// (review 2026-11-29, transport A7): its first round is at once, then it
+// waits NET_SHARE_LINK_PRESENCE_SECONDS; the name stays unset so the next
+// round looks it up again. The final dot keeps a search domain from
+// completing it (a wildcard one would resolve it). (Fails before the fix when DNS answers within
+// the time given here, as it does offline.)
+static void test_link_presence(Fixture* fixture)
+{
+    std::string base = fixture->base;
     if (net_init())
     {
         NetShareLink* presence_link = new NetShareLink();
@@ -864,6 +972,35 @@ int main(int argc, char** argv)
         delete presence_link;
         net_shutdown();
     }
+}
+
+int main(int argc, char** argv)
+{
+    if (argc < 2)
+    {
+        std::printf("FAIL no scratch folder given\n");
+        return 1;
+    }
+    Fixture fixture;
+    if (!make_fixture(&fixture, argv[1]))
+    {
+        return 1;
+    }
+    test_roots(&fixture);
+    test_listing(&fixture);
+    test_paged(&fixture);
+    test_get(&fixture);
+    test_put(&fixture);
+    test_finish(&fixture);
+    test_config(&fixture);
+    test_windows_names(&fixture);
+    test_settings_inside_games(&fixture);
+    test_client_listed_size(&fixture);
+    test_client_list_cap(&fixture);
+    test_host_gate(&fixture);
+    test_worker(&fixture);
+    test_stop_in_worker(&fixture);
+    test_link_presence(&fixture);
 
     if (g_failures == 0)
     {
