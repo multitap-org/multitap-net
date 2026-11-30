@@ -121,10 +121,8 @@ static bool same_ignoring_case(const std::string* a, const std::string* b)
     }
     for (size_t i = 0; i < a->size(); i++)
     {
-        char x = (*a)[i];
-        char y = (*b)[i];
-        x = x >= 'A' && x <= 'Z' ? static_cast<char>(x - 'A' + 'a') : x;
-        y = y >= 'A' && y <= 'Z' ? static_cast<char>(y - 'A' + 'a') : y;
+        char x = lower_ascii((*a)[i]);
+        char y = lower_ascii((*b)[i]);
         if (x != y)
         {
             return false;
