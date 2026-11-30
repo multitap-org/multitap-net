@@ -8,11 +8,14 @@
 // Usage: frontend_net_share_folders_test <scratch folder>
 // Exit code 0 = all checks passed. Each failure is printed.
 
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <mutex>
 #include <thread>
 #include <string>
 #include <vector>
@@ -50,6 +53,161 @@ static bool has_entry(const std::vector<NetShareEntry>* entries, const char* nam
     for (size_t i = 0; i < entries->size(); i++)
     {
         if ((*entries)[i].name == name)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// --- the host's worker (review 2026-11-29, transport A5) ---------------------
+
+// A gate the worker waits at before each job's disk work (the test hook), so a
+// "slow disk" lasts exactly as long as the test wants, with no sleeps.
+struct JobGate
+{
+    std::mutex              lock;
+    std::condition_variable wake;
+    bool                    open = true;
+    uint32_t                entered = 0;   // jobs that reached the gate
+};
+
+static void gate_hook(void* user)
+{
+    JobGate* gate = static_cast<JobGate*>(user);
+    std::unique_lock<std::mutex> guard(gate->lock);
+    gate->entered++;
+    gate->wake.notify_all();
+    // 20 s is only a failsafe against a test that forgot to open it.
+    std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (!gate->open && std::chrono::steady_clock::now() < deadline)
+    {
+        gate->wake.wait_for(guard, std::chrono::milliseconds(100));
+    }
+}
+
+static void gate_set(JobGate* gate, bool open)
+{
+    {
+        std::lock_guard<std::mutex> guard(gate->lock);
+        gate->open = open;
+    }
+    gate->wake.notify_all();
+}
+
+static uint32_t gate_entered(JobGate* gate)
+{
+    std::lock_guard<std::mutex> guard(gate->lock);
+    return gate->entered;
+}
+
+// Waits (up to 10 s) for `count` jobs to have reached the gate.
+static bool gate_wait_entered(JobGate* gate, uint32_t count)
+{
+    std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    std::unique_lock<std::mutex> guard(gate->lock);
+    while (gate->entered < count && std::chrono::steady_clock::now() < deadline)
+    {
+        gate->wake.wait_for(guard, std::chrono::milliseconds(50));
+    }
+    return gate->entered >= count;
+}
+
+// A NetAccess that was never created, with an authorized device in `peer`'s
+// slot: enough for what the host asks of it (state, key, capabilities); what
+// it sends goes nowhere (net_access_send fails), which the host's counters
+// still count as an answer handed over.
+static void fake_peer(NetAccess* access, uint32_t peer, uint8_t key_byte)
+{
+    if (access->trust.devices.empty())
+    {
+        NetTrustedDevice device;
+        device.grants = NET_CAPS_ALL;
+        access->trust.devices.push_back(device);
+    }
+    access->info.offers = NET_CAPS_ALL;
+    NetAccessPeer* slot = &access->peers[peer];
+    slot->state = NetAccessPeerState::authorized;
+    slot->device = 0;
+    slot->info.uses = NET_CAPS_ALL;
+    std::memset(slot->key, key_byte, NET_KEY_SIZE);
+}
+
+static void event_for(NetAccessEvent* event, uint32_t peer, uint8_t key_byte, const uint8_t* data, size_t size)
+{
+    *event = NetAccessEvent();
+    event->type = NetAccessEventType::message;
+    event->peer = peer;
+    std::memset(event->key, key_byte, NET_KEY_SIZE);
+    event->data = data;
+    event->size = size;
+    event->channel = NetChannel::control;
+    event->caps = NET_CAPS_ALL;
+}
+
+static bool request_list(NetShareHost* host, NetAccess* access, uint32_t peer, uint8_t key_byte, uint32_t id)
+{
+    uint8_t request[128];
+    size_t size = net_share_write_list_request(request, sizeof(request), id, 0, "");
+    NetAccessEvent event;
+    event_for(&event, peer, key_byte, request, size);
+    return net_share_host_handle(host, access, &event);
+}
+
+static bool request_get(NetShareHost* host, NetAccess* access, uint32_t peer, uint8_t key_byte, uint32_t id,
+                        const char* path)
+{
+    uint8_t request[256];
+    size_t size = net_share_write_get_request(request, sizeof(request), id, 0, path);
+    NetAccessEvent event;
+    event_for(&event, peer, key_byte, request, size);
+    return net_share_host_handle(host, access, &event);
+}
+
+static size_t jobs_waiting(NetShareHost* host, uint32_t peer)
+{
+    std::lock_guard<std::mutex> guard(host->jobs_lock);
+    size_t count = 0;
+    for (size_t i = 0; i < host->jobs.size(); i++)
+    {
+        if (peer == NET_NO_PEER || host->jobs[i].peer == peer)
+        {
+            count++;
+        }
+    }
+    return count;
+}
+
+// Pumps until nothing waits for the worker any more (10 s at most).
+static bool pump_until_idle(NetShareHost* host, NetAccess* access)
+{
+    std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    for (;;)
+    {
+        net_share_host_pump(host, access, false);
+        if (jobs_waiting(host, NET_NO_PEER) == 0)
+        {
+            return true;
+        }
+        if (std::chrono::steady_clock::now() >= deadline)
+        {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
+static void stop_host(NetShareHost* host, std::atomic<bool>* finished)
+{
+    net_share_host_stop(host);
+    finished->store(true);
+}
+
+static bool copy_taken_by(const NetShareHost* host, uint32_t peer)
+{
+    for (uint32_t i = 0; i < NET_SHARE_HOST_MAX_COPIES; i++)
+    {
+        if (host->copies[i].peer == peer)
         {
             return true;
         }
@@ -518,6 +676,143 @@ int main(int argc, char** argv)
     }
     check(share_progress.id == 0, "a device that lost SHARE has its copy stopped");
     net_share_host_stop(&share_host);
+
+    // The host's disk work runs on its worker (review 2026-11-29, transport
+    // A5). The worker is held at a gate before each job, as a slow disk would
+    // hold it; the network thread's calls must come back meanwhile.
+    {
+        JobGate gate;
+        gate_set(&gate, false);
+        NetShareHost worker_host;
+        NetAccess worker_access;
+        net_share_host_start(&worker_host);
+        net_share_host_set_folders(&worker_host, &paths);
+        net_share_host_set_job_hook(&worker_host, gate_hook, &gate);
+        for (uint32_t peer = 0; peer < NET_MAX_PEERS; peer++)
+        {
+            fake_peer(&worker_access, peer, static_cast<uint8_t>(10 + peer));
+        }
+
+        // (b) A list request returns at once, with the worker stuck inside
+        // its first job: nothing was answered, and other devices' messages
+        // (and pumps) are handled meanwhile.
+        check(request_list(&worker_host, &worker_access, 0, 10, 1), "a list request is the share's");
+        check(gate_wait_entered(&gate, 1), "the worker took the list");
+        check(worker_host.answered == 0, "and the answer isn't made on the network thread");
+        check(request_list(&worker_host, &worker_access, 1, 11, 1), "another device's list request is taken while the first waits");
+        uint8_t other[4] = {16, 0, 0, 0};   // not piccolo-share's
+        NetAccessEvent other_event;
+        event_for(&other_event, 2, 12, other, sizeof(other));
+        check(!net_share_host_handle(&worker_host, &worker_access, &other_event),
+              "a message that isn't the share's is left to the frontend meanwhile");
+        net_share_host_pump(&worker_host, &worker_access, false);
+        check(worker_host.answered == 0 && jobs_waiting(&worker_host, NET_NO_PEER) == 2,
+              "pumping with the worker stuck sends nothing and keeps both requests");
+
+        // (d) The bounds: NET_SHARE_HOST_PEER_JOBS for a device, then
+        // NET_SHARE_HOST_MAX_JOBS in all; a request over either is answered
+        // `busy` at once and not queued.
+        uint32_t asked = 2;
+        for (uint32_t peer = 0; peer < 4; peer++)
+        {
+            uint32_t already = peer < 2 ? 1 : 0;
+            for (uint32_t k = already; k < NET_SHARE_HOST_PEER_JOBS + 2; k++)
+            {
+                request_list(&worker_host, &worker_access, peer, static_cast<uint8_t>(10 + peer), 100 + k);
+                asked++;
+            }
+            check(jobs_waiting(&worker_host, peer) == NET_SHARE_HOST_PEER_JOBS, "a device has at most PEER_JOBS waiting");
+        }
+        uint32_t refused = asked - NET_SHARE_HOST_MAX_JOBS;
+        check(jobs_waiting(&worker_host, NET_NO_PEER) == NET_SHARE_HOST_MAX_JOBS, "and all together at most MAX_JOBS");
+        check(worker_host.answered == refused, "every request over the bounds got its busy answer");
+        request_list(&worker_host, &worker_access, 4, 14, 1);
+        check(jobs_waiting(&worker_host, NET_NO_PEER) == NET_SHARE_HOST_MAX_JOBS && worker_host.answered == refused + 1,
+              "a device with nothing waiting is refused once the total is full");
+
+        // (c) Device 0 leaves and another takes its slot; device 1's slot is
+        // taken by another with no closed event at all: nothing queued for
+        // the old ones is answered, the new ones get nothing.
+        NetAccessEvent closed;
+        event_for(&closed, 0, 10, nullptr, 0);
+        closed.type = NetAccessEventType::closed;
+        check(!net_share_host_handle(&worker_host, &worker_access, &closed), "closed isn't the share's");
+        net_share_host_peer_closed(&worker_host, 0);
+        fake_peer(&worker_access, 0, 90);
+        check(jobs_waiting(&worker_host, 0) == 0, "a device that left has nothing waiting");
+        std::memset(worker_access.peers[1].key, 91, NET_KEY_SIZE);   // another device, nobody told the host
+        net_share_host_pump(&worker_host, &worker_access, false);
+        check(jobs_waiting(&worker_host, 1) == 0, "a slot taken by another device drops what the old one asked");
+        check(worker_host.discarded == 2 * NET_SHARE_HOST_PEER_JOBS, "those requests are counted as dropped");
+        uint32_t answered_before = worker_host.answered;
+        gate_set(&gate, true);
+        check(pump_until_idle(&worker_host, &worker_access), "the rest are answered once the disk is back");
+        check(worker_host.answered == answered_before + 2 * NET_SHARE_HOST_PEER_JOBS,
+              "only the devices still there (2 and 3) get answers");
+        check(gate_entered(&gate) == 1 + 2 * NET_SHARE_HOST_PEER_JOBS,
+              "the dropped requests that hadn't begun never reached the disk");
+
+        // A get taken by the worker holds its engine and is answered later;
+        // one whose device is gone (slot reused) frees the engine and starts
+        // no copy, another device's starts.
+        gate_set(&gate, false);
+        uint32_t entered_before = gate_entered(&gate);
+        check(request_get(&worker_host, &worker_access, 5, 15, 7, "roms/gba/Metroid Fusion.gba"), "a get is the share's");
+        check(copy_taken_by(&worker_host, 5), "a get takes an engine at once (nobody else can)");
+        check(gate_wait_entered(&gate, entered_before + 1), "the worker took the get");
+        check(request_get(&worker_host, &worker_access, 6, 16, 8, "roms/gba/Metroid Fusion.gba"), "a second get");
+        uint32_t answered_get = worker_host.answered;
+        std::memset(worker_access.peers[5].key, 95, NET_KEY_SIZE);
+        net_share_host_pump(&worker_host, &worker_access, false);
+        check(!copy_taken_by(&worker_host, 5), "the copy taken for a device that is gone is let go");
+        gate_set(&gate, true);
+        check(pump_until_idle(&worker_host, &worker_access), "the gets are done with");
+        check(worker_host.answered == answered_get + 1, "only the device still there is answered");
+
+        net_share_host_stop(&worker_host);
+    }
+
+    // (e) Stopping with a job in the worker: the job is waited for, the ones
+    // behind it are never run, nothing is left (the ASan run checks leaks).
+    {
+        JobGate gate;
+        gate_set(&gate, false);
+        NetShareHost stop_host_state;
+        NetAccess stop_access;
+        net_share_host_start(&stop_host_state);
+        net_share_host_set_folders(&stop_host_state, &paths);
+        net_share_host_set_job_hook(&stop_host_state, gate_hook, &gate);
+        fake_peer(&stop_access, 0, 10);
+        for (uint32_t k = 0; k < NET_SHARE_HOST_PEER_JOBS; k++)
+        {
+            request_list(&stop_host_state, &stop_access, 0, 10, 1 + k);
+        }
+        check(gate_wait_entered(&gate, 1), "the worker is inside its first job");
+        std::atomic<bool> stopped(false);
+        std::thread stopper(stop_host, &stop_host_state, &stopped);
+        bool quitting = false;
+        std::chrono::steady_clock::time_point quit_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!quitting && std::chrono::steady_clock::now() < quit_deadline)
+        {
+            {
+                std::lock_guard<std::mutex> guard(stop_host_state.jobs_lock);
+                quitting = stop_host_state.quit;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        check(quitting, "stop asks the worker to end");
+        check(!stopped.load(), "and waits for the job the disk is busy with");
+        gate_set(&gate, true);
+        std::chrono::steady_clock::time_point stop_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!stopped.load() && std::chrono::steady_clock::now() < stop_deadline)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        check(stopped.load(), "stop returns once that job is over");
+        stopper.join();
+        check(gate_entered(&gate) == 1 && stop_host_state.jobs.empty() && !stop_host_state.started,
+              "the jobs behind it never ran and none is kept");
+    }
 
     // The presence lookup doesn't remember a name that didn't resolve
     // (review 2026-11-29, transport A7): its first round is at once, then it
