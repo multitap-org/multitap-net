@@ -7,7 +7,7 @@
 // (the part thrown away, nothing put in place); a file shorter than announced
 // fails the sender; chunks out of order are refused; empty files copy.
 //
-// Usage: frontend_net_share_engine_test <scratch folder>
+// Usage: multitap_net_share_engine_test <scratch folder>
 // Exit code 0 = all checks passed. Each failure is printed.
 
 #include <chrono>

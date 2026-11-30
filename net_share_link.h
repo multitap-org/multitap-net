@@ -1,12 +1,13 @@
 #pragma once
 
 // A frontend's connection to another piccolo, as its client, for
-// piccolo-share (net_share_client.h): on its own thread like net_service
-// (NetClient polled about every millisecond, so copies aren't paced by the
-// frontend's frames), with LAN discovery to find piccolos and pairing for a
-// new one (the other side shows a code, our user types it: net_pairing.h). piccolo is a host for phones and other piccolos and
-// at the same time, through this, a client of one other piccolo: two
-// sockets (its listener and this one's ephemeral port).
+// piccolo-share (net_share_client.h), pairing and the paired hosts' grants and
+// presence: on its own thread like net_service (NetClient polled about every
+// millisecond, so copies aren't paced by the frontend's frames), with LAN
+// discovery to find piccolos and pairing for a new one (the other side shows
+// a code, our user types it: net_pairing.h). piccolo is a host for phones and
+// other piccolos and at the same time, through this, a client of one other
+// piccolo: two sockets (its listener and this one's ephemeral port).
 //
 // Every function locks the link's mutex itself; the thread takes it only for
 // its short polls. Nothing here touches SDL or the frontend.

@@ -1,11 +1,12 @@
 #pragma once
 
-// NetHost's WebRTC backend (net_host.h owns it; nothing else includes this).
+// The WebRTC transport: NetHost's peers (net_host.cpp drives them) and the
+// beacon's signaling socket (net_signal).
 // Peers connected through WebRTC data channels instead of ENet: the same
-// three channels (control reliable and ordered; input and stream unordered,
-// no retransmits, which net_link turns into "sequenced" like ENet's), the
-// same bytes on them, so net_session / net_link / everything above can't tell
-// the difference.
+// four channels (control and files reliable and ordered; input and stream
+// unordered, no retransmits, which net_link turns into "sequenced" like
+// ENet's), the same bytes on them, so net_session / net_link / everything
+// above can't tell the difference.
 //
 // One implementation per platform, chosen by CMake (never both in one build):
 //   net_rtc_datachannel.cpp  libdatachannel (desktop, Android)

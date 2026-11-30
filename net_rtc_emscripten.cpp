@@ -1,6 +1,6 @@
 // net_rtc.h in the browser (Emscripten): the browser's own RTCPeerConnection,
 // RTCDataChannel and WebSocket, driven by net_webrtc.js (linked with
-// --js-library; frontend_net adds it to whatever links it).
+// --js-library; multitap_net adds it to whatever links it).
 //
 // Threads: those browser objects only exist on the page's main thread, and
 // the network runs on its own thread (net_service, a pthread). So nothing
@@ -293,7 +293,7 @@ struct NetRtc
     RtcPeer   peers[NET_RTC_MAX_PEERS];
 };
 
-static std::mutex g_slots_lock;   // the two tables below (create / destroy / open / close)
+static std::mutex g_slots_lock;   // g_instances below and g_sockets (signaling socket section): create / destroy / open / close
 static NetRtc g_instances[MAX_INSTANCES];
 
 bool net_rtc_only()

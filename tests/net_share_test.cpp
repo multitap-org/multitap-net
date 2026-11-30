@@ -3,7 +3,7 @@
 // kinds and flags), chunks within their bounds, list results paged so every
 // entry arrives once, and every type in SHARE's range.
 //
-// Usage: frontend_net_share_test
+// Usage: multitap_net_share_test
 // Exit code 0 = all checks passed. Each failure is printed.
 
 #include <cstdio>

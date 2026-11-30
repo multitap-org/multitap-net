@@ -126,7 +126,7 @@ struct NetBeaconHost
     uint32_t        server_count = 0;
     std::vector<BeaconId> ids;          // one per paired device
     NetBeaconPunch  punches[NET_BEACON_MAX_PUNCHES];
-    uint32_t        intros = 0;         // INTROs taken (for tests and logs)
+    uint32_t        intros = 0;         // INTROs taken (for tests)
 };
 
 // `count` 0 turns it off. Registering starts at the next update.
@@ -146,7 +146,7 @@ enum class NetBeaconMeetState
     idle,
     meeting,    // MEET sent, waiting for INTRO
     punching,   // INTRO arrived; punching, connect target not chosen yet
-    connect,    // target chosen (net_beacon_client_target); still punching until it times out
+    connect,    // target chosen (`target`); still punching until it times out
     failed,     // see `failure`
 };
 

@@ -656,7 +656,9 @@ NetRtcSocket* net_rtc_socket_open(const char* url)
     // Android's own store isn't one: without this every wss fails. Andrés,
     // 2026-11-21: no check on Android. What crosses this socket is sealed end
     // to end with the pairing keys and the beacon is untrusted by design;
-    // someone in the middle sees room ids and can drop messages, no more.
+    // someone in the middle sees room ids and can drop or replay messages (a
+    // replayed offer costs a peer slot until it times out), but not read or
+    // forge them.
     config.disableTlsVerification = true;
 #endif
     socket->ws = rtcCreateWebSocketEx(url, &config);

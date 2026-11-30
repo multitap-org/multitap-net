@@ -6,12 +6,12 @@
 //
 // Paths are virtual, like net_content.h's: the first part names one shared
 // folder, the rest goes down from there with '/'. The shared folders are the
-// game folders plus SAVES, STATES and SCREENSHOTS; the root listing ("")
-// says which is which by kind, so a client knows where a game's saves and
-// states live.
+// game folders plus SAVES, STATES, SCREENSHOTS, RECORDINGS and CONFIG
+// (whichever the frontend shares); the root listing ("") says which is which
+// by kind, so a client knows where a game's saves and states live.
 // Archives are plain files here (copied whole, never browsed). The host
-// resolves every path without ever leaving the shared folders (the same part
-// rules as net_content.h, then host_fs_is_inside); writes go to a hidden
+// resolves every path without ever leaving the shared folders (the part
+// rules of net_content_part_is_safe, then host_fs_is_inside); writes go to a hidden
 // part file next to the target and are renamed over only once the whole file
 // has arrived and its hash matches.
 //

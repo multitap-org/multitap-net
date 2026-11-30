@@ -1,8 +1,8 @@
 #pragma once
 
 // One peer's encrypted link, as pure functions (no sockets): the Noise
-// handshake (net_noise.h) on the control channel, then every payload on both
-// channels encrypted. net_session.h runs one per connected ENet peer.
+// handshake (net_noise.h) on the control channel, then every payload on every
+// channel encrypted. net_session.h runs one per connected peer (ENet or WebRTC).
 //
 // control (reliable, in order): the three handshake messages, then transport
 //   messages with Noise's implicit nonces 0, 1, 2... Order and delivery are
@@ -15,9 +15,12 @@
 // stream (unreliable, sequenced): like input, with its own nonces and its
 // own "last accepted", so packets of one channel never make the other's look
 // old.
+// files (reliable, in order, but beside control): its own nonces in the input
+// space with bit 61, strictly increasing.
 // The channels use the same key per direction, so their nonces must never
 // meet: input nonces have the top bit set, stream nonces the top two bits,
-// control nonces never get there (2^62 messages each).
+// files nonces the top bit and bit 61, control nonces never get there (2^61
+// messages each).
 //
 // ENet's own headers stay in the clear: someone on the path can see that
 // packets flow and can cut the connection, but can't read, forge or replay
@@ -88,7 +91,7 @@ NetLinkReceive net_link_receive_control(NetLink* link, const uint8_t* data, size
 // doesn't authenticate, is a replay, or the link isn't ready.
 bool net_link_open_input(NetLink* link, const uint8_t* data, size_t size, uint8_t* payload, size_t capacity,
                          size_t* payload_size);
-// The same for either unreliable channel (input or stream).
+// The same for input, stream or files (any channel with explicit nonces).
 bool net_link_open_unreliable(NetLink* link, NetChannel channel, const uint8_t* data, size_t size, uint8_t* payload,
                               size_t capacity, size_t* payload_size);
 

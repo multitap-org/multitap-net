@@ -3,9 +3,11 @@
 // leading out left out), gets and puts that never leave the shared folders
 // ("..", backslashes, ':', hidden names, symlinks pointing out, a file where
 // a folder should be), puts that refuse to overwrite unless asked, resume
-// from a part file, and finishing / discarding a put.
+// from a part file, and finishing / discarding a put. It also checks the
+// share client (listed size, list cap), the host's handler gate and the
+// link's presence lookup.
 //
-// Usage: frontend_net_share_folders_test <scratch folder>
+// Usage: multitap_net_share_folders_test <scratch folder>
 // Exit code 0 = all checks passed. Each failure is printed.
 
 #include <atomic>

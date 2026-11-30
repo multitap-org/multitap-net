@@ -17,9 +17,8 @@
 //
 // The host resolves them (net_content_folders.h) and refuses anything that
 // isn't inside a game folder once symlinks and ".." are followed: a part
-// that is "", "." or "..", or holds '\\', ':' or a control character, is
-// refused before the disk is touched, and the result is checked with
-// host_fs_is_inside.
+// that net_content_part_is_safe refuses is refused before the disk is
+// touched, and the result is checked with host_fs_is_inside.
 //
 // Messages (control channel, little-endian; text = u16 length + UTF-8):
 //

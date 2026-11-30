@@ -6,14 +6,15 @@
 //
 // CONFIG (Andrés, 2026-11-25) holds only configs that don't depend on the
 // device (remaps, combos and macros, core options, per-core / per-game
-// overrides). Whatever the folder, these names are never listed, read or
-// written there, at any depth: the device's identity and paired devices
-// (net_identity.cfg, net_devices.cfg, net_hosts.cfg and its .old), cache/,
-// and the names the frontend adds (its global settings file, recent games).
+// overrides). In CONFIG these names are never listed, read or written, at
+// any depth: the device's identity and paired devices (net_identity.cfg,
+// net_devices.cfg, net_hosts.cfg and its .old), cache/, and the names the
+// frontend adds (its global settings file, recent games). As files (and
+// their '.tmp' leftovers) they are never served or written from any root,
+// judged by their real name.
 //
-// Every path a device sends goes through the same part rules as
-// net_content.h ("", ".", "..", '\\', ':' and control characters refused
-// before the disk is touched), then host_fs_is_inside on what exists. Names
+// Every path a device sends goes through net_content_part_is_safe's rules
+// (refused before the disk is touched), then host_fs_is_inside on what exists. Names
 // starting with '.' are hidden and can't be written: the part files a put
 // writes into are hidden ones, ".<name>.piccolo-part" next to the target,
 // renamed over it only once the whole file is there and its hash matched
@@ -58,8 +59,8 @@ struct NetShareFolders
 
 // The game folders, then SAVES, STATES, SCREENSHOTS, RECORDINGS and CONFIG.
 // Folders that don't exist now are left out; call again when the settings
-// change. A game folder whose name is taken ("saves" can't be "SAVES"... but
-// "SAVES" can) gets " 2", " 3".
+// change. A game folder whose name is already taken (names compare exactly: a
+// "saves" folder stays "saves", a "SAVES" one becomes "SAVES 2") gets " 2", " 3".
 void net_share_set_folders(NetShareFolders* folders, const NetShareFolderPaths* paths);
 
 // What's in a virtual folder: "" = the shared folders (their kinds),

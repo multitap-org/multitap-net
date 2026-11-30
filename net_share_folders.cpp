@@ -317,7 +317,7 @@ NetShareStatus net_share_list(const NetShareFolders* folders, const char* path, 
             entry.name = folders->roots[i].name;
             entries->push_back(entry);
         }
-        return NetShareStatus::ok;   // game folders in the settings' order, then SAVES, STATES
+        return NetShareStatus::ok;   // game folders in the settings' order, then the fixed ones
     }
     std::string real_path;
     NetShareStatus status = resolve_existing(folders, path, &real_path);

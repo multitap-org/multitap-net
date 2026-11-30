@@ -1,6 +1,7 @@
 // WebRTC in the browser (net_rtc_emscripten.cpp + net_webrtc.js), in one page.
-// Built only for Emscripten, with MULTITAP_WEB_TESTS=ON (tests/web/README.md
-// says how to serve and open it). main() runs on a pthread
+// Built for Emscripten as multitap_net_web_test, with MULTITAP_WEB_TESTS=ON
+// (tests/web/README.md says how to serve and open it); the same file builds
+// natively as multitap_net_web_host. main() runs on a pthread
 // (PROXY_TO_PTHREAD), like the network thread in a frontend, so every
 // command really crosses to the page's main thread.
 //
@@ -14,7 +15,7 @@
 //
 // 3. Mixed (by hand, argv[2]): "host" runs a NetAccess with a fixed key,
 //    "client" a NetClient with the matching fixed key. Either side may be
-//    the page or the native build (frontend_net_web_host: libdatachannel),
+//    the page or the native build (multitap_net_web_host: libdatachannel),
 //    so both directions are checked:
 //      - native host, page client: a browser meets a native piccolo (the
 //        phone <-> browser case);
