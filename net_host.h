@@ -5,8 +5,10 @@
 // socket (LAN discovery, the beacon's messages: net_beacon.h) picked out
 // before ENet sees them.
 //
-// ENet stays behind this module: nothing else includes enet.h. No SDL either,
-// so a headless piccolo or a host process could use it as it is.
+// ENet stays behind this module: nothing outside net_host*.cpp and
+// net_address.cpp includes enet.h (tests/net_test.cpp looks inside on
+// purpose). No SDL either, so a headless piccolo or a host process could use
+// it as it is.
 //
 // Two kinds of NetHost:
 //   - listener: bound to a known port (NET_DEFAULT_PORT unless configured),
