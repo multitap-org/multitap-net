@@ -148,6 +148,9 @@ bool net_pair_build_signed(NetVerifyBuildFn verify, void* user, const NetDeviceI
 bool net_pair_code_generate(char* code);
 // Exactly 9 ASCII digits.
 bool net_pair_code_valid(const char* code);
+// The code as CPace's password: its NET_PAIR_CODE_DIGITS characters as bytes
+// in `prs` (the caller wipes it after use).
+void net_pair_code_bytes(const char* code, uint8_t* prs);
 
 // CPace inputs for one connection.
 void net_pair_ci(const uint8_t* client_key, const uint8_t* host_key, uint8_t* ci);

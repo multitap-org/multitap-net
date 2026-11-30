@@ -387,10 +387,7 @@ static void start_pairing(NetClient* client)
     uint8_t ci[NET_PAIR_CI_SIZE];
     net_pair_ci(client->our_key, client->host_key, ci);
     uint8_t prs[NET_PAIR_CODE_DIGITS];
-    for (size_t i = 0; i < NET_PAIR_CODE_DIGITS; i++)
-    {
-        prs[i] = static_cast<uint8_t>(client->code[i]);
-    }
+    net_pair_code_bytes(client->code, prs);
     // CPace finishes when the response arrives (client->cpace keeps the scalar).
     bool started = net_cpace_start(&client->cpace, prs, sizeof(prs), ci, sizeof(ci), client->handshake_hash,
                                    NET_PAIR_SID_SIZE);

@@ -561,10 +561,7 @@ static void on_pair_request(NetAccess* access, uint32_t index, const uint8_t* da
     net_pair_ci(peer->key, access->host_key, ci);
     NetCpace cpace;
     uint8_t prs[NET_PAIR_CODE_DIGITS];
-    for (size_t i = 0; i < NET_PAIR_CODE_DIGITS; i++)
-    {
-        prs[i] = static_cast<uint8_t>(peer->code[i]);
-    }
+    net_pair_code_bytes(peer->code, prs);
     bool started = net_cpace_start(&cpace, prs, sizeof(prs), ci, sizeof(ci), peer->handshake_hash, NET_PAIR_SID_SIZE);
     crypto_wipe(prs, sizeof(prs));
     uint8_t our_share[NET_CPACE_SHARE_SIZE];

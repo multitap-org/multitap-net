@@ -53,6 +53,14 @@ bool net_pair_code_valid(const char* code)
     return true;
 }
 
+void net_pair_code_bytes(const char* code, uint8_t* prs)
+{
+    for (size_t i = 0; i < NET_PAIR_CODE_DIGITS; i++)
+    {
+        prs[i] = static_cast<uint8_t>(code[i]);
+    }
+}
+
 void net_pair_ci(const uint8_t* client_key, const uint8_t* host_key, uint8_t* ci)
 {
     // Fixed sizes, so plain concatenation is unambiguous.
