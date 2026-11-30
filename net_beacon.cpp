@@ -1,13 +1,18 @@
-#include "net_beacon.h"
+// Meetings through the beacon: the meeting ids and keys derived from the device
+// keys, the messages every part sends, the punches, the host's registration and
+// introductions, the client's meeting, and the presence of paired hosts.
 
-#include "net_pairing.h"
+#include "net_beacon.h"
 
 #include <cstring>
 
 #include <monocypher.h>
 
 #include "host_log.h"
+#include "net_pairing.h"
 #include "net_random.h"
+
+// --- Meeting ids and keys ---------------------------------------------------
 
 static const char MEETING_ID_PREFIX[] = "multitap beacon v1";
 static const char SIGNAL_KEY_PREFIX[] = "multitap signal v1";
@@ -69,23 +74,7 @@ void net_beacon_pair_signal_key(const char* slot, uint8_t* key)
     derive_slot(slot, PAIR_SIGNAL_KEY_PREFIX, sizeof(PAIR_SIGNAL_KEY_PREFIX) - 1, key, 32);
 }
 
-const char* net_beacon_status_name(NetBeaconStatus status)
-{
-    switch (status)
-    {
-    case NetBeaconStatus::off:
-        return "off";
-    case NetBeaconStatus::waiting:
-        return "waiting";
-    case NetBeaconStatus::registered:
-        return "registered";
-    case NetBeaconStatus::symmetric_nat:
-        return "symmetric NAT";
-    case NetBeaconStatus::unreachable:
-        return "unreachable";
-    }
-    return "?";
-}
+// --- Messages ---------------------------------------------------------------
 
 static uint64_t random_nonce()
 {
@@ -117,7 +106,7 @@ static bool send_message(NetHost* host, NetAddress to, const BeaconMessage* mess
     return size > 0 && net_host_send_datagram(host, to, packet, size);
 }
 
-// --- Punches (both sides) -------------------------------------------------
+// --- Punches (both sides) ---------------------------------------------------
 
 static void punch_add(NetBeaconPunch* punches, uint32_t count, NetAddress to, const BeaconId* id, uint64_t nonce,
                       double now)
@@ -468,7 +457,27 @@ NetBeaconStatus net_beacon_host_status(const NetBeaconHost* beacon, double now)
     return NetBeaconStatus::waiting;
 }
 
+const char* net_beacon_status_name(NetBeaconStatus status)
+{
+    switch (status)
+    {
+    case NetBeaconStatus::off:
+        return "off";
+    case NetBeaconStatus::waiting:
+        return "waiting";
+    case NetBeaconStatus::registered:
+        return "registered";
+    case NetBeaconStatus::symmetric_nat:
+        return "symmetric NAT";
+    case NetBeaconStatus::unreachable:
+        return "unreachable";
+    }
+    return "?";
+}
+
 // --- Client -----------------------------------------------------------------
+
+static constexpr uint32_t CLIENT_PUNCHES = NET_BEACON_MAX_SERVERS * 2;
 
 bool net_beacon_client_start(NetBeaconClient* beacon, const NetAddress* servers, uint32_t count, const BeaconId* id,
                              double now)
@@ -499,8 +508,6 @@ void net_beacon_client_stop(NetBeaconClient* beacon)
 {
     *beacon = {};
 }
-
-static constexpr uint32_t CLIENT_PUNCHES = NET_BEACON_MAX_SERVERS * 2;
 
 void net_beacon_client_update(NetBeaconClient* beacon, NetHost* host, double now)
 {
@@ -619,6 +626,8 @@ bool net_beacon_client_receive(NetBeaconClient* beacon, NetHost* host, const Bea
     }
     return false;
 }
+
+// --- Presence ---------------------------------------------------------------
 
 bool net_beacon_ask_presence(NetHost* host, const NetAddress* servers, uint32_t count, const BeaconId* ids,
                              uint32_t id_count, uint64_t nonce)
