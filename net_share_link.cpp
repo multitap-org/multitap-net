@@ -1,3 +1,8 @@
+// The frontend's connection to another piccolo: LAN discovery, the connection's
+// events and what the copies send, the thread that runs them, starting and
+// stopping, connecting (by address, through the beacon, pairing), the status, the
+// paired hosts and the calls into the share client.
+
 #include "net_share_link.h"
 
 #include <chrono>
@@ -6,6 +11,8 @@
 #include "host_log.h"
 #include "net_link.h"
 #include "net_share_host.h"
+
+// --- LAN discovery ----------------------------------------------------------
 
 static bool same_address(const NetAddress* a, const NetAddress* b)
 {
@@ -94,6 +101,8 @@ static void discover(NetShareLink* link, double now)
     }
     link->found_count = kept;
 }
+
+// --- The connection ---------------------------------------------------------
 
 // With the lock held: the connection's events, then what the copies send.
 static void poll_client(NetShareLink* link)
@@ -193,6 +202,8 @@ static void poll_client(NetShareLink* link)
     }
 }
 
+// --- The thread -------------------------------------------------------------
+
 static void run(NetShareLink* link)
 {
     for (;;)
@@ -260,6 +271,8 @@ static void run(NetShareLink* link)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 }
+
+// --- Start and stop ---------------------------------------------------------
 
 bool net_share_link_start(NetShareLink* link, const NetKeypair* identity, const NetDeviceInfo* info,
                           const char* devices_path)
@@ -338,6 +351,8 @@ void net_share_link_set_folders(NetShareLink* link, const NetShareFolderPaths* p
     std::lock_guard<std::mutex> guard(link->lock);
     net_share_set_folders(&link->folders, paths);
 }
+
+// --- Connecting -------------------------------------------------------------
 
 bool net_share_link_connect(NetShareLink* link, NetAddress address, bool pair)
 {
@@ -424,6 +439,17 @@ bool net_share_link_pair_beacon(NetShareLink* link, const char* code)
     return true;
 }
 
+bool net_share_link_enter_code(NetShareLink* link, const char* code)
+{
+    std::lock_guard<std::mutex> guard(link->lock);
+    if (!link->running || !link->code_needed || !net_client_enter_code(&link->client, code))
+    {
+        return false;
+    }
+    link->code_needed = false;
+    return true;
+}
+
 void net_share_link_disconnect(NetShareLink* link)
 {
     std::lock_guard<std::mutex> guard(link->lock);
@@ -437,6 +463,8 @@ void net_share_link_disconnect(NetShareLink* link)
     link->state = link->running ? NetShareLinkState::idle : NetShareLinkState::off;
     link->refusal = NetClientRefusal::none;
 }
+
+// --- Status -----------------------------------------------------------------
 
 void net_share_link_status(NetShareLink* link, NetShareLinkStatus* status)
 {
@@ -477,6 +505,28 @@ void net_share_link_status(NetShareLink* link, NetShareLinkStatus* status)
     }
     status->paired_devices = link->client.trust.devices;
 }
+
+// --- Paired hosts -----------------------------------------------------------
+
+bool net_share_link_set_grants(NetShareLink* link, uint32_t device, NetCaps grants)
+{
+    std::lock_guard<std::mutex> guard(link->lock);
+    if (!link->running || device >= link->client.trust.devices.size())
+    {
+        return false;
+    }
+    link->newly_paired = false;   // the DONE screen's ticks are in
+    net_client_set_grants(&link->client, device, grants);
+    return true;
+}
+
+bool net_share_link_forget_host(NetShareLink* link, uint32_t device)
+{
+    std::lock_guard<std::mutex> guard(link->lock);
+    return link->running && net_client_unpair(&link->client, device);
+}
+
+// --- The share client's calls -----------------------------------------------
 
 void net_share_link_list(NetShareLink* link, const char* path)
 {
@@ -521,33 +571,4 @@ void net_share_link_take_done(NetShareLink* link, std::vector<NetShareClientDone
     std::lock_guard<std::mutex> guard(link->lock);
     done->clear();
     done->swap(link->share.done);
-}
-
-bool net_share_link_set_grants(NetShareLink* link, uint32_t device, NetCaps grants)
-{
-    std::lock_guard<std::mutex> guard(link->lock);
-    if (!link->running || device >= link->client.trust.devices.size())
-    {
-        return false;
-    }
-    link->newly_paired = false;   // the DONE screen's ticks are in
-    net_client_set_grants(&link->client, device, grants);
-    return true;
-}
-
-bool net_share_link_enter_code(NetShareLink* link, const char* code)
-{
-    std::lock_guard<std::mutex> guard(link->lock);
-    if (!link->running || !link->code_needed || !net_client_enter_code(&link->client, code))
-    {
-        return false;
-    }
-    link->code_needed = false;
-    return true;
-}
-
-bool net_share_link_forget_host(NetShareLink* link, uint32_t device)
-{
-    std::lock_guard<std::mutex> guard(link->lock);
-    return link->running && net_client_unpair(&link->client, device);
 }
