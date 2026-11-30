@@ -592,107 +592,108 @@ static void on_guest_control(NetClient* client, const uint8_t* data, size_t size
     }
 }
 
-static void on_control(NetClient* client, const uint8_t* data, size_t size, NetClientEvent* event)
+// on_control in `ready`: unpair, a new welcome, or an application message.
+static void on_control_ready(NetClient* client, const uint8_t* data, size_t size, uint8_t type, NetClientEvent* event)
 {
-    if (client->guest)
+    NetDeviceInfo host;
+    NetCaps caps = 0;
+    if (net_message_read_unpair(data, size))
     {
-        on_guest_control(client, data, size, event);
+        // The host forgot us: forget it. It closes the connection.
+        edit_begin(client);
+        if (client->device >= 0)
+        {
+            net_trust_remove(&client->trust, static_cast<uint32_t>(client->device));
+        }
+        edit_end(client);
+        client->device = -1;
+        event->type = NetClientEventType::unpaired;
         return;
     }
-    uint8_t type = net_message_type(data, size);
-    if (client->state == NetClientState::ready)
+    if (net_message_read_welcome(data, size, &caps, &host))
     {
-        NetDeviceInfo host;
-        NetCaps caps = 0;
-        if (net_message_read_unpair(data, size))
-        {
-            // The host forgot us: forget it. It closes the connection.
-            edit_begin(client);
-            if (client->device >= 0)
-            {
-                net_trust_remove(&client->trust, static_cast<uint32_t>(client->device));
-            }
-            edit_end(client);
-            client->device = -1;
-            event->type = NetClientEventType::unpaired;
-            return;
-        }
-        if (net_message_read_welcome(data, size, &caps, &host))
-        {
-            // Sent again when the host changes what we may use.
-            client->caps = caps;
-            store_host(client);
-            event->type = NetClientEventType::caps;
-            event->caps = caps;
-            return;
-        }
-        if (type >= NET_MESSAGE_FIRST_APP)
-        {
-            event->type = NetClientEventType::message;
-            event->channel = NetChannel::control;
-            event->data = data;
-            event->size = size;
-        }
+        // Sent again when the host changes what we may use.
+        client->caps = caps;
+        store_host(client);
+        event->type = NetClientEventType::caps;
+        event->caps = caps;
         return;
     }
-    if (client->state == NetClientState::waiting)
+    if (type >= NET_MESSAGE_FIRST_APP)
     {
-        bool open = false;
-        NetCaps caps = 0;
-        if (net_message_read_welcome(data, size, &caps, &client->host))
+        event->type = NetClientEventType::message;
+        event->channel = NetChannel::control;
+        event->data = data;
+        event->size = size;
+    }
+}
+
+// on_control in `waiting`: the host's welcome or pairing_needed. False for
+// anything else (on_control then closes: out of place).
+static bool on_control_waiting(NetClient* client, const uint8_t* data, size_t size, NetClientEvent* event)
+{
+    bool open = false;
+    NetCaps caps = 0;
+    if (net_message_read_welcome(data, size, &caps, &client->host))
+    {
+        client->host_signed = net_pair_build_signed(client->verify_build, client->verify_user, &client->host);
+        refresh_trust(client);
+        int32_t device = net_trust_find(&client->trust, client->host_key);
+        if (device < 0)
         {
-            client->host_signed = net_pair_build_signed(client->verify_build, client->verify_user, &client->host);
-            refresh_trust(client);
-            int32_t device = net_trust_find(&client->trust, client->host_key);
-            if (device < 0)
-            {
-                refuse(client, NetClientRefusal::unknown_host, true, event);
-                return;
-            }
-            forget_secrets(client);
-            client->device = device;
-            client->caps = caps;
-            client->state = NetClientState::ready;
-            store_host(client);
-            send_grant(client);
-            event->type = NetClientEventType::ready;
-            event->device = client->device;
-            event->caps = caps;
+            refuse(client, NetClientRefusal::unknown_host, true, event);
+            return true;
+        }
+        forget_secrets(client);
+        client->device = device;
+        client->caps = caps;
+        client->state = NetClientState::ready;
+        store_host(client);
+        send_grant(client);
+        event->type = NetClientEventType::ready;
+        event->device = client->device;
+        event->caps = caps;
+        event->host = client->host;
+        event->host_signed = client->host_signed;
+        return true;
+    }
+    if (net_message_read_pairing_needed(data, size, &open, &client->host))
+    {
+        client->host_signed = net_pair_build_signed(client->verify_build, client->verify_user, &client->host);
+        if (!open)
+        {
+            // The host closes the connection itself after this message.
+            refuse(client, client->pair ? NetClientRefusal::pairing_closed : NetClientRefusal::not_paired, false,
+                   event);
+        }
+        else if (!client->pair)
+        {
+            refuse(client, NetClientRefusal::not_paired, true, event);
+        }
+        else if (client->has_code)
+        {
+            // Typed before we met (GENERATE PAIRING CODE there): ask and
+            // answer at once.
+            ask_code(client);
+            start_pairing(client);
+        }
+        else
+        {
+            ask_code(client);
+            event->type = NetClientEventType::code_needed;
             event->host = client->host;
             event->host_signed = client->host_signed;
-            return;
         }
-        if (net_message_read_pairing_needed(data, size, &open, &client->host))
-        {
-            client->host_signed = net_pair_build_signed(client->verify_build, client->verify_user, &client->host);
-            if (!open)
-            {
-                // The host closes the connection itself after this message.
-                refuse(client, client->pair ? NetClientRefusal::pairing_closed : NetClientRefusal::not_paired, false,
-                       event);
-            }
-            else if (!client->pair)
-            {
-                refuse(client, NetClientRefusal::not_paired, true, event);
-            }
-            else if (client->has_code)
-            {
-                // Typed before we met (GENERATE PAIRING CODE there): ask and
-                // answer at once.
-                ask_code(client);
-                start_pairing(client);
-            }
-            else
-            {
-                ask_code(client);
-                event->type = NetClientEventType::code_needed;
-                event->host = client->host;
-                event->host_signed = client->host_signed;
-            }
-            return;
-        }
+        return true;
     }
-    else if (client->state == NetClientState::code_wait)
+    return false;
+}
+
+// on_control in code_wait, pairing and confirming. False in any other state
+// (on_control then closes: out of place).
+static bool on_control_pairing(NetClient* client, const uint8_t* data, size_t size, uint8_t type, NetClientEvent* event)
+{
+    if (client->state == NetClientState::code_wait)
     {
         // Waiting for our user's code: only a refusal can come (the host's
         // user said no); the host closes after it.
@@ -701,12 +702,12 @@ static void on_control(NetClient* client, const uint8_t* data, size_t size, NetC
         {
             refuse(client, NetClientRefusal::refused, false, event);
         }
-        return;
+        return true;
     }
     else if (client->state == NetClientState::pairing && type == static_cast<uint8_t>(NetMessage::pair_response))
     {
         on_pair_response(client, data, size, event);
-        return;
+        return true;
     }
     else if (client->state == NetClientState::pairing || client->state == NetClientState::confirming)
     {
@@ -726,7 +727,7 @@ static void on_control(NetClient* client, const uint8_t* data, size_t size, NetC
             event->device = client->device;
             event->host = client->host;
             event->host_signed = client->host_signed;
-            return;
+            return true;
         }
         bool ok = false;
         if (net_message_read_pair_result(data, size, &ok) && ok && client->state == NetClientState::confirming)
@@ -741,9 +742,36 @@ static void on_control(NetClient* client, const uint8_t* data, size_t size, NetC
             edit_end(client);
             forget_secrets(client);
             client->welcome_pending = true;   // `ready` once the welcome says what we may use (just after)
-            return;
+            return true;
         }
         refuse(client, NetClientRefusal::refused, false, event);   // the host closes after a refused result
+        return true;
+    }
+    return false;
+}
+
+static void on_control(NetClient* client, const uint8_t* data, size_t size, NetClientEvent* event)
+{
+    if (client->guest)
+    {
+        on_guest_control(client, data, size, event);
+        return;
+    }
+    uint8_t type = net_message_type(data, size);
+    if (client->state == NetClientState::ready)
+    {
+        on_control_ready(client, data, size, type, event);
+        return;
+    }
+    if (client->state == NetClientState::waiting)
+    {
+        if (on_control_waiting(client, data, size, event))
+        {
+            return;
+        }
+    }
+    else if (on_control_pairing(client, data, size, type, event))
+    {
         return;
     }
     host_log(LogLevel::warning, "Network: message %u out of place (state %d): closed", static_cast<unsigned>(type),
