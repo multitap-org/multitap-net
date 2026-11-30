@@ -11,12 +11,6 @@
 #include <string>
 #include <thread>
 
-#ifdef _WIN32
-#include <direct.h>
-#else
-#include <unistd.h>
-#endif
-
 #include "net_access.h"
 #include "net_client.h"
 #include "net_trust.h"
@@ -445,14 +439,11 @@ static void test_trust_files(const char* folder)
     check(saved.devices.size() == 2, "the merged list is saved");
 }
 
-// Removes an empty folder (std::remove only does on POSIX).
+// Removes an empty folder (std::remove only does on POSIX; host_fs_remove_file
+// does on every platform).
 static void remove_folder(const char* path)
 {
-#ifdef _WIN32
-    _rmdir(path);
-#else
-    rmdir(path);
-#endif
+    host_fs_remove_file(path);
 }
 
 // A paired-devices file that is there but can't be read (a folder stands in
