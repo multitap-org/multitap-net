@@ -227,6 +227,9 @@ size_t net_host_peer_pending(const NetHost* host, uint32_t peer);
 // False if `peer` isn't connected.
 bool net_host_peer_stats(const NetHost* host, uint32_t peer, NetLinkStats* stats);
 bool net_host_peer_address(const NetHost* host, uint32_t peer, NetAddress* address);
+// Peer numbers not taken: every connection counts, secured or not (a peer
+// that is still in its handshake holds its number).
+uint32_t net_host_free_slots(const NetHost* host);
 
 // Polite: queued data is sent first, then `disconnected` follows.
 void net_host_disconnect(NetHost* host, uint32_t peer);

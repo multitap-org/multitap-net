@@ -300,6 +300,62 @@ static bool refused_before(const NetAccess* access, const uint8_t* key)
     return false;
 }
 
+// A peer that is not paired, not joined as a guest, and not on its way out
+// (net_access.h, NET_MAX_WAITING_PEERS).
+static bool peer_waiting(const NetAccessPeer* peer)
+{
+    return !peer->closing && (peer->state == NetAccessPeerState::unpaired || peer->state == NetAccessPeerState::requested ||
+                              peer->state == NetAccessPeerState::pairing);
+}
+
+static uint32_t waiting_count(const NetAccess* access)
+{
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+    {
+        count += peer_waiting(&access->peers[i]) ? 1u : 0u;
+    }
+    return count;
+}
+
+// Review 2026-11-29, access A5: whoever reaches the port can finish a Noise
+// handshake with a fresh key, so unpaired devices could fill all 8 places and
+// keep paired devices out (a request waits 5 minutes). After a connection was
+// secured: if no place is left (the transport's count, secured or not, plus the
+// ones we already closed that haven't let go yet) and someone is waiting, the
+// oldest waiting peer is closed (it may be the one that just came). A device
+// whose key is paired can then always connect while fewer than 8 paired
+// devices and guests are in.
+static void enforce_waiting_slot(NetAccess* access)
+{
+    uint32_t free_places = net_host_free_slots(&access->session.host);
+    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+    {
+        free_places += access->peers[i].closing ? 1u : 0u;
+    }
+    if (free_places > 0)
+    {
+        return;
+    }
+    uint32_t oldest = NET_NO_PEER;
+    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+    {
+        if (peer_waiting(&access->peers[i]) &&
+            (oldest == NET_NO_PEER || access->session.peers[i].connected_at < access->session.peers[oldest].connected_at))
+        {
+            oldest = i;
+        }
+    }
+    if (oldest == NET_NO_PEER)
+    {
+        return;
+    }
+    host_log(LogLevel::info, "Network: no place left: an unpaired device (peer %u) is closed to keep one for paired ones",
+             static_cast<unsigned>(oldest));
+    access->peers[oldest].closing = true;
+    net_session_close(&access->session, oldest);
+}
+
 static void on_secured(NetAccess* access, const NetSessionEvent* session_event)
 {
     uint32_t index = session_event->peer;
@@ -324,6 +380,19 @@ static void on_secured(NetAccess* access, const NetSessionEvent* session_event)
         return;
     }
     peer->state = NetAccessPeerState::unpaired;
+    if (waiting_count(access) > NET_MAX_WAITING_PEERS)
+    {
+        // A third unpaired device (or a guest that has not proved itself yet):
+        // told pairing is closed (what a pairing client understands), then
+        // closed. The first two keep their places.
+        host_log(LogLevel::info, "Network: %u devices are already waiting: a new unpaired one is refused",
+                 static_cast<unsigned>(NET_MAX_WAITING_PEERS));
+        peer->closing = true;
+        send_control(access, index,
+                     net_message_write_pairing_needed(access->out.data(), access->out.size(), false, &access->info));
+        net_session_close(&access->session, index);   // sent first: ENet delivers queued messages before disconnecting
+        return;
+    }
     bool open = access->accept_pairing && !refused_before(access, peer->key);
     send_control(access, index,
                  net_message_write_pairing_needed(access->out.data(), access->out.size(), open, &access->info));
@@ -1054,6 +1123,7 @@ bool net_access_poll(NetAccess* access, NetAccessEvent* event)
             break;
         case NetSessionEventType::secured:
             on_secured(access, &session_event);
+            enforce_waiting_slot(access);
             break;
         case NetSessionEventType::message:
             filled = on_message(access, &session_event, event);

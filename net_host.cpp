@@ -229,6 +229,16 @@ static void slot_free(NetHost* host, uint32_t slot)
     host->slots[slot] = {};
 }
 
+uint32_t net_host_free_slots(const NetHost* host)
+{
+    uint32_t free_slots = 0;
+    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+    {
+        free_slots += host->slots[i].used ? 0u : 1u;
+    }
+    return free_slots;
+}
+
 static const NetHostSlot* slot_get(const NetHost* host, uint32_t peer)
 {
     if (peer >= NET_MAX_PEERS || !host->slots[peer].used)

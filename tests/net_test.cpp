@@ -1490,6 +1490,208 @@ static void test_pairing(const char* folder)
     delete loop;
 }
 
+// Devices that are not paired never cost a paired one its place (review
+// 2026-11-29, access A5). Many clients, each with its own key: the first ones
+// unpaired (they ask to pair and wait), the others paired (their keys are in
+// the host's file, the host's key in theirs).
+constexpr uint32_t WAIT_CLIENTS = 12;
+
+struct WaitLoop
+{
+    NetAccess host;
+    NetClient* clients[WAIT_CLIENTS] = {};
+    NetKeypair keys[WAIT_CLIENTS];
+    NetClientEvent last[WAIT_CLIENTS];   // the last event that was not a code request
+    bool ready[WAIT_CLIENTS] = {};
+    bool closed[WAIT_CLIENTS] = {};
+    uint32_t host_requests = 0;
+};
+
+static void wait_pump(WaitLoop* loop, int milliseconds)
+{
+    for (int step = 0; step < milliseconds / 10; step++)
+    {
+        NetAccessEvent host_event;
+        while (net_access_poll(&loop->host, &host_event))
+        {
+            loop->host_requests += host_event.type == NetAccessEventType::pairing_requested ? 1u : 0u;
+        }
+        for (uint32_t i = 0; i < WAIT_CLIENTS; i++)
+        {
+            NetClientEvent event;
+            while (net_client_poll(loop->clients[i], &event))
+            {
+                if (event.type == NetClientEventType::ready)
+                {
+                    loop->ready[i] = true;
+                }
+                if (event.type == NetClientEventType::closed || event.type == NetClientEventType::refused)
+                {
+                    loop->closed[i] = true;
+                }
+                if (event.type != NetClientEventType::code_needed)
+                {
+                    loop->last[i] = event;
+                }
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+}
+
+static uint32_t wait_count(const WaitLoop* loop)
+{
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+    {
+        NetAccessPeerState state = loop->host.peers[i].state;
+        count += (!loop->host.peers[i].closing &&
+                  (state == NetAccessPeerState::unpaired || state == NetAccessPeerState::requested ||
+                   state == NetAccessPeerState::pairing))
+                     ? 1u
+                     : 0u;
+    }
+    return count;
+}
+
+static void wait_connect(WaitLoop* loop, uint32_t client, NetAddress address, bool pair, int milliseconds)
+{
+    loop->ready[client] = false;
+    loop->closed[client] = false;
+    loop->last[client] = {};
+    check(net_client_connect(loop->clients[client], address, pair), "a client starts connecting");
+    wait_pump(loop, milliseconds);
+}
+
+static void wait_close_all(WaitLoop* loop)
+{
+    for (uint32_t i = 0; i < WAIT_CLIENTS; i++)
+    {
+        net_client_close(loop->clients[i]);
+    }
+    for (int i = 0; i < 100 && net_host_free_slots(&loop->host.session.host) < NET_MAX_PEERS; i++)
+    {
+        wait_pump(loop, 100);
+    }
+}
+
+static void test_waiting_limits(const char* folder)
+{
+    std::string host_trust = std::string(folder) + "/wait_host_devices.cfg";
+    std::string identity_path = std::string(folder) + "/wait_identity.cfg";
+    std::remove(host_trust.c_str());
+    std::remove(identity_path.c_str());
+    NetKeypair host_key;
+    check(net_identity_load_or_create(identity_path.c_str(), &host_key), "waiting limits: identity created");
+    NetDeviceInfo host_info = make_info("Living room", NetAppKind::piccolo, NET_CAPS_ALL, NET_CAP_SHARE | NET_CAP_SETTINGS);
+    NetDeviceInfo client_info = make_info("Phone", NetAppKind::piccoletto, 0, NET_CAP_GAMEPAD | NET_CAP_STREAM);
+    WaitLoop* loop = new WaitLoop();
+    // Clients 0..3 are not paired; 4..11 are (the host's file knows them all).
+    NetTrust host_list;
+    for (uint32_t i = 0; i < WAIT_CLIENTS; i++)
+    {
+        net_keypair_generate(&loop->keys[i]);
+        std::string path = std::string(folder) + "/wait_client_" + std::to_string(i) + ".cfg";
+        std::remove(path.c_str());
+        loop->clients[i] = new NetClient();
+        check(net_client_create(loop->clients[i], &loop->keys[i], &client_info, path.c_str()), "waiting limits: client created");
+        if (i >= 4)
+        {
+            uint32_t device = net_trust_add(&host_list, loop->keys[i].public_key, "Phone");
+            host_list.devices[device].grants = NET_CAP_GAMEPAD | NET_CAP_STREAM;
+            NetTrust client_list;
+            uint32_t host_device = net_trust_add(&client_list, host_key.public_key, "Living room");
+            client_list.devices[host_device].grants = NET_CAP_GAMEPAD;
+            net_trust_save(&client_list, path.c_str());
+            net_trust_load(&loop->clients[i]->trust, path.c_str());
+        }
+    }
+    net_trust_save(&host_list, host_trust.c_str());
+    check(net_access_create(&loop->host, 0, &host_info, &host_key, host_trust.c_str()), "waiting limits: host created");
+    NetAddress address;
+    net_address_from_text("127.0.0.1", net_host_port(&loop->host.session.host), &address);
+    check(net_host_free_slots(&loop->host.session.host) == NET_MAX_PEERS, "waiting limits: every place is free at first");
+
+    // (a) At most NET_MAX_WAITING_PEERS unpaired devices at once: the third is
+    // refused as it arrives, the first two keep waiting.
+    check(NET_MAX_WAITING_PEERS == 2, "two unpaired devices may wait at once");
+    wait_connect(loop, 0, address, true, 500);
+    wait_connect(loop, 1, address, true, 500);
+    check(wait_count(loop) == 2 && loop->clients[0]->state == NetClientState::code_wait &&
+              loop->clients[1]->state == NetClientState::code_wait,
+          "two unpaired devices wait for their code");
+    wait_connect(loop, 2, address, true, 700);
+    check(loop->last[2].type == NetClientEventType::refused && loop->last[2].refusal == NetClientRefusal::pairing_closed,
+          "a third unpaired device is refused with a clean answer (pairing_closed)");
+    check(wait_count(loop) == 2 && loop->clients[0]->state == NetClientState::code_wait &&
+              loop->clients[1]->state == NetClientState::code_wait && loop->host_requests == 2,
+          "the first two are still waiting, the third never asked the host's user");
+    // One leaves: its place waits for another unpaired device again.
+    net_client_close(loop->clients[0]);
+    wait_pump(loop, 700);
+    wait_connect(loop, 3, address, true, 600);
+    check(wait_count(loop) == 2 && loop->clients[3]->state == NetClientState::code_wait,
+          "when one leaves, another unpaired device may wait");
+    wait_close_all(loop);
+    check(net_host_free_slots(&loop->host.session.host) == NET_MAX_PEERS, "everyone left: every place is free again");
+
+    // (b) Seven paired devices are in, one place is left: an unpaired device
+    // that takes it is closed (waiting never holds the last place), and the
+    // eighth paired device gets in.
+    loop->host_requests = 0;
+    for (uint32_t i = 4; i < 11; i++)
+    {
+        wait_connect(loop, i, address, false, 100);
+    }
+    wait_pump(loop, 600);
+    bool seven = true;
+    for (uint32_t i = 4; i < 11; i++)
+    {
+        seven = seven && loop->ready[i];
+    }
+    check(seven && net_host_free_slots(&loop->host.session.host) == 1, "seven paired devices are connected, one place is left");
+    wait_connect(loop, 0, address, true, 700);
+    check(loop->host_requests == 0 && wait_count(loop) == 0 && loop->clients[0]->state != NetClientState::code_wait,
+          "an unpaired device that took the last place is closed (no request reached the host's user)");
+    for (int i = 0; i < 50 && net_host_free_slots(&loop->host.session.host) < 1; i++)
+    {
+        wait_pump(loop, 100);
+    }
+    wait_connect(loop, 11, address, false, 600);
+    check(loop->ready[11], "the eighth paired device gets in");
+    wait_close_all(loop);
+
+    // (c) Six paired devices, then two unpaired ones: the second takes the last
+    // place, so the older one (the first) is closed and the second stays.
+    for (uint32_t i = 4; i < 10; i++)
+    {
+        wait_connect(loop, i, address, false, 100);
+    }
+    wait_pump(loop, 600);
+    wait_connect(loop, 0, address, true, 500);
+    check(loop->clients[0]->state == NetClientState::code_wait && wait_count(loop) == 1,
+          "with two places left, one unpaired device waits");
+    wait_connect(loop, 1, address, true, 700);
+    check(loop->clients[1]->state == NetClientState::code_wait && wait_count(loop) == 1 &&
+              loop->clients[0]->state != NetClientState::code_wait,
+          "the second one took the last place: the oldest waiting one was closed, the newer stays");
+    for (int i = 0; i < 50 && net_host_free_slots(&loop->host.session.host) < 1; i++)
+    {
+        wait_pump(loop, 100);
+    }
+    wait_connect(loop, 10, address, false, 600);
+    check(loop->ready[10], "and a paired device gets in");
+    wait_close_all(loop);
+
+    for (uint32_t i = 0; i < WAIT_CLIENTS; i++)
+    {
+        net_client_destroy(loop->clients[i]);
+        delete loop->clients[i];
+    }
+    net_access_destroy(&loop->host);
+    delete loop;
+}
+
 int main(int argc, char** argv)
 {
     test_caps();
@@ -1509,6 +1711,7 @@ int main(int argc, char** argv)
         test_trust_files(argv[1]);
         test_unreadable_trust(argv[1]);
         test_pairing(argv[1]);
+        test_waiting_limits(argv[1]);
     }
     else
     {

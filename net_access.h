@@ -52,6 +52,13 @@
 constexpr double   NET_ACCESS_PAIRING_STEP_SECONDS = 30.0;   // a peer may sit in a pairing step this long
 constexpr double   NET_ACCESS_REQUEST_SECONDS = 300.0;       // a request or a shown code waits this long (Andrés: 5 min)
 constexpr NetCaps  NET_CAPS_UNSIGNED_OFF = NET_CAP_SHARE | NET_CAP_SETTINGS;   // not ticked for an unsigned build
+// A device that isn't paired does not take a place from one that is (review
+// 2026-11-29, access A5; Andrés: "si no están emparejados no deberíamos
+// ponerlo en un slot"). "Waiting" = a peer that is unpaired, requested or
+// pairing (a guest too, until it joins). At most this many at once: a third is
+// closed as it arrives; and waiting peers never hold the transport's last free
+// place: when none is left, the oldest waiting one is closed.
+constexpr uint32_t NET_MAX_WAITING_PEERS = 2;
 constexpr double   NET_ACCESS_GUEST_HELLO_SECONDS = 10.0;    // a device that can't pair has this long to say guest_hello
 
 enum class NetAccessPeerState
@@ -84,6 +91,7 @@ struct NetAccessPeer
     bool     guest_only = false;  // unpaired while pairing is closed: only guest_hello may follow
     char     guest_name[NET_GUEST_MAX_NAME + 1] = {};   // a guest: what its app calls itself (unverified)
     bool     guest_leaving = false;   // kicked or the session ended: closing, no seat, nothing from it
+    bool     closing = false;         // closed by the waiting limits: it no longer counts as waiting, its slot is as good as free
 };
 
 enum class NetAccessEventType
