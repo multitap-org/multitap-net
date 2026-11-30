@@ -257,35 +257,10 @@ static void handle_copy(NetShareClient* client, const uint8_t* data, size_t size
     {
         return;
     }
-    uint8_t type = data[0];
     uint32_t id = 0;
     bool broken = false;
-    if (type == static_cast<uint8_t>(NetShareMessage::chunk))
-    {
-        uint64_t offset = 0;
-        const uint8_t* bytes = nullptr;
-        size_t count = 0;
-        broken = !net_share_read_chunk(data, size, &id, &offset, &bytes, &count) ||
-                 !net_share_engine_on_chunk(&client->engine, id, offset, bytes, count);
-    }
-    else if (type == static_cast<uint8_t>(NetShareMessage::progress))
-    {
-        uint64_t received = 0;
-        broken = !net_share_read_progress(data, size, &id, &received) ||
-                 !net_share_engine_on_progress(&client->engine, id, received);
-    }
-    else if (type == static_cast<uint8_t>(NetShareMessage::end))
-    {
-        uint8_t hash[NET_SHARE_HASH_SIZE];
-        broken = !net_share_read_end(data, size, &id, hash) || !net_share_engine_on_end(&client->engine, id, hash);
-    }
-    else if (type == static_cast<uint8_t>(NetShareMessage::result))
-    {
-        NetShareStatus status = NetShareStatus::failed;
-        broken = !net_share_read_result(data, size, &id, &status) ||
-                 !net_share_engine_on_result(&client->engine, id, status);
-    }
-    else if (type == static_cast<uint8_t>(NetShareMessage::cancel))
+    if (!net_share_engine_handle(&client->engine, data, size, &id, &broken) &&
+        data[0] == static_cast<uint8_t>(NetShareMessage::cancel))
     {
         if (net_share_read_cancel(data, size, &id) && id == client->current.id)
         {

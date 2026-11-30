@@ -121,6 +121,13 @@ bool net_share_engine_on_progress(NetShareEngine* engine, uint32_t id, uint64_t 
 bool net_share_engine_on_end(NetShareEngine* engine, uint32_t id, const uint8_t* hash);
 bool net_share_engine_on_result(NetShareEngine* engine, uint32_t id, NetShareStatus status);
 
+// A copy message from the other side (`data[0]`, `size` >= 1): a chunk, progress,
+// end or result is read and given to the engine. `*id` is the message's id (0
+// if it didn't read) and `*broken` is true when it didn't read or the engine
+// refused it (the same false as the on_* above). False for any other type:
+// the caller handles it (a cancel is the callers' own).
+bool net_share_engine_handle(NetShareEngine* engine, const uint8_t* data, size_t size, uint32_t* id, bool* broken);
+
 // Stops the copy (cancel from the other side, or ours). A receiver keeps its
 // part file, so a later try resumes.
 void net_share_engine_cancel(NetShareEngine* engine);
