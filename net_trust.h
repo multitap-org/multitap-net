@@ -82,17 +82,6 @@ struct NetTrust
     std::vector<NetTrustedDevice> devices;
 };
 
-// Reads the identity at `path`, or makes one and saves it there. False only
-// if there's no randomness or it can't be saved (then networking stays off:
-// a key that changes every launch would undo every pairing).
-bool net_identity_load_or_create(const char* path, NetKeypair* identity);
-
-// A missing file is an empty list. A file that is there but can't be read
-// returns false and leaves `trust` as it was (never an empty list: saving that
-// would erase every pairing). Malformed sections are logged and skipped.
-bool net_trust_load(NetTrust* trust, const char* path);
-bool net_trust_save(const NetTrust* trust, const char* path);
-
 // One file, two writers: the host side (net_access.h) and the client side
 // (net_client.h) of the same device each keep a copy of the paired devices,
 // on their own threads. A change is made under the file lock on a fresh copy
@@ -103,12 +92,19 @@ bool net_trust_save(const NetTrust* trust, const char* path);
 void     net_trust_file_lock();
 void     net_trust_file_unlock();
 uint32_t net_trust_generation();
-// A side's copy, under the lock. Load: notes the generation, then loads;
-// returns whether the file was readable. Save: saves unless the last load
-// found the file unreadable (logged either way it fails), then notes the
-// generation. The caller unlocks.
-bool     net_trust_load_copy(NetTrust* trust, const char* path, uint32_t* generation);
-void     net_trust_save_copy(const NetTrust* trust, const char* path, bool readable, uint32_t* generation);
+
+// "6f1c...e2" -> bytes. False unless exactly 2 * size hex digits.
+bool net_hex_to_bytes(const char* hex, uint8_t* out, size_t size);
+void net_bytes_to_hex(const uint8_t* data, size_t size, char* out, size_t capacity);
+
+// A name from the wire made safe to show: cut to NET_DEVICE_NAME_MAX at a
+// UTF-8 boundary, control characters and line breaks replaced by '_'.
+std::string net_name_clean(const char* name);
+
+// Reads the identity at `path`, or makes one and saves it there. False only
+// if there's no randomness or it can't be saved (then networking stays off:
+// a key that changes every launch would undo every pairing).
+bool net_identity_load_or_create(const char* path, NetKeypair* identity);
 
 // Index of the device with this key, or -1.
 int32_t net_trust_find(const NetTrust* trust, const uint8_t* key);
@@ -117,15 +113,25 @@ int32_t net_trust_find(const NetTrust* trust, const uint8_t* key);
 // unauthenticated on the LAN), only what to show as "paired"; the connection's
 // key check decides for real.
 bool net_trust_has_key_id(const NetTrust* trust, const uint8_t* key_id);
-// A name from the wire made safe to show: cut to NET_DEVICE_NAME_MAX at a
-// UTF-8 boundary, control characters and line breaks replaced by '_'.
-std::string net_name_clean(const char* name);
 // Adds a device (or renames an existing one, keeping its grants), dated
 // today. Returns its index.
 uint32_t net_trust_add(NetTrust* trust, const uint8_t* key, const char* name);
 // The name a device sent when it connected; true if it changed (save then).
 bool net_trust_rename(NetTrust* trust, uint32_t index, const char* name);
 void net_trust_remove(NetTrust* trust, uint32_t index);
+
+// A missing file is an empty list. A file that is there but can't be read
+// returns false and leaves `trust` as it was (never an empty list: saving that
+// would erase every pairing). Malformed sections are logged and skipped.
+bool net_trust_load(NetTrust* trust, const char* path);
+bool net_trust_save(const NetTrust* trust, const char* path);
+
+// A side's copy, under the lock. Load: notes the generation, then loads;
+// returns whether the file was readable. Save: saves unless the last load
+// found the file unreadable (logged either way it fails), then notes the
+// generation. The caller unlocks.
+bool     net_trust_load_copy(NetTrust* trust, const char* path, uint32_t* generation);
+void     net_trust_save_copy(const NetTrust* trust, const char* path, bool readable, uint32_t* generation);
 
 // Before 2026-11-25 a device kept two lists: whom it lets in (devices) and
 // whom it goes to (hosts). If the old hosts list at `old_hosts_path` exists,
@@ -134,7 +140,3 @@ void net_trust_remove(NetTrust* trust, uint32_t index);
 // `trust` is saved to `path` and the old file is renamed to <name>.old.
 // False only if saving fails (the old file then stays, to try again).
 bool net_trust_merge_old_hosts(NetTrust* trust, const char* path, const char* old_hosts_path);
-
-// "6f1c...e2" -> bytes. False unless exactly 2 * size hex digits.
-bool net_hex_to_bytes(const char* hex, uint8_t* out, size_t size);
-void net_bytes_to_hex(const uint8_t* data, size_t size, char* out, size_t capacity);

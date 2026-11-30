@@ -1,3 +1,7 @@
+// Who we are and whom we trust, on disk: the paired-devices file's lock and
+// generation, capability and app kind names, hex, device names, our identity,
+// lookups and edits in the list, and the paired-devices file.
+
 #include "net_trust.h"
 
 #include <cstdio>
@@ -12,7 +16,7 @@
 #include "net_wire.h"
 #include "settings_file.h"
 
-static constexpr const char* DEVICE_PREFIX = "device:";
+// --- file lock and generation -----------------------------------------------
 
 // net_trust_file_lock: one paired-devices file per process, written by both
 // sides of the device (see net_trust.h).
@@ -33,6 +37,8 @@ uint32_t net_trust_generation()
 {
     return trust_generation.load();
 }
+
+// --- capabilities and app kinds ---------------------------------------------
 
 static constexpr const char* CAP_NAMES[NET_CAP_COUNT] = {"gamepad", "stream", "settings", "share"};
 static constexpr const char* KIND_NAMES[NET_APP_KIND_COUNT] = {"piccolo", "piccoletto", "piccolino"};
@@ -144,6 +150,8 @@ bool net_app_kind_parse(const char* name, NetAppKind* kind)
     return false;
 }
 
+// --- hex --------------------------------------------------------------------
+
 static int32_t hex_value(char c)
 {
     if (c >= '0' && c <= '9')
@@ -196,6 +204,55 @@ void net_bytes_to_hex(const uint8_t* data, size_t size, char* out, size_t capaci
     }
 }
 
+// --- names ------------------------------------------------------------------
+
+// A name that came off the wire (or goes into a file): cut to
+// NET_DEVICE_NAME_MAX at a UTF-8 boundary, control characters (line breaks
+// included) replaced by '_'. Other bytes, UTF-8 included, stay as they are.
+std::string net_name_clean(const char* name)
+{
+    std::string out;
+    size_t length = net_wire_utf8_cut(name, std::strlen(name), NET_DEVICE_NAME_MAX);
+    for (size_t i = 0; i < length; i++)
+    {
+        uint8_t c = static_cast<uint8_t>(name[i]);
+        out.push_back(c < 0x20 || c == 0x7F ? '_' : name[i]);
+    }
+    return out;
+}
+
+// Names are shown on screens and written as one line of a settings file: the
+// cleaned name, brackets replaced too (they'd look like section headers).
+static std::string clean_name(const char* name)
+{
+    std::string out = net_name_clean(name);
+    for (size_t i = 0; i < out.size(); i++)
+    {
+        if (out[i] == '[' || out[i] == ']')
+        {
+            out[i] = '_';
+        }
+    }
+    return out;
+}
+
+static std::string today()
+{
+    std::time_t now = std::time(nullptr);
+    // std::localtime isn't thread-safe; callers hold the trust file lock
+    // (net_access / net_client edit under it), which keeps them from each
+    // other, not from other users of localtime in the process.
+    std::tm* local = std::localtime(&now);
+    char text[16] = "";
+    if (local != nullptr)
+    {
+        std::strftime(text, sizeof(text), "%Y-%m-%d", local);
+    }
+    return text;
+}
+
+// --- identity ---------------------------------------------------------------
+
 bool net_identity_load_or_create(const char* path, NetKeypair* identity)
 {
     if (host_fs_exists(path))
@@ -239,6 +296,77 @@ bool net_identity_load_or_create(const char* path, NetKeypair* identity)
     host_log(LogLevel::info, "Network: new device key saved in %s", path);
     return true;
 }
+
+// --- lookups and edits ------------------------------------------------------
+
+int32_t net_trust_find(const NetTrust* trust, const uint8_t* key)
+{
+    for (size_t i = 0; i < trust->devices.size(); i++)
+    {
+        if (std::memcmp(trust->devices[i].key, key, NET_KEY_SIZE) == 0)
+        {
+            return static_cast<int32_t>(i);
+        }
+    }
+    return -1;
+}
+
+bool net_trust_has_key_id(const NetTrust* trust, const uint8_t* key_id)
+{
+    for (size_t i = 0; i < trust->devices.size(); i++)
+    {
+        if (std::memcmp(trust->devices[i].key, key_id, NET_KEY_ID_SIZE) == 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+uint32_t net_trust_add(NetTrust* trust, const uint8_t* key, const char* name)
+{
+    int32_t found = net_trust_find(trust, key);
+    if (found >= 0)
+    {
+        NetTrustedDevice* device = &trust->devices[static_cast<size_t>(found)];
+        device->name = clean_name(name);
+        device->paired = today();
+        return static_cast<uint32_t>(found);
+    }
+    NetTrustedDevice device;
+    std::memcpy(device.key, key, NET_KEY_SIZE);
+    device.name = clean_name(name);
+    device.paired = today();
+    trust->devices.push_back(device);
+    return static_cast<uint32_t>(trust->devices.size() - 1);
+}
+
+bool net_trust_rename(NetTrust* trust, uint32_t index, const char* name)
+{
+    if (index >= trust->devices.size())
+    {
+        return false;
+    }
+    std::string cleaned = clean_name(name);
+    if (cleaned.empty() || cleaned == trust->devices[index].name)
+    {
+        return false;
+    }
+    trust->devices[index].name = cleaned;
+    return true;
+}
+
+void net_trust_remove(NetTrust* trust, uint32_t index)
+{
+    if (index < trust->devices.size())
+    {
+        trust->devices.erase(trust->devices.begin() + static_cast<std::ptrdiff_t>(index));
+    }
+}
+
+// --- the paired-devices file ------------------------------------------------
+
+static constexpr const char* DEVICE_PREFIX = "device:";
 
 // One file's devices, appended to `devices` (no duplicates check: callers do that).
 static bool load_devices(const char* path, std::vector<NetTrustedDevice>* devices)
@@ -405,114 +533,4 @@ bool net_trust_merge_old_hosts(NetTrust* trust, const char* path, const char* ol
     }
     host_log(LogLevel::info, "Network: %s merged into %s", old_hosts_path, path);
     return true;
-}
-
-bool net_trust_has_key_id(const NetTrust* trust, const uint8_t* key_id)
-{
-    for (size_t i = 0; i < trust->devices.size(); i++)
-    {
-        if (std::memcmp(trust->devices[i].key, key_id, NET_KEY_ID_SIZE) == 0)
-        {
-            return true;
-        }
-    }
-    return false;
-}
-
-int32_t net_trust_find(const NetTrust* trust, const uint8_t* key)
-{
-    for (size_t i = 0; i < trust->devices.size(); i++)
-    {
-        if (std::memcmp(trust->devices[i].key, key, NET_KEY_SIZE) == 0)
-        {
-            return static_cast<int32_t>(i);
-        }
-    }
-    return -1;
-}
-
-static std::string today()
-{
-    std::time_t now = std::time(nullptr);
-    // std::localtime isn't thread-safe; callers hold the trust file lock
-    // (net_access / net_client edit under it), which keeps them from each
-    // other, not from other users of localtime in the process.
-    std::tm* local = std::localtime(&now);
-    char text[16] = "";
-    if (local != nullptr)
-    {
-        std::strftime(text, sizeof(text), "%Y-%m-%d", local);
-    }
-    return text;
-}
-
-// A name that came off the wire (or goes into a file): cut to
-// NET_DEVICE_NAME_MAX at a UTF-8 boundary, control characters (line breaks
-// included) replaced by '_'. Other bytes, UTF-8 included, stay as they are.
-std::string net_name_clean(const char* name)
-{
-    std::string out;
-    size_t length = net_wire_utf8_cut(name, std::strlen(name), NET_DEVICE_NAME_MAX);
-    for (size_t i = 0; i < length; i++)
-    {
-        uint8_t c = static_cast<uint8_t>(name[i]);
-        out.push_back(c < 0x20 || c == 0x7F ? '_' : name[i]);
-    }
-    return out;
-}
-
-// Names are shown on screens and written as one line of a settings file: the
-// cleaned name, brackets replaced too (they'd look like section headers).
-static std::string clean_name(const char* name)
-{
-    std::string out = net_name_clean(name);
-    for (size_t i = 0; i < out.size(); i++)
-    {
-        if (out[i] == '[' || out[i] == ']')
-        {
-            out[i] = '_';
-        }
-    }
-    return out;
-}
-
-uint32_t net_trust_add(NetTrust* trust, const uint8_t* key, const char* name)
-{
-    int32_t found = net_trust_find(trust, key);
-    if (found >= 0)
-    {
-        NetTrustedDevice* device = &trust->devices[static_cast<size_t>(found)];
-        device->name = clean_name(name);
-        device->paired = today();
-        return static_cast<uint32_t>(found);
-    }
-    NetTrustedDevice device;
-    std::memcpy(device.key, key, NET_KEY_SIZE);
-    device.name = clean_name(name);
-    device.paired = today();
-    trust->devices.push_back(device);
-    return static_cast<uint32_t>(trust->devices.size() - 1);
-}
-
-bool net_trust_rename(NetTrust* trust, uint32_t index, const char* name)
-{
-    if (index >= trust->devices.size())
-    {
-        return false;
-    }
-    std::string cleaned = clean_name(name);
-    if (cleaned.empty() || cleaned == trust->devices[index].name)
-    {
-        return false;
-    }
-    trust->devices[index].name = cleaned;
-    return true;
-}
-
-void net_trust_remove(NetTrust* trust, uint32_t index)
-{
-    if (index < trust->devices.size())
-    {
-        trust->devices.erase(trust->devices.begin() + static_cast<std::ptrdiff_t>(index));
-    }
 }
