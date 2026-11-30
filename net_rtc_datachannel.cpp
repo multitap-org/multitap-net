@@ -98,7 +98,6 @@ struct NetRtc
     QueuedEvent queue[QUEUE_SIZE];
     uint32_t    head = 0;
     uint32_t    count = 0;
-    uint32_t    dropped = 0;           // callbacks lost to a full queue
     QueuedEvent current;               // the event net_rtc_poll gave last (its data stays valid)
     std::vector<uint8_t> receive;      // the message net_rtc_poll gave last
     uint32_t    receive_cursor = 0;    // round robin over peers x channels
@@ -111,7 +110,6 @@ static void push(NetRtcPeer* peer, Queued kind, const uint8_t* first, size_t fir
     rtc->lock.lock();
     if (rtc->count == QUEUE_SIZE || first_size + second_size > NET_RTC_MAX_SIGNAL)
     {
-        rtc->dropped++;
         rtc->lock.unlock();
         return;
     }
