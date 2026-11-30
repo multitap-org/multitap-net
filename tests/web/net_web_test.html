@@ -1,7 +1,7 @@
 <!doctype html>
-<!-- frontend_net_web_test (tests/net_web_test.cpp): open as
+<!-- multitap_net_web_test (tests/net_web_test.cpp): open as
      net_web_test.html?beacon=ws://127.0.0.1:<port>/signal (&mode=client to
-     meet frontend_net_web_host as a native host, &mode=host to be met by
+     meet multitap_net_web_host as a native host, &mode=host to be met by
      it as a native client) from a server that
      sends the COOP/COEP headers (tests/web/serve.py). -->
 <html>
@@ -20,6 +20,6 @@ var Module = {
   printErr: function(text) { document.body.textContent += text + '\n'; console.warn(text); },
 };
 </script>
-<script src="frontend_net_web_test.js"></script>
+<script src="multitap_net_web_test.js"></script>
 </body>
 </html>
