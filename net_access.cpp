@@ -244,6 +244,7 @@ bool net_access_show_code(NetAccess* access, NetCaps grants, char* code)
         return false;
     }
     end_shown_pairings(access);   // those of the code this one replaces
+    access->shown_attempts = 0;   // the new code has all its guesses
     std::memcpy(code, access->shown_code, NET_PAIR_CODE_DIGITS + 1);
     std::memcpy(access->invite_slot, access->shown_code, NET_PAIR_SLOT_DIGITS);
     access->invite_slot[NET_PAIR_SLOT_DIGITS] = '\0';
@@ -279,6 +280,7 @@ void net_access_end_code(NetAccess* access)
     crypto_wipe(access->shown_code, sizeof(access->shown_code));
     std::memset(access->invite_slot, 0, sizeof(access->invite_slot));
     access->shown_grants = 0;
+    access->shown_attempts = 0;
     end_shown_pairings(access);
     if (was)
     {
@@ -409,6 +411,18 @@ static void on_paired_hello(NetAccess* access, uint32_t index, const uint8_t* da
     *filled = true;
 }
 
+// The shown code was guessed at NET_PAIR_SHOWN_CODE_MAX_FAILURES times (review
+// 2026-11-29, access A4): it ends, with the pairings that took it, and the
+// frontend is told. Counted over every connection: without it a hostile
+// device gets 5 guesses per connection and just connects again.
+static void end_exhausted_code(NetAccess* access, NetAccessEvent* event)
+{
+    host_log(LogLevel::warning, "Network: the shown code got %u wrong attempts: ended",
+             static_cast<unsigned>(access->shown_attempts));
+    net_access_end_code(access);
+    event->type = NetAccessEventType::code_ended;
+}
+
 // pair_ask: the device wants to pair. With a shown code it takes that one;
 // otherwise we make a code and the frontend shows it (pairing_requested). A
 // pair_ask after our pair_response is the other side saying the code was
@@ -466,7 +480,8 @@ static void on_pair_ask(NetAccess* access, uint32_t index, NetAccessEvent* event
 
 // pair_request: the other side's CPace share, from the code its user typed.
 // We know the code, so we answer at once.
-static void on_pair_request(NetAccess* access, uint32_t index, const uint8_t* data, size_t size)
+static void on_pair_request(NetAccess* access, uint32_t index, const uint8_t* data, size_t size, NetAccessEvent* event,
+                            bool* filled)
 {
     NetAccessPeer* peer = &access->peers[index];
     uint8_t their_share[NET_CPACE_SHARE_SIZE];
@@ -474,6 +489,19 @@ static void on_pair_request(NetAccess* access, uint32_t index, const uint8_t* da
     {
         refuse_pairing(access, index);
         return;
+    }
+    if (peer->shown_code && access->showing)
+    {
+        // Our answer lets the client test one guess offline, whether or not
+        // it ever says another word: counted now, not when it asks again. The
+        // guess that finds the code ends it anyway (one code, one device).
+        if (access->shown_attempts >= NET_PAIR_SHOWN_CODE_MAX_FAILURES)
+        {
+            end_exhausted_code(access, event);
+            *filled = true;
+            return;
+        }
+        access->shown_attempts++;
     }
     uint8_t ci[NET_PAIR_CI_SIZE];
     net_pair_ci(peer->key, access->host_key, ci);
@@ -933,7 +961,7 @@ static bool on_message(NetAccess* access, const NetSessionEvent* session_event, 
     }
     else if (peer->state == NetAccessPeerState::requested && type == static_cast<uint8_t>(NetMessage::pair_request))
     {
-        on_pair_request(access, index, session_event->data, session_event->size);
+        on_pair_request(access, index, session_event->data, session_event->size, event, &filled);
     }
     else if (peer->state == NetAccessPeerState::pairing && type == static_cast<uint8_t>(NetMessage::pair_confirm))
     {
@@ -972,6 +1000,21 @@ static bool check_timers(NetAccess* access, NetAccessEvent* event)
         {
             net_session_close(&access->session, i);
             peer->since = now;   // closing takes a moment; don't repeat every frame
+        }
+    }
+    if (access->showing && access->shown_attempts >= NET_PAIR_SHOWN_CODE_MAX_FAILURES)
+    {
+        // Every guess is used. The code ends once none is still waiting for
+        // its answer (the last may be the right one: its pairing completes).
+        bool pending = false;
+        for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+        {
+            pending = pending || (access->peers[i].shown_code && access->peers[i].state == NetAccessPeerState::pairing);
+        }
+        if (!pending)
+        {
+            end_exhausted_code(access, event);
+            return true;
         }
     }
     if (access->showing && now - access->shown_since > NET_ACCESS_REQUEST_SECONDS)

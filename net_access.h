@@ -26,7 +26,8 @@
 // A wrong code (the other side found our confirm wrong) comes back as a new
 // pair_ask: a request gets a new code (reported `pairing_requested` again,
 // `retry`); a shown code stays. A connection gets NET_PAIRING_MAX_FAILURES
-// attempts.
+// attempts, and the shown code NET_PAIR_SHOWN_CODE_MAX_FAILURES in total
+// (then it ends: `code_ended`).
 //
 // Guest links (net_guest.h): while a link is open (net_access_guest_open), a
 // device we don't know may prove it has the link's token instead of pairing
@@ -98,6 +99,8 @@ enum class NetAccessEventType
     unpaired,         // a connected device unpaired itself: forgotten here too (`info.name`); `closed` follows
     granted,          // a paired device says what we may use on it: `device`, `caps` (stored as granted)
     code_expired,     // the shown code's time ran out (net_access_show_code): it's gone
+    code_ended,       // the shown code got NET_PAIR_SHOWN_CODE_MAX_FAILURES wrong guesses: it's gone (the host's
+                      // user should be told it was ended for too many wrong attempts, and may show a new one)
     guest_joined,     // a guest took a seat: `peer`, `info.name`, `guest_level` (closed, `guest`, when it goes)
     guest_full,       // a guest came with the link but every seat was taken: `info.name` (it's closed)
 };
@@ -141,6 +144,7 @@ struct NetAccess
     char          shown_code[NET_PAIR_CODE_DIGITS + 1] = {};
     NetCaps       shown_grants = 0;
     double        shown_since = 0.0;
+    uint32_t      shown_attempts = 0;      // guesses answered against the shown code, on every connection (A4)
     char          invite_slot[NET_PAIR_SLOT_DIGITS + 1] = {};
     std::vector<uint8_t> refused_keys;     // refused this run (NET_KEY_SIZE each): asked no more
     uint32_t      dropped_by_access = 0;   // messages a device's capabilities didn't cover

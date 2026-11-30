@@ -752,6 +752,7 @@ struct PairLoop
     bool host_got_granted = false;
     NetCaps host_granted = 0;
     bool host_code_expired = false;
+    bool host_code_ended = false;   // code_ended: too many wrong guesses at the shown code
     // The host's user, played by the test: sees each request's code (and may
     // change the ticks, or refuse).
     bool host_refuses = false;
@@ -810,6 +811,10 @@ static void pair_pump(PairLoop* loop)
         if (host_event.type == NetAccessEventType::code_expired)
         {
             loop->host_code_expired = true;
+        }
+        if (host_event.type == NetAccessEventType::code_ended)
+        {
+            loop->host_code_ended = true;
         }
         if (host_event.type == NetAccessEventType::unpaired)
         {
@@ -1380,6 +1385,51 @@ static void test_pairing(const char* folder)
     check(result.type == NetClientEventType::refused && result.refusal == NetClientRefusal::wrong_code,
           "five wrong codes: refused (wrong_code)");
     loop->client_mistypes = 0;
+    pump_for(loop, 200);
+
+    // A shown code ends after NET_PAIR_SHOWN_CODE_MAX_FAILURES wrong attempts
+    // in total, over every connection (review 2026-11-29, access A4): the
+    // limit of 5 per connection alone let a device connect again for 5 more.
+    char guessed[NET_PAIR_CODE_DIGITS + 1];
+    check(net_access_show_code(&loop->host, NET_CAPS_ALL, guessed), "a code is shown to be guessed at");
+    loop->host_code_ended = false;
+    loop->client_mistypes = NET_PAIRING_MAX_FAILURES;
+    result = pair_attempt(loop, address, true);
+    check(result.type == NetClientEventType::refused && result.refusal == NetClientRefusal::wrong_code,
+          "shown code, first connection: five wrong guesses, refused");
+    pump_for(loop, 300);
+    check(loop->host.showing && loop->host.shown_attempts == NET_PAIRING_MAX_FAILURES && !loop->host_code_ended,
+          "five guesses counted against the shown code, which still stands");
+    loop->client_mistypes = NET_PAIRING_MAX_FAILURES;
+    result = pair_attempt(loop, address, true);   // a new connection: five more, the tenth ends the code
+    pump_for(loop, 300);
+    check(loop->host_code_ended, "the tenth wrong guess, on another connection, ends the code and reports code_ended");
+    check(!loop->host.showing && loop->host.shown_attempts == 0 && !net_pair_code_valid(loop->host.shown_code),
+          "the code is gone and the counter with it");
+    loop->client_mistypes = 0;
+    check(loop->host.trust.devices.empty(), "nobody paired");
+    // The ended code is not accepted any more: a device that asks now is a
+    // request of its own, with a new code of its own (not the shown one).
+    loop->client_types = false;
+    loop->host_requests = 0;
+    loop->host_request = {};
+    check(net_client_connect(&loop->client, address, true), "a device asks after the code ended");
+    pump_for(loop, 400);
+    check(loop->host_requests == 1 && !loop->host_request.retry && std::strcmp(loop->host_request.code, guessed) != 0,
+          "it is asked for a request code, not the ended one");
+    net_client_close(&loop->client);
+    pump_for(loop, 300);
+    loop->client_types = true;
+    check(net_access_show_code(&loop->host, NET_CAPS_ALL, guessed), "another code is shown");
+    check(loop->host.shown_attempts == 0, "a new shown code starts from 0");
+    loop->host_code_ended = false;
+    loop->client_mistypes = NET_PAIRING_MAX_FAILURES;
+    result = pair_attempt(loop, address, true);
+    pump_for(loop, 300);
+    check(loop->host.shown_attempts == NET_PAIRING_MAX_FAILURES && loop->host.showing && !loop->host_code_ended,
+          "the new code counts from 0: five guesses, still shown, no code_ended");
+    loop->client_mistypes = 0;
+    net_access_end_code(&loop->host);
     pump_for(loop, 200);
 
     // A device waiting with the shown code takes the ticks as they are now,
