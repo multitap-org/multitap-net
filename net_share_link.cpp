@@ -7,12 +7,6 @@
 #include "net_link.h"
 #include "net_share_host.h"
 
-static double seconds_now()
-{
-    std::chrono::steady_clock::duration since = std::chrono::steady_clock::now().time_since_epoch();
-    return std::chrono::duration<double>(since).count();
-}
-
 static bool same_address(const NetAddress* a, const NetAddress* b)
 {
     return a->port == b->port && std::memcmp(a->ip, b->ip, sizeof(a->ip)) == 0;
@@ -230,7 +224,7 @@ static void run(NetShareLink* link)
                 link->resolved = true;
             }
         }
-        double now = seconds_now();
+        double now = net_seconds();
         if (!link->beacon.empty() && now >= link->presence_next)
         {
             link->presence_next = now + NET_SHARE_LINK_PRESENCE_SECONDS;
