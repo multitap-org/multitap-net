@@ -131,6 +131,21 @@ static bool same_ignoring_case(const std::string* a, const std::string* b)
     return true;
 }
 
+// The root a virtual path's first part names, or nullptr (the last one if two
+// are called the same).
+static const NetShareRoot* find_root(const NetShareFolders* folders, const std::string* name)
+{
+    const NetShareRoot* root = nullptr;
+    for (size_t i = 0; i < folders->roots.size(); i++)
+    {
+        if (folders->roots[i].name == *name)
+        {
+            root = &folders->roots[i];
+        }
+    }
+    return root;
+}
+
 // A name CONFIG never shows (any depth), ignoring case (Windows' disks do).
 static bool config_refused(const NetShareFolders* folders, const NetShareRoot* root, const std::string* name)
 {
@@ -199,14 +214,7 @@ static NetShareStatus split_checked(const NetShareFolders* folders, const char* 
             return NetShareStatus::refused;
         }
     }
-    *root = nullptr;
-    for (size_t i = 0; i < folders->roots.size(); i++)
-    {
-        if (folders->roots[i].name == (*parts)[0])
-        {
-            *root = &folders->roots[i];
-        }
-    }
+    *root = find_root(folders, &(*parts)[0]);
     if (*root == nullptr)
     {
         return NetShareStatus::not_found;
@@ -321,14 +329,7 @@ NetShareStatus net_share_list(const NetShareFolders* folders, const char* path, 
     // Which root: what a symlink inside may lead to is checked against it.
     std::vector<std::string> parts;
     net_content_split_path(path, &parts);
-    const NetShareRoot* root = nullptr;
-    for (size_t i = 0; i < folders->roots.size(); i++)
-    {
-        if (folders->roots[i].name == parts[0])
-        {
-            root = &folders->roots[i];
-        }
-    }
+    const NetShareRoot* root = find_root(folders, &parts[0]);
     std::vector<HostFsEntry> listed;
     if (root == nullptr || !host_fs_list_directory(real_path.c_str(), &listed))
     {
