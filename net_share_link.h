@@ -57,12 +57,10 @@ struct NetShareLinkStatus
     NetCaps           caps = 0;            // ready: what the host lets us use there
     std::string       host_name;           // ready, or code_needed: the host's name
     NetAppKind     host_kind = NetAppKind::piccolo;
-    NetCaps           host_offers = 0;     // what the host says it serves and uses (ready / code_needed)
     NetCaps           host_uses = 0;
     bool              host_signed = false;
     bool              code_needed = false; // pairing: show TYPE THE CODE SHOWN ON <host_name> and take the code
     bool              code_retry = false;  // code_needed: the last one was wrong
-    bool              checking_code = false;   // pairing: the typed code is being checked
     std::vector<NetShareLinkFound> found;   // piccolos on the LAN, newest first
     std::vector<std::string> paired;        // the devices we paired with (net_share_link_connect_paired's index)
     std::vector<NetTrustedDevice> paired_devices;   // the same, whole records (both directions)
