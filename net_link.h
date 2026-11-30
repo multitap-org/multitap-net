@@ -87,11 +87,9 @@ NetLinkReceive net_link_receive_control(NetLink* link, const uint8_t* data, size
                                         size_t reply_capacity, size_t* reply_size, uint8_t* payload,
                                         size_t payload_capacity, size_t* payload_size);
 
-// A packet on the input channel. False (and counted in input_dropped) if it
-// doesn't authenticate, is a replay, or the link isn't ready.
-bool net_link_open_input(NetLink* link, const uint8_t* data, size_t size, uint8_t* payload, size_t capacity,
-                         size_t* payload_size);
-// The same for input, stream or files (any channel with explicit nonces).
+// A packet on input, stream or files (any channel with explicit nonces).
+// False (and counted in input_dropped) if it doesn't authenticate, is a
+// replay, or the link isn't ready.
 bool net_link_open_unreliable(NetLink* link, NetChannel channel, const uint8_t* data, size_t size, uint8_t* payload,
                               size_t capacity, size_t* payload_size);
 

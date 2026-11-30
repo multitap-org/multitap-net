@@ -276,8 +276,8 @@ static bool link_send(LinkPair* pair, NetLink* from, NetLink* to, NetChannel cha
     size_t payload_size = 0;
     if (channel == NetChannel::input)
     {
-        if (!net_link_open_input(to, sealed.data(), sealed.size(), pair->payload.data(), pair->payload.size(),
-                                 &payload_size))
+        if (!net_link_open_unreliable(to, NetChannel::input, sealed.data(), sealed.size(), pair->payload.data(),
+                                      pair->payload.size(), &payload_size))
         {
             return false;
         }
@@ -318,19 +318,20 @@ static void test_link()
     // The first packet again (a replay): dropped, link alive.
     size_t payload_size = 0;
     uint32_t dropped = pair.b.input_dropped;
-    check(!net_link_open_input(&pair.b, first.data(), first.size(), pair.payload.data(), pair.payload.size(),
-                               &payload_size),
+    check(!net_link_open_unreliable(&pair.b, NetChannel::input, first.data(), first.size(), pair.payload.data(),
+                                    pair.payload.size(), &payload_size),
           "replayed input refused");
     // The lost one arriving late is older than the last accepted: dropped too.
-    check(!net_link_open_input(&pair.b, lost, lost_size, pair.payload.data(), pair.payload.size(), &payload_size),
+    check(!net_link_open_unreliable(&pair.b, NetChannel::input, lost, lost_size, pair.payload.data(),
+                                    pair.payload.size(), &payload_size),
           "late input refused");
     // A tampered input packet: dropped, link alive.
     std::vector<uint8_t> tampered;
     link_send(&pair, &pair.a, &pair.b, NetChannel::input, "frame 4", &tampered);
     tampered.back() ^= 0x01;
     tampered[0] = static_cast<uint8_t>(tampered[0] + 1);   // a newer nonce, so only the MAC decides
-    check(!net_link_open_input(&pair.b, tampered.data(), tampered.size(), pair.payload.data(), pair.payload.size(),
-                               &payload_size),
+    check(!net_link_open_unreliable(&pair.b, NetChannel::input, tampered.data(), tampered.size(),
+                                    pair.payload.data(), pair.payload.size(), &payload_size),
           "tampered input refused");
     check(pair.b.input_dropped == dropped + 3, "dropped input counted");
     check(pair.b.state == NetLinkState::ready, "bad input doesn't kill the link");

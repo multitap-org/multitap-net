@@ -107,12 +107,6 @@ NetLinkReceive net_link_receive_control(NetLink* link, const uint8_t* data, size
     return NetLinkReceive::handshake;
 }
 
-bool net_link_open_input(NetLink* link, const uint8_t* data, size_t size, uint8_t* payload, size_t capacity,
-                         size_t* payload_size)
-{
-    return net_link_open_unreliable(link, NetChannel::input, data, size, payload, capacity, payload_size);
-}
-
 bool net_link_open_unreliable(NetLink* link, NetChannel channel, const uint8_t* data, size_t size, uint8_t* payload,
                               size_t capacity, size_t* payload_size)
 {
