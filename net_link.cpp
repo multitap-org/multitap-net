@@ -2,23 +2,7 @@
 
 #include <cstring>
 
-static void write_u64(uint8_t* out, uint64_t value)
-{
-    for (uint32_t i = 0; i < 8; i++)
-    {
-        out[i] = static_cast<uint8_t>((value >> (8 * i)) & 0xFF);
-    }
-}
-
-static uint64_t read_u64(const uint8_t* data)
-{
-    uint64_t value = 0;
-    for (uint32_t i = 0; i < 8; i++)
-    {
-        value |= static_cast<uint64_t>(data[i]) << (8 * i);
-    }
-    return value;
-}
+#include "net_wire.h"
 
 void net_link_init(NetLink* link, NetNoiseRole role, const NetKeypair* identity)
 {
@@ -119,7 +103,7 @@ bool net_link_open_unreliable(NetLink* link, NetChannel channel, const uint8_t* 
     }
     bool stream = channel == NetChannel::stream;
     bool files = channel == NetChannel::files;
-    uint64_t nonce = read_u64(data);
+    uint64_t nonce = net_wire_load_u64(data);
     uint64_t* last = stream ? &link->stream_last : (files ? &link->files_last : &link->input_last);
     // A nonce of this channel's space, newer than the last one accepted
     // (files: reliable and in order, so strictly increasing holds too).
@@ -164,7 +148,7 @@ bool net_link_seal(NetLink* link, NetChannel channel, const uint8_t* data, size_
                                                     : &link->input_next;
     uint64_t nonce = *next;
     (*next)++;
-    write_u64(out, nonce);
+    net_wire_store_u64(out, nonce);
     net_cipher_encrypt_at(&link->send, nonce, nullptr, 0, data, size, out + NET_LINK_INPUT_HEADER_SIZE);
     *out_size = NET_LINK_INPUT_HEADER_SIZE + size + NET_MAC_SIZE;
     return true;

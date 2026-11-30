@@ -180,6 +180,14 @@ void net_wire_store_u32(uint8_t* out, uint32_t value)
     out[3] = static_cast<uint8_t>(value >> 24);
 }
 
+void net_wire_store_u64(uint8_t* out, uint64_t value)
+{
+    for (uint32_t i = 0; i < 8; i++)
+    {
+        out[i] = static_cast<uint8_t>((value >> (8 * i)) & 0xFF);
+    }
+}
+
 uint16_t net_wire_load_u16(const uint8_t* data)
 {
     return static_cast<uint16_t>(data[0] | (data[1] << 8));
@@ -189,6 +197,16 @@ uint32_t net_wire_load_u32(const uint8_t* data)
 {
     return static_cast<uint32_t>(data[0]) | (static_cast<uint32_t>(data[1]) << 8) |
            (static_cast<uint32_t>(data[2]) << 16) | (static_cast<uint32_t>(data[3]) << 24);
+}
+
+uint64_t net_wire_load_u64(const uint8_t* data)
+{
+    uint64_t value = 0;
+    for (uint32_t i = 0; i < 8; i++)
+    {
+        value |= static_cast<uint64_t>(data[i]) << (8 * i);
+    }
+    return value;
 }
 
 size_t net_wire_utf8_cut(const char* text, size_t length, size_t max)

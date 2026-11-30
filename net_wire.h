@@ -56,12 +56,15 @@ void     net_wire_get_text(NetReader* reader, std::string* text);
 bool     net_wire_done(const NetReader* reader);
 
 // Little-endian numbers at a fixed place in a buffer the caller has sized
-// (fixed layouts: discovery packets, device info, NetHost's own frames). No
+// (fixed layouts: discovery packets, device info, NetHost's own frames, the
+// link's nonces). No
 // bounds: unlike the writer and reader above, nothing is checked here.
 void     net_wire_store_u16(uint8_t* out, uint16_t value);
 void     net_wire_store_u32(uint8_t* out, uint32_t value);
+void     net_wire_store_u64(uint8_t* out, uint64_t value);
 uint16_t net_wire_load_u16(const uint8_t* data);
 uint32_t net_wire_load_u32(const uint8_t* data);
+uint64_t net_wire_load_u64(const uint8_t* data);
 
 // `length` bytes of UTF-8 cut to at most `max`, at a character boundary (it
 // backs off a cut character's continuation bytes): the length to keep.
