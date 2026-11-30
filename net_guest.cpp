@@ -5,6 +5,7 @@
 
 #include "monocypher.h"
 #include "net_random.h"
+#include "net_wire.h"
 
 static const char BASE32[] = "abcdefghijklmnopqrstuvwxyz234567";
 
@@ -524,14 +525,7 @@ void net_guest_title_clean(const char* name, char* out)
         title_text(name, true, &text);
     }
     // Cut at NET_GUEST_MAX_TITLE bytes, at a UTF-8 boundary.
-    size_t used = text.size() < NET_GUEST_MAX_TITLE ? text.size() : NET_GUEST_MAX_TITLE;
-    if (used < text.size())
-    {
-        while (used > 0 && (static_cast<uint8_t>(text[used]) & 0xc0u) == 0x80u)
-        {
-            used--;
-        }
-    }
+    size_t used = net_wire_utf8_cut(text.data(), text.size(), NET_GUEST_MAX_TITLE);
     for (size_t i = 0; i < used; i++)
     {
         out[i] = text[i];

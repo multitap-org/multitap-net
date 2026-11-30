@@ -59,3 +59,7 @@ void     net_wire_store_u16(uint8_t* out, uint16_t value);
 void     net_wire_store_u32(uint8_t* out, uint32_t value);
 uint16_t net_wire_load_u16(const uint8_t* data);
 uint32_t net_wire_load_u32(const uint8_t* data);
+
+// `length` bytes of UTF-8 cut to at most `max`, at a character boundary (it
+// backs off a cut character's continuation bytes): the length to keep.
+size_t   net_wire_utf8_cut(const char* text, size_t length, size_t max);

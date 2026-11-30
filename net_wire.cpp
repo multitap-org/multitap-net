@@ -190,3 +190,16 @@ uint32_t net_wire_load_u32(const uint8_t* data)
     return static_cast<uint32_t>(data[0]) | (static_cast<uint32_t>(data[1]) << 8) |
            (static_cast<uint32_t>(data[2]) << 16) | (static_cast<uint32_t>(data[3]) << 24);
 }
+
+size_t net_wire_utf8_cut(const char* text, size_t length, size_t max)
+{
+    if (length > max)
+    {
+        length = max;
+        while (length > 0 && (static_cast<uint8_t>(text[length]) & 0xC0) == 0x80)
+        {
+            length--;
+        }
+    }
+    return length;
+}

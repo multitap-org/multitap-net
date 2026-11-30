@@ -84,16 +84,7 @@ uint8_t net_message_type(const uint8_t* data, size_t size)
 
 static size_t name_length(const char* name)
 {
-    size_t length = std::strlen(name);
-    if (length > NET_DEVICE_NAME_MAX)
-    {
-        length = NET_DEVICE_NAME_MAX;
-        while (length > 0 && (static_cast<uint8_t>(name[length]) & 0xC0) == 0x80)
-        {
-            length--;
-        }
-    }
-    return length;
+    return net_wire_utf8_cut(name, std::strlen(name), NET_DEVICE_NAME_MAX);
 }
 
 size_t net_pair_name_bytes(const char* name, uint8_t* out)

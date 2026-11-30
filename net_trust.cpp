@@ -9,6 +9,7 @@
 #include "host_fs.h"
 #include "host_log.h"
 #include "monocypher.h"
+#include "net_wire.h"
 #include "settings_file.h"
 
 static constexpr const char* DEVICE_PREFIX = "device:";
@@ -430,15 +431,7 @@ static std::string today()
 std::string net_name_clean(const char* name)
 {
     std::string out;
-    size_t length = std::strlen(name);
-    if (length > NET_DEVICE_NAME_MAX)
-    {
-        length = NET_DEVICE_NAME_MAX;
-        while (length > 0 && (static_cast<uint8_t>(name[length]) & 0xC0) == 0x80)
-        {
-            length--;
-        }
-    }
+    size_t length = net_wire_utf8_cut(name, std::strlen(name), NET_DEVICE_NAME_MAX);
     for (size_t i = 0; i < length; i++)
     {
         uint8_t c = static_cast<uint8_t>(name[i]);

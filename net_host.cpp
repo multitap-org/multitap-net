@@ -32,17 +32,9 @@ static uint32_t random_u32()
 
 static void name_copy(std::string* out, const char* name)
 {
-    size_t length = std::strlen(name);
     // net_discovery_write_reply cuts it too; keeping the cut copy here makes
     // what we log the same as what clients see.
-    if (length > NET_DISCOVERY_MAX_NAME)
-    {
-        length = NET_DISCOVERY_MAX_NAME;
-        while (length > 0 && (static_cast<uint8_t>(name[length]) & 0xC0) == 0x80)
-        {
-            length--;
-        }
-    }
+    size_t length = net_wire_utf8_cut(name, std::strlen(name), NET_DISCOVERY_MAX_NAME);
     out->assign(name, length);
 }
 
