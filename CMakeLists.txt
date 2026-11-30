@@ -170,15 +170,23 @@ endif()
 
 # The library: everything links it as `multitap_net`.
 add_library(multitap_net STATIC
-    net_discovery.cpp
+    # Transport: the one UDP port, addresses, LAN discovery, ENet's memory,
+    # encrypted links and sessions, the beacon and WebRTC signaling (the
+    # WebRTC backend and the random source are per platform, below).
     net_host.cpp
     net_host_rtc.cpp
     net_address.cpp
+    net_discovery.cpp
     net_memory.cpp
-    net_noise.cpp
     net_link.cpp
     net_session.cpp
+    net_beacon.cpp
+    net_signal.cpp
+    # Crypto: Noise XX, CPace.
+    net_noise.cpp
     net_cpace.cpp
+    # Access: identity and paired devices, pairing, links, the host side
+    # (net_access*) and the client side (net_client*).
     net_trust.cpp
     net_pairing.cpp
     net_pair_link.cpp
@@ -190,17 +198,17 @@ add_library(multitap_net STATIC
     net_client.cpp
     net_client_meeting.cpp
     net_client_guest.cpp
+    # Messages: fields, the speed test, browsing and loading games.
+    net_wire.cpp
+    net_speed.cpp
     net_content.cpp
+    # SHARE: files between devices.
     net_share.cpp
     net_share_folders.cpp
     net_share_engine.cpp
     net_share_host.cpp
     net_share_client.cpp
     net_share_link.cpp
-    net_wire.cpp
-    net_speed.cpp
-    net_beacon.cpp
-    net_signal.cpp
 )
 if(MULTITAP_HAVE_RTC)
     target_sources(multitap_net PRIVATE net_rtc_datachannel.cpp)
