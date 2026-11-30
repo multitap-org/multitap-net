@@ -430,6 +430,21 @@ std::string net_share_part_path(const char* target)
     return path.substr(0, name_at) + "." + path.substr(name_at) + PART_SUFFIX;
 }
 
+// Is there room in `folder` for `needed` more bytes, with the margin kept free?
+static NetShareStatus space_status(const char* folder, uint64_t needed)
+{
+    uint64_t free_bytes = 0;
+    if (!host_fs_free_space(folder, &free_bytes))
+    {
+        return NetShareStatus::failed;
+    }
+    if (free_bytes < needed || free_bytes - needed < FREE_SPACE_MARGIN)
+    {
+        return NetShareStatus::no_space;
+    }
+    return NetShareStatus::ok;
+}
+
 NetShareStatus net_share_begin_put(const NetShareFolders* folders, const char* path, uint64_t file_size,
                                    uint64_t mtime, uint8_t flags, std::string* target, std::string* part, uint64_t* offset)
 {
@@ -539,15 +554,10 @@ NetShareStatus net_share_begin_put(const NetShareFolders* folders, const char* p
         return NetShareStatus::failed;
     }
     // Made inside the root, from a folder already checked: still inside.
-    uint64_t free_bytes = 0;
-    if (!host_fs_free_space(folder.c_str(), &free_bytes))
+    NetShareStatus space = space_status(folder.c_str(), file_size - already);
+    if (space != NetShareStatus::ok)
     {
-        return NetShareStatus::failed;
-    }
-    uint64_t needed = file_size - already;
-    if (free_bytes < needed || free_bytes - needed < FREE_SPACE_MARGIN)
-    {
-        return NetShareStatus::no_space;
+        return space;
     }
     *target = file;
     *part = part_file;
@@ -560,17 +570,8 @@ NetShareStatus net_share_check_space(const char* part, uint64_t file_size, uint6
     std::string path = part;
     size_t slash = path.rfind('/');
     std::string folder = slash == std::string::npos ? std::string(".") : path.substr(0, slash == 0 ? 1 : slash);
-    uint64_t free_bytes = 0;
-    if (!host_fs_free_space(folder.c_str(), &free_bytes))
-    {
-        return NetShareStatus::failed;
-    }
     uint64_t needed = file_size > already ? file_size - already : 0;
-    if (free_bytes < needed || free_bytes - needed < FREE_SPACE_MARGIN)
-    {
-        return NetShareStatus::no_space;
-    }
-    return NetShareStatus::ok;
+    return space_status(folder.c_str(), needed);
 }
 
 bool net_share_finish_put(const char* part, const char* target, uint64_t mtime)
