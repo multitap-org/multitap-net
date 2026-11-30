@@ -445,37 +445,42 @@ static NetShareStatus space_status(const char* folder, uint64_t needed)
     return NetShareStatus::ok;
 }
 
-NetShareStatus net_share_begin_put(const NetShareFolders* folders, const char* path, uint64_t file_size,
-                                   uint64_t mtime, uint8_t flags, std::string* target, std::string* part, uint64_t* offset)
+// The virtual path of a put, split and checked: a file inside a root, no
+// hidden name.
+static NetShareStatus put_parts(const NetShareFolders* folders, const char* path, std::vector<std::string>* parts,
+                                const NetShareRoot** root)
 {
-    std::vector<std::string> parts;
-    const NetShareRoot* root = nullptr;
-    NetShareStatus status = split_checked(folders, path, &parts, &root);
+    NetShareStatus status = split_checked(folders, path, parts, root);
     if (status != NetShareStatus::ok)
     {
         return status;
     }
-    if (parts.size() < 2)
+    if (parts->size() < 2)
     {
         return NetShareStatus::refused;   // a shared folder itself isn't a file
     }
-    for (size_t i = 1; i < parts.size(); i++)
+    for (size_t i = 1; i < parts->size(); i++)
     {
-        if (parts[i][0] == '.')
+        if ((*parts)[i][0] == '.')
         {
             host_log(LogLevel::warning, "Network: share: refused path \"%s\" (hidden name)", path);
             return NetShareStatus::refused;
         }
     }
+    return NetShareStatus::ok;
+}
 
-    // The deepest folder that exists must be inside the root (a symlink in
-    // the way would lead the new folders out); the missing ones are made
-    // under it.
+// The folder a put writes into, as a host path: the deepest folder that
+// exists must be inside the root (a symlink in the way would lead the new
+// folders out); the missing ones are joined under it, not made yet.
+static NetShareStatus put_folder(const NetShareRoot* root, const std::vector<std::string>* parts, const char* path,
+                                 std::string* made)
+{
     std::string folder = root->path;
     size_t existing = 1;
-    while (existing < parts.size() - 1)
+    while (existing < parts->size() - 1)
     {
-        std::string next = join(&folder, &parts[existing]);
+        std::string next = join(&folder, &(*parts)[existing]);
         if (!host_fs_exists(next.c_str()))
         {
             break;
@@ -492,13 +497,24 @@ NetShareStatus net_share_begin_put(const NetShareFolders* folders, const char* p
         host_log(LogLevel::warning, "Network: share: refused path \"%s\" (leads out of the shared folders)", path);
         return NetShareStatus::refused;
     }
-    for (size_t i = existing; i < parts.size() - 1; i++)
+    for (size_t i = existing; i < parts->size() - 1; i++)
     {
-        folder = join(&folder, &parts[i]);
+        folder = join(&folder, &(*parts)[i]);
     }
-    std::string file = join(&folder, &parts.back());
+    *made = folder;
+    return NetShareStatus::ok;
+}
+
+// The file a put writes, in `folder`: a name this device keeps is refused, and
+// so is a target that is there already (unless it is the same file, or the put
+// replaces).
+static NetShareStatus put_target(const NetShareFolders* folders, const std::vector<std::string>* parts,
+                                 const char* path, const std::string* folder, uint64_t file_size, uint64_t mtime,
+                                 uint8_t flags, std::string* made)
+{
+    std::string file = join(folder, &parts->back());
     char file_real[NET_WIRE_TEXT_MAX] = {};
-    bool refused = refused_file_name(folders, &parts.back());
+    bool refused = refused_file_name(folders, &parts->back());
     if (!refused && host_fs_canonical(file.c_str(), file_real, sizeof(file_real)))
     {
         refused = real_file_refused(folders, file_real);   // exists: its real name (a short name, say)
@@ -526,27 +542,64 @@ NetShareStatus net_share_begin_put(const NetShareFolders* folders, const char* p
             return same ? NetShareStatus::same : NetShareStatus::exists;
         }
     }
+    *made = file;
+    return NetShareStatus::ok;
+}
 
-    // What an earlier try left. A part that isn't a plain file is refused; a
-    // part longer than the file can't be from it.
-    std::string part_file = net_share_part_path(file.c_str());
-    uint64_t already = 0;
-    if (host_fs_is_symlink(part_file.c_str()) || host_fs_is_directory(part_file.c_str()))
+// What an earlier try left. A part that isn't a plain file is refused; a
+// part longer than the file can't be from it.
+static NetShareStatus put_part(const std::string* file, uint64_t file_size, std::string* part_file, uint64_t* already)
+{
+    *part_file = net_share_part_path(file->c_str());
+    *already = 0;
+    if (host_fs_is_symlink(part_file->c_str()) || host_fs_is_directory(part_file->c_str()))
     {
         return NetShareStatus::refused;
     }
     uint64_t part_size = 0;
     uint64_t part_mtime = 0;
-    if (host_fs_file_info(part_file.c_str(), &part_size, &part_mtime))
+    if (host_fs_file_info(part_file->c_str(), &part_size, &part_mtime))
     {
         if (part_size <= file_size)
         {
-            already = part_size;
+            *already = part_size;
         }
-        else if (!host_fs_remove_file(part_file.c_str()))
+        else if (!host_fs_remove_file(part_file->c_str()))
         {
             return NetShareStatus::failed;
         }
+    }
+    return NetShareStatus::ok;
+}
+
+NetShareStatus net_share_begin_put(const NetShareFolders* folders, const char* path, uint64_t file_size,
+                                   uint64_t mtime, uint8_t flags, std::string* target, std::string* part, uint64_t* offset)
+{
+    std::vector<std::string> parts;
+    const NetShareRoot* root = nullptr;
+    NetShareStatus status = put_parts(folders, path, &parts, &root);
+    if (status != NetShareStatus::ok)
+    {
+        return status;
+    }
+    std::string folder;
+    status = put_folder(root, &parts, path, &folder);
+    if (status != NetShareStatus::ok)
+    {
+        return status;
+    }
+    std::string file;
+    status = put_target(folders, &parts, path, &folder, file_size, mtime, flags, &file);
+    if (status != NetShareStatus::ok)
+    {
+        return status;
+    }
+    std::string part_file;
+    uint64_t already = 0;
+    status = put_part(&file, file_size, &part_file, &already);
+    if (status != NetShareStatus::ok)
+    {
+        return status;
     }
 
     if (!host_fs_make_directories(folder.c_str()))
