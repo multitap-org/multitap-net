@@ -1,0 +1,48 @@
+#pragma once
+
+// Internal to multitap-net: no program includes this. What the four
+// net_access*.cpp share.
+
+#include "net_access.h"
+
+// net_access.cpp: peers
+void net_access_send_control(NetAccess* access, uint32_t peer, size_t size);
+NetCaps net_access_effective_caps(const NetAccess* access, const NetAccessPeer* peer);
+void net_access_send_welcome(NetAccess* access, uint32_t index);
+bool net_access_key_listed(const std::vector<uint8_t>* keys, const uint8_t* key);
+
+// net_access.cpp: across the internet: the beacon's ids, signaling
+void net_access_beacon_refresh_ids(NetAccess* access);
+
+// net_access_devices.cpp: the paired devices: our copy, and changes under the file lock
+void net_access_load_trust(NetAccess* access);
+void net_access_refresh_trust(NetAccess* access);
+void net_access_edit_begin(NetAccess* access);
+void net_access_edit_end(NetAccess* access);
+
+// net_access_devices.cpp: a paired device's hello
+void net_access_on_paired_hello(NetAccess* access, uint32_t index, const uint8_t* data, size_t size,
+                                NetAccessEvent* event, bool* filled);
+
+// net_access_devices.cpp: its messages: unpair, grant
+bool net_access_on_authorized_control(NetAccess* access, uint32_t index, const NetSessionEvent* session_event,
+                                      NetAccessEvent* event);
+
+// net_access_pairing.cpp: refusals and default grants
+void net_access_send_refusal(NetAccess* access, uint32_t index);
+
+// net_access_pairing.cpp: the shown code
+void net_access_end_exhausted_code(NetAccess* access, NetAccessEvent* event);
+
+// net_access_pairing.cpp: requests
+void net_access_on_pair_ask(NetAccess* access, uint32_t index, NetAccessEvent* event, bool* filled);
+void net_access_on_pair_request(NetAccess* access, uint32_t index, const uint8_t* data, size_t size,
+                                NetAccessEvent* event, bool* filled);
+void net_access_on_pair_confirm(NetAccess* access, uint32_t index, const uint8_t* data, size_t size,
+                                NetAccessEvent* event, bool* filled);
+
+// net_access_guest.cpp: a guest's hello and messages
+void net_access_on_guest_hello(NetAccess* access, uint32_t index, const uint8_t* data, size_t size,
+                               NetAccessEvent* event, bool* filled);
+bool net_access_on_guest_message(NetAccess* access, uint32_t index, const NetSessionEvent* session_event,
+                                 NetAccessEvent* event);

@@ -1,0 +1,245 @@
+// Guests on the host side of NetAccess: their hello, what they may send, seats,
+// level, kick, close. The rest of NetAccess: net_access.cpp (core),
+// net_access_devices.cpp, net_access_pairing.cpp.
+
+#include "net_access.h"
+
+#include <cstdio>
+
+#include "host_log.h"
+#include "monocypher.h"
+#include "net_access_internal.h"
+
+// --- guests connected -------------------------------------------------------
+
+uint32_t net_access_guest_count(const NetAccess* access)
+{
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+    {
+        if (access->peers[i].state == NetAccessPeerState::guest && !access->peers[i].guest_leaving)
+        {
+            count++;
+        }
+    }
+    return count;
+}
+
+static void send_guest_bye(NetAccess* access, uint32_t index, NetGuestBye reason)
+{
+    uint8_t bye[2];
+    net_session_send(&access->session, index, NetChannel::control, bye, net_guest_write_bye(bye, sizeof(bye), reason));
+}
+
+static void send_guest_welcome(NetAccess* access, uint32_t index)
+{
+    uint8_t mac[NET_GUEST_MAC_SIZE];
+    net_guest_mac(&access->guest_link, true, access->peers[index].handshake_hash, mac);
+    net_access_send_control(access, index,
+                            net_guest_write_welcome(access->out.data(), access->out.size(), mac, access->guest_level));
+}
+
+// --- a guest's hello and messages -------------------------------------------
+
+// guest_hello from a device we don't know: the link's token, for this very
+// connection. Anything wrong is closed without a word (no dialog, no reply).
+void net_access_on_guest_hello(NetAccess* access, uint32_t index, const uint8_t* data, size_t size,
+                               NetAccessEvent* event, bool* filled)
+{
+    NetAccessPeer* peer = &access->peers[index];
+    uint8_t mac[NET_GUEST_MAC_SIZE];
+    char name[NET_GUEST_MAX_NAME + 1];
+    uint8_t expected[NET_GUEST_MAC_SIZE];
+    bool ok = access->guest_open && net_guest_read_hello(data, size, mac, name);
+    if (ok)
+    {
+        net_guest_mac(&access->guest_link, false, peer->handshake_hash, expected);
+        ok = crypto_verify32(mac, expected) == 0;
+    }
+    if (!ok)
+    {
+        net_session_close(&access->session, index);
+        peer->state = NetAccessPeerState::none;
+        return;
+    }
+    if (net_access_key_listed(&access->guest_kicked, peer->key))
+    {
+        send_guest_bye(access, index, NetGuestBye::kicked);
+        net_session_close(&access->session, index);
+        peer->state = NetAccessPeerState::none;
+        return;
+    }
+    if (net_access_guest_count(access) >= access->guest_seats)
+    {
+        uint8_t host_mac[NET_GUEST_MAC_SIZE];
+        net_guest_mac(&access->guest_link, true, peer->handshake_hash, host_mac);
+        net_access_send_control(access, index, net_guest_write_full(access->out.data(), access->out.size(), host_mac));
+        net_session_close(&access->session, index);
+        peer->state = NetAccessPeerState::none;
+        access->guest_full_count++;
+        host_log(LogLevel::info, "Network: guest \"%s\" came with the link, but every seat is taken", name);
+        event->type = NetAccessEventType::guest_full;
+        net_device_info_set_name(&event->info, name);
+        *filled = true;
+        return;
+    }
+    peer->state = NetAccessPeerState::guest;
+    peer->guest_only = false;
+    peer->since = net_seconds();
+    std::snprintf(peer->guest_name, sizeof(peer->guest_name), "%s", name);
+    send_guest_welcome(access, index);
+    host_log(LogLevel::info, "Network: guest \"%s\" joined (%u of %u seats)", name,
+             static_cast<unsigned>(net_access_guest_count(access)), static_cast<unsigned>(access->guest_seats));
+    event->type = NetAccessEventType::guest_joined;
+    event->guest = true;
+    event->guest_level = access->guest_level;
+    event->caps = NET_CAP_STREAM;
+    net_device_info_set_name(&event->info, name);
+    *filled = true;
+}
+
+// What a guest may send: the stream's start, stop and keyframe requests on the
+// control channel, and its pad on the input channel when the link says PLAY.
+// Nothing that changes the host for everyone (headless, tuning, actions).
+static bool guest_may_send(const NetAccess* access, NetChannel channel, const uint8_t* data, size_t size)
+{
+    if (channel == NetChannel::input)
+    {
+        // A pad packet (a type below NET_MESSAGE_FIRST_APP): an application
+        // message here (share requests ...) is not a pad.
+        return access->guest_level == NetGuestLevel::play && net_message_type(data, size) < NET_MESSAGE_FIRST_APP;
+    }
+    if (channel != NetChannel::control)
+    {
+        return false;
+    }
+    uint8_t type = net_message_type(data, size);
+    return type == 70 || type == 71 || type == 72;   // NET_STREAM_START, STOP, KEYFRAME_REQUEST (net_stream.h)
+}
+
+// on_message for a guest: every path returns.
+bool net_access_on_guest_message(NetAccess* access, uint32_t index, const NetSessionEvent* session_event,
+                                 NetAccessEvent* event)
+{
+    NetAccessPeer* peer = &access->peers[index];
+    if (peer->guest_leaving ||
+        !guest_may_send(access, session_event->channel, session_event->data, session_event->size))
+    {
+        access->dropped_by_access++;
+        return false;
+    }
+    event->type = NetAccessEventType::message;
+    event->caps = NET_CAP_STREAM;
+    event->guest = true;
+    event->guest_level = access->guest_level;
+    event->peer = index;
+    event->device = -1;
+    event->address = session_event->address;
+    event->channel = session_event->channel;
+    event->data = session_event->data;
+    event->size = session_event->size;
+    return true;
+}
+
+// --- the link: seats, level, kick, close ------------------------------------
+
+static uint32_t clamp_seats(uint32_t seats)
+{
+    if (seats < 1)
+    {
+        return 1;
+    }
+    return seats > NET_GUEST_MAX_SEATS ? NET_GUEST_MAX_SEATS : seats;
+}
+
+void net_access_guest_set_seats(NetAccess* access, uint32_t seats)
+{
+    access->guest_seats = clamp_seats(seats);
+}
+
+void net_access_guest_set_level(NetAccess* access, NetGuestLevel level)
+{
+    access->guest_level = level;
+    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+    {
+        if (access->peers[i].state == NetAccessPeerState::guest && !access->peers[i].guest_leaving)
+        {
+            send_guest_welcome(access, i);
+        }
+    }
+}
+
+void net_access_guest_open(NetAccess* access, const NetGuestLink* link, uint32_t seats, NetGuestLevel level)
+{
+    bool level_changed = access->guest_open && access->guest_level != level;
+    access->guest_link = *link;
+    access->guest_seats = clamp_seats(seats);
+    access->guest_level = level;
+    access->guest_open = true;
+    net_signal_host_set_guest_room(&access->signal, &access->guest_link.meeting, access->guest_link.signal_key);
+    net_access_beacon_refresh_ids(access);
+    if (level_changed)
+    {
+        net_access_guest_set_level(access, level);
+    }
+}
+
+void net_access_guest_kick(NetAccess* access, uint32_t peer)
+{
+    if (peer >= NET_MAX_PEERS || access->peers[peer].state != NetAccessPeerState::guest ||
+        access->peers[peer].guest_leaving)
+    {
+        return;
+    }
+    if (!net_access_key_listed(&access->guest_kicked, access->peers[peer].key))
+    {
+        access->guest_kicked.insert(access->guest_kicked.end(), access->peers[peer].key,
+                                    access->peers[peer].key + NET_KEY_SIZE);
+    }
+    host_log(LogLevel::info, "Network: guest \"%s\" kicked", access->peers[peer].guest_name);
+    send_guest_bye(access, peer, NetGuestBye::kicked);
+    net_session_close(&access->session, peer);
+    access->peers[peer].guest_leaving = true;
+}
+
+void net_access_guest_close(NetAccess* access)
+{
+    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+    {
+        NetAccessPeer* peer = &access->peers[i];
+        if (peer->state == NetAccessPeerState::guest && !peer->guest_leaving)
+        {
+            send_guest_bye(access, i, NetGuestBye::ended);
+            net_session_close(&access->session, i);
+            peer->guest_leaving = true;
+        }
+        else if (peer->guest_only)
+        {
+            net_session_close(&access->session, i);
+        }
+    }
+    bool was = access->guest_open;
+    access->guest_open = false;
+    net_guest_link_wipe(&access->guest_link);
+    access->guest_kicked.clear();
+    if (was)
+    {
+        net_signal_host_set_guest_room(&access->signal, nullptr, nullptr);
+        net_access_beacon_refresh_ids(access);
+    }
+}
+
+const NetAccessPeer* net_access_guest(const NetAccess* access, uint32_t peer)
+{
+    if (peer >= NET_MAX_PEERS || access->peers[peer].state != NetAccessPeerState::guest ||
+        access->peers[peer].guest_leaving)
+    {
+        return nullptr;
+    }
+    return &access->peers[peer];
+}
+
+bool net_access_guest_ready(const NetAccess* access)
+{
+    return access->guest_open && net_signal_guest_room_joined(&access->signal);
+}
