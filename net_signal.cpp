@@ -19,6 +19,20 @@
 static const uint8_t FROM_HOST = 1;
 static const uint8_t FROM_CLIENT = 2;
 
+// "name:55430" -> "name" (a port given for UDP isn't the signaling one); a
+// bracketed IPv6 address and a name with more than one ':' are left as they are.
+static void strip_port(std::string* name)
+{
+    if (!name->empty() && (*name)[0] != '[')
+    {
+        size_t colon = name->find(':');
+        if (colon != std::string::npos && name->find(':', colon + 1) == std::string::npos)
+        {
+            name->resize(colon);
+        }
+    }
+}
+
 std::string net_signal_url(const char* beacon)
 {
     if (std::strstr(beacon, "://") != nullptr)
@@ -27,14 +41,7 @@ std::string net_signal_url(const char* beacon)
     }
     // A port given for UDP ("name:55430") isn't the signaling one: the name only.
     std::string name = beacon;
-    if (!name.empty() && name[0] != '[')
-    {
-        size_t colon = name.find(':');
-        if (colon != std::string::npos && name.find(':', colon + 1) == std::string::npos)
-        {
-            name.resize(colon);
-        }
-    }
+    strip_port(&name);
     return "wss://" + name + "/signal";
 }
 
@@ -51,14 +58,7 @@ std::string net_signal_stun(const char* beacon)
             name.resize(slash);
         }
     }
-    if (!name.empty() && name[0] != '[')
-    {
-        size_t colon = name.find(':');
-        if (colon != std::string::npos && name.find(':', colon + 1) == std::string::npos)
-        {
-            name.resize(colon);
-        }
-    }
+    strip_port(&name);
     return "stun:" + name + ":55430";
 }
 
@@ -234,6 +234,19 @@ void net_signal_stop(NetSignal* signal)
     signal->patient = false;
 }
 
+// The client's socket to `url`, with `room` as its only room (the signal is
+// stopped and the room built by the caller).
+static bool start_client(NetSignal* signal, const char* url, const NetSignalRoom* room, double now)
+{
+    signal->role = NetSignalRole::client;
+    signal->url = url;
+    signal->rooms.push_back(*room);
+    signal->socket = net_rtc_socket_open(url);
+    signal->started = now;
+    signal->failure = NetSignalFailure::none;
+    return signal->socket != nullptr;
+}
+
 bool net_signal_client_start(NetSignal* signal, const char* url, const NetKeypair* own, const uint8_t* host_key,
                              double now)
 {
@@ -243,13 +256,7 @@ bool net_signal_client_start(NetSignal* signal, const char* url, const NetKeypai
     {
         return false;
     }
-    signal->role = NetSignalRole::client;
-    signal->url = url;
-    signal->rooms.push_back(room);
-    signal->socket = net_rtc_socket_open(url);
-    signal->started = now;
-    signal->failure = NetSignalFailure::none;
-    return signal->socket != nullptr;
+    return start_client(signal, url, &room, now);
 }
 
 bool net_signal_client_start_pair(NetSignal* signal, const char* url, const char* slot, double now)
@@ -258,14 +265,8 @@ bool net_signal_client_start_pair(NetSignal* signal, const char* url, const char
     NetSignalRoom room;
     net_beacon_pair_id(slot, &room.room);
     net_beacon_pair_signal_key(slot, room.key);
-    signal->role = NetSignalRole::client;
     signal->patient = true;
-    signal->url = url;
-    signal->rooms.push_back(room);
-    signal->socket = net_rtc_socket_open(url);
-    signal->started = now;
-    signal->failure = NetSignalFailure::none;
-    return signal->socket != nullptr;
+    return start_client(signal, url, &room, now);
 }
 
 bool net_signal_client_start_guest(NetSignal* signal, const char* url, const BeaconId* room, const uint8_t* key,
@@ -276,13 +277,7 @@ bool net_signal_client_start_guest(NetSignal* signal, const char* url, const Bea
     guest.room = *room;
     guest.guest = true;
     std::memcpy(guest.key, key, NET_SIGNAL_KEY_SIZE);
-    signal->role = NetSignalRole::client;
-    signal->url = url;
-    signal->rooms.push_back(guest);
-    signal->socket = net_rtc_socket_open(url);
-    signal->started = now;
-    signal->failure = NetSignalFailure::none;
-    return signal->socket != nullptr;
+    return start_client(signal, url, &guest, now);
 }
 
 uint32_t net_signal_client_peer(const NetSignal* signal)
@@ -370,19 +365,31 @@ static bool is_offer(const uint8_t* blob, size_t size)
     return size > 7 && blob[0] == 'd' && std::memcmp(blob + 1, "offer", 6) == 0;
 }
 
+// Opens a blob sealed by `from` for `room` into signal->plain; false if it is
+// too small or wasn't sealed with the room's key.
+static bool unseal(NetSignal* signal, const NetSignalRoom* room, uint8_t from, const uint8_t* sealed, size_t size,
+                   size_t* plain_size)
+{
+    if (size <= NET_SIGNAL_OVERHEAD)
+    {
+        return false;
+    }
+    *plain_size = size - NET_SIGNAL_OVERHEAD;
+    return crypto_aead_unlock(signal->plain, sealed + 24, room->key, sealed, &from, 1, sealed + 40, *plain_size) == 0;
+}
+
 // A guest's blob in the host's guest room: an offer starts its peer.
 static void on_guest_signal(NetSignal* signal, NetSession* session, NetSignalRoom* room, uint32_t guest,
                             const uint8_t* sealed, size_t size)
 {
-    if (size <= NET_SIGNAL_OVERHEAD || guest >= BEACON_SIGNALING_MAX_GUESTS)
+    if (guest >= BEACON_SIGNALING_MAX_GUESTS)
     {
         return;
     }
-    size_t plain_size = size - NET_SIGNAL_OVERHEAD;
-    uint8_t from = FROM_CLIENT;
-    if (crypto_aead_unlock(signal->plain, sealed + 24, room->key, sealed, &from, 1, sealed + 40, plain_size) != 0)
+    size_t plain_size = 0;
+    if (!unseal(signal, room, FROM_CLIENT, sealed, size, &plain_size))
     {
-        return;   // not sealed with this link's key: dropped
+        return;   // too small, or not sealed with this link's key: dropped
     }
     if (is_offer(signal->plain, plain_size))
     {
@@ -402,15 +409,11 @@ static void on_guest_signal(NetSignal* signal, NetSession* session, NetSignalRoo
 
 static void on_signal(NetSignal* signal, NetSession* session, NetSignalRoom* room, const uint8_t* sealed, size_t size)
 {
-    if (size <= NET_SIGNAL_OVERHEAD)
-    {
-        return;
-    }
-    size_t plain_size = size - NET_SIGNAL_OVERHEAD;
+    size_t plain_size = 0;
     uint8_t from = signal->role == NetSignalRole::host ? FROM_CLIENT : FROM_HOST;
-    if (crypto_aead_unlock(signal->plain, sealed + 24, room->key, sealed, &from, 1, sealed + 40, plain_size) != 0)
+    if (!unseal(signal, room, from, sealed, size, &plain_size))
     {
-        return;   // not from the other side of this pairing: dropped
+        return;   // too small, or not from the other side of this pairing: dropped
     }
     if (signal->role == NetSignalRole::host && is_offer(signal->plain, plain_size))
     {
