@@ -202,6 +202,7 @@ add_library(multitap_net STATIC
     net_wire.cpp
     net_speed.cpp
     net_content.cpp
+    net_content_path.cpp
     # SHARE: files between devices.
     net_share.cpp
     net_share_folders.cpp

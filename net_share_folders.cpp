@@ -5,7 +5,7 @@
 
 #include "host_fs.h"
 #include "host_log.h"
-#include "net_content.h"
+#include "net_content_path.h"
 #include "net_wire.h"
 
 // Kept free on the disk beyond the file itself, so a put never fills it to

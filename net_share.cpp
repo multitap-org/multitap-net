@@ -2,7 +2,7 @@
 
 #include <cstring>
 
-#include "net_content.h"
+#include "net_content_path.h"
 #include "net_wire.h"
 
 // The message's type byte and id.
