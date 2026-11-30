@@ -172,6 +172,8 @@ endif()
 add_library(multitap_net STATIC
     net_discovery.cpp
     net_host.cpp
+    net_host_rtc.cpp
+    net_address.cpp
     net_memory.cpp
     net_noise.cpp
     net_link.cpp

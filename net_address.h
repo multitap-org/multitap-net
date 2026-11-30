@@ -1,0 +1,33 @@
+#pragma once
+
+// An address on the network (NetAddress) and its text and DNS functions.
+// net_host.h includes it (its users see it from there); the code is in
+// net_address.cpp.
+
+#include <cstddef>
+#include <cstdint>
+
+// An address and port. IPv6, with IPv4 addresses kept IPv4-mapped
+// (::ffff:a.b.c.d), as the dual-stack socket sees them.
+struct NetAddress
+{
+    uint8_t  ip[16] = {};   // network byte order
+    uint16_t port = 0;
+    uint16_t scope = 0;     // the interface of a link-local address (fe80::...), else 0
+};
+
+// "192.168.1.20", "2001:db8::5", "[2001:db8::5]", "fe80::1%wlan0" or a host
+// name (resolved, may block; the first address it has) -> address.
+bool net_address_from_text(const char* text, uint16_t port, NetAddress* address);
+// "192.168.1.20:55420" for IPv4, "[2001:db8::5]:55420" for IPv6.
+void net_address_to_text(NetAddress address, char* out, size_t capacity);
+// An IPv4 address (IPv4-mapped).
+bool net_address_is_ipv4(NetAddress address);
+// Same ip, port and scope.
+bool net_address_equal(NetAddress a, NetAddress b);
+
+// A server name as people write it: "beacon.example.org", "beacon.example.org:55430",
+// "203.0.113.5", "[2001:db8::5]:55430". Resolves it (blocks: DNS) to at most one
+// IPv4 and one IPv6 address (`out` holds 2), `default_port` when none is given.
+// Returns how many addresses it found (0 = unknown name or bad text).
+uint32_t net_address_resolve(const char* text, uint16_t default_port, NetAddress* out);

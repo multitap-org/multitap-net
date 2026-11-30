@@ -1,3 +1,8 @@
+// NetHost: ENet, its memory and setup, peer slots, the intercept that picks our own
+// datagrams (discovery, the beacon's) out before ENet, polling, discovery requests,
+// sending and peer stats. WebRTC peers are in net_host_rtc.cpp; addresses in
+// net_address.cpp.
+
 #include "net_host.h"
 
 #include <chrono>
@@ -5,14 +10,16 @@
 #include <cstdlib>
 #include <cstring>
 #include <random>
-#include <thread>
 
 #include <enet.h>
 
 #include "host_log.h"
+#include "net_host_internal.h"
 #include "net_memory.h"
 #include "net_rtc.h"
 #include "net_wire.h"
+
+// --- globals ----------------------------------------------------------------
 
 // ENet's own global setup is process-wide; we count our users of it.
 static uint32_t g_init_count = 0;
@@ -22,6 +29,15 @@ static uint32_t g_init_count = 0;
 // net_host_poll is inside enet_host_service, the only place ENet calls the
 // callback from. Thread-local: two threads may poll two hosts.
 static thread_local NetHost* g_polling = nullptr;
+
+// --- helpers ----------------------------------------------------------------
+
+// Seconds on a steady clock (net_rtc's connect timeout).
+double net_seconds()
+{
+    std::chrono::steady_clock::duration since = std::chrono::steady_clock::now().time_since_epoch();
+    return std::chrono::duration<double>(since).count();
+}
 
 static uint32_t random_u32()
 {
@@ -38,26 +54,6 @@ static void name_copy(std::string* out, const char* name)
     out->assign(name, length);
 }
 
-static_assert(sizeof(in6_addr) == sizeof(NetAddress::ip), "NetAddress holds an IPv6 address");
-
-static NetAddress net_address_from_enet(const ENetAddress* address)
-{
-    NetAddress result;
-    std::memcpy(result.ip, &address->host, sizeof(result.ip));
-    result.port = address->port;
-    result.scope = address->sin6_scope_id;
-    return result;
-}
-
-static ENetAddress net_address_to_enet(NetAddress address)
-{
-    ENetAddress result = {};
-    std::memcpy(&result.host, address.ip, sizeof(address.ip));
-    result.port = address.port;
-    result.sin6_scope_id = address.scope;
-    return result;
-}
-
 // `data` isn't const only because ENet's buffer type isn't; it is only read.
 static bool send_raw(ENetHost* enet, const ENetAddress* to, uint8_t* data, size_t size)
 {
@@ -66,6 +62,8 @@ static bool send_raw(ENetHost* enet, const ENetAddress* to, uint8_t* data, size_
     buffer.dataLength = size;
     return enet_socket_send(enet->socket, to, &buffer, 1) == static_cast<int>(size);
 }
+
+// --- the intercept: our datagrams before ENet -------------------------------
 
 // Our datagrams, before ENet looks at them. 1 = ours (handled), 0 = ENet's.
 // Anything that isn't exactly one of our packets goes on to ENet, which drops
@@ -135,6 +133,8 @@ static int ENET_CALLBACK intercept(ENetHost* enet, void* event)
     return 0;
 }
 
+// --- ENet's memory and setup ------------------------------------------------
+
 // ENet's memory comes from net_memory's reused size classes (no allocation
 // per packet once warmed up). ENet wants its own calling convention here.
 static void* ENET_CALLBACK enet_memory_alloc(size_t size)
@@ -176,6 +176,8 @@ void net_shutdown()
     }
 }
 
+// --- slots ------------------------------------------------------------------
+
 static void slots_reset(NetHost* host)
 {
     for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
@@ -186,7 +188,7 @@ static void slots_reset(NetHost* host)
     }
 }
 
-static uint32_t net_host_slot_take(NetHost* host, NetTransport transport, uint32_t index)
+uint32_t net_host_slot_take(NetHost* host, NetTransport transport, uint32_t index)
 {
     uint32_t* map = transport == NetTransport::enet ? host->enet_slot : host->rtc_slot;
     if (index >= NET_MAX_PEERS)
@@ -211,7 +213,7 @@ static uint32_t net_host_slot_take(NetHost* host, NetTransport transport, uint32
     return NET_NO_PEER;
 }
 
-static void net_host_slot_free(NetHost* host, uint32_t slot)
+void net_host_slot_free(NetHost* host, uint32_t slot)
 {
     if (slot >= NET_MAX_PEERS || !host->slots[slot].used)
     {
@@ -241,6 +243,14 @@ static const NetHostSlot* slot_get(const NetHost* host, uint32_t peer)
     return &host->slots[peer];
 }
 
+bool net_host_is_rtc(const NetHost* host, uint32_t peer)
+{
+    const NetHostSlot* slot = slot_get(host, peer);
+    return slot != nullptr && slot->transport == NetTransport::rtc && host->rtc != nullptr;
+}
+
+// --- create and destroy -----------------------------------------------------
+
 static bool host_create(NetHost* host, const ENetAddress* bind_address)
 {
     slots_reset(host);
@@ -262,29 +272,6 @@ static bool host_create(NetHost* host, const ENetAddress* bind_address)
     return true;
 }
 
-bool net_host_create_listener(NetHost* host, uint16_t port, const char* name)
-{
-    *host = {};
-    ENetAddress address = {};
-    address.host = ENET_HOST_ANY;
-    address.port = port;
-    if (!host_create(host, &address))
-    {
-        host_log(LogLevel::error, "Network: can't listen on UDP port %u (in use?)", static_cast<unsigned>(port));
-        return false;
-    }
-    host->listener = true;
-    name_copy(&host->name, name);
-    if (host->enet == nullptr)
-    {
-        host_log(LogLevel::info, "Network: listening through WebRTC only as \"%s\"", host->name.c_str());
-        return true;
-    }
-    host_log(LogLevel::info, "Network: listening on UDP port %u as \"%s\"", static_cast<unsigned>(net_host_port(host)),
-             host->name.c_str());
-    return true;
-}
-
 bool net_host_create_client(NetHost* host)
 {
     *host = {};
@@ -295,8 +282,6 @@ bool net_host_create_client(NetHost* host)
     }
     return true;
 }
-
-static void net_host_rtc_bye_all(NetHost* host);
 
 void net_host_destroy(NetHost* host)
 {
@@ -323,6 +308,31 @@ uint16_t net_host_port(const NetHost* host)
     }
     return host->enet->address.port;
 }
+
+bool net_host_create_listener(NetHost* host, uint16_t port, const char* name)
+{
+    *host = {};
+    ENetAddress address = {};
+    address.host = ENET_HOST_ANY;
+    address.port = port;
+    if (!host_create(host, &address))
+    {
+        host_log(LogLevel::error, "Network: can't listen on UDP port %u (in use?)", static_cast<unsigned>(port));
+        return false;
+    }
+    host->listener = true;
+    name_copy(&host->name, name);
+    if (host->enet == nullptr)
+    {
+        host_log(LogLevel::info, "Network: listening through WebRTC only as \"%s\"", host->name.c_str());
+        return true;
+    }
+    host_log(LogLevel::info, "Network: listening on UDP port %u as \"%s\"", static_cast<unsigned>(net_host_port(host)),
+             host->name.c_str());
+    return true;
+}
+
+// --- poll -------------------------------------------------------------------
 
 static uint32_t enet_index(const NetHost* host, const ENetPeer* peer)
 {
@@ -364,207 +374,6 @@ static bool take_beacon(NetHost* host, NetEvent* event)
     }
     host->beacon_count--;
     return true;
-}
-
-// Seconds on a steady clock (net_rtc's connect timeout).
-double net_seconds()
-{
-    std::chrono::steady_clock::duration since = std::chrono::steady_clock::now().time_since_epoch();
-    return std::chrono::duration<double>(since).count();
-}
-
-// NetHost's own frames, WebRTC peers only, on the input channel (16 bytes):
-//   'M' 'T' 'H' type | 0 0 0 0 | seq u32 | time_ms u32   (little-endian)
-//   type 1 bye   the sender is closing: close at once (it may not arrive:
-//                sent twice, unreliable; the 10-15 s timeouts stay the rest)
-//   type 2 ping  answered by a pong with the same seq and time
-//   type 3 pong
-// net_link's input packets start with their nonce (8 bytes little-endian)
-// whose top bit is always set (NET_LINK_INPUT_NONCE_BIT), so byte 7 of
-// theirs is >= 0x80; ours is 0: the two can't be mistaken for each other.
-// libdatachannel's close doesn't reach a browser as a channel close (it
-// noticed a vanished host only after ~15 s) and its C API has no round
-// trip: hence these.
-constexpr size_t  HOST_FRAME_SIZE = 16;
-constexpr uint8_t HOST_FRAME_BYE = 1;
-constexpr uint8_t HOST_FRAME_PING = 2;
-constexpr uint8_t HOST_FRAME_PONG = 3;
-
-static uint32_t clock_ms(double now)
-{
-    return static_cast<uint32_t>(static_cast<uint64_t>(now * 1000.0) & 0xFFFFFFFFu);
-}
-
-static void send_host_frame(NetHost* host, uint32_t index, uint8_t type, uint32_t seq, uint32_t time_ms)
-{
-    uint8_t frame[HOST_FRAME_SIZE] = {'M', 'T', 'H', type};
-    net_wire_store_u32(&frame[8], seq);
-    net_wire_store_u32(&frame[12], time_ms);
-    net_rtc_send(host->rtc, index, NetChannel::input, frame, sizeof(frame));
-}
-
-// True when `data` is one of NetHost's frames (handled here, never passed up).
-static bool take_host_frame(NetHost* host, uint32_t slot, const uint8_t* data, size_t size, double now)
-{
-    if (size != HOST_FRAME_SIZE || data[0] != 'M' || data[1] != 'T' || data[2] != 'H' || data[4] != 0 ||
-        data[5] != 0 || data[6] != 0 || data[7] != 0)
-    {
-        return false;
-    }
-    NetHostSlot* peer = &host->slots[slot];
-    uint32_t seq = net_wire_load_u32(&data[8]);
-    uint32_t time_ms = net_wire_load_u32(&data[12]);
-    if (data[3] == HOST_FRAME_BYE)
-    {
-        host->rtc_byes_received++;
-        net_rtc_close(host->rtc, peer->index);   // `disconnected` follows
-    }
-    else if (data[3] == HOST_FRAME_PING)
-    {
-        send_host_frame(host, peer->index, HOST_FRAME_PONG, seq, time_ms);
-    }
-    else if (data[3] == HOST_FRAME_PONG && seq == peer->ping_seq)
-    {
-        // Only the latest ping's pong counts (an old one would be a late
-        // sample, and it was already missing from its window).
-        float sample = static_cast<float>(clock_ms(now) - time_ms);
-        if (peer->pongs == 0)
-        {
-            peer->round_trip_ms = sample;
-            peer->jitter_ms = sample / 2.0f;
-        }
-        else
-        {
-            float deviation = sample > peer->round_trip_ms ? sample - peer->round_trip_ms : peer->round_trip_ms - sample;
-            peer->round_trip_ms += (sample - peer->round_trip_ms) / 8.0f;
-            peer->jitter_ms += (deviation - peer->jitter_ms) / 4.0f;
-        }
-        peer->pongs++;
-        peer->window_pongs++;
-    }
-    return true;
-}
-
-// Pings, and the closes whose bye has had its time.
-static void tend_rtc_peers(NetHost* host, double now)
-{
-    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
-    {
-        NetHostSlot* peer = &host->slots[i];
-        if (!peer->used || peer->transport != NetTransport::rtc)
-        {
-            continue;
-        }
-        if (peer->closing_at >= 0.0)
-        {
-            if (now >= peer->closing_at)
-            {
-                peer->closing_at = -1.0;
-                net_rtc_close(host->rtc, peer->index);   // `disconnected` follows
-            }
-            continue;
-        }
-        if (now < peer->next_ping || !net_rtc_connected(host->rtc, peer->index))
-        {
-            continue;
-        }
-        if (peer->window_pings == NET_HOST_PING_WINDOW)
-        {
-            peer->loss = 1.0f - static_cast<float>(peer->window_pongs) / static_cast<float>(NET_HOST_PING_WINDOW);
-            peer->window_pings = 0;
-            peer->window_pongs = 0;
-        }
-        peer->ping_seq++;
-        peer->window_pings++;
-        peer->next_ping = now + NET_HOST_PING_SECONDS;
-        send_host_frame(host, peer->index, HOST_FRAME_PING, peer->ping_seq, clock_ms(now));
-    }
-}
-
-static void net_host_rtc_bye_all(NetHost* host)
-{
-    // WebRTC peers still connected get a bye, and a moment for it to leave
-    // (the backends send on their own threads): otherwise they'd notice only
-    // after their timeouts (a browser: ~15 s).
-    bool said_bye = false;
-    for (uint32_t i = 0; i < NET_MAX_PEERS && host->rtc != nullptr; i++)
-    {
-        const NetHostSlot* slot = &host->slots[i];
-        if (slot->used && slot->transport == NetTransport::rtc && net_rtc_connected(host->rtc, slot->index))
-        {
-            send_host_frame(host, slot->index, HOST_FRAME_BYE, 0, 0);
-            send_host_frame(host, slot->index, HOST_FRAME_BYE, 0, 0);
-            said_bye = true;
-        }
-    }
-    if (said_bye)
-    {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-}
-
-// net_host_disconnect for a WebRTC peer (`peer` is one).
-static void net_host_rtc_close_slot(NetHost* host, uint32_t peer)
-{
-    // The other side learns at once (a bye, twice: it's unreliable),
-    // then the channels close once it had time to leave.
-    NetHostSlot* slot = &host->slots[peer];
-    if (slot->closing_at < 0.0)
-    {
-        double now = net_seconds();
-        send_host_frame(host, slot->index, HOST_FRAME_BYE, 0, clock_ms(now));
-        send_host_frame(host, slot->index, HOST_FRAME_BYE, 0, clock_ms(now));
-        slot->closing_at = now + NET_HOST_BYE_SECONDS;
-    }
-}
-
-// WebRTC's events, after ENet's (nothing when it isn't enabled).
-static bool net_host_poll_rtc(NetHost* host, NetEvent* event)
-{
-    if (host->rtc == nullptr)
-    {
-        return false;
-    }
-    double now = net_seconds();
-    tend_rtc_peers(host, now);
-    NetRtcEvent rtc_event;
-    while (net_rtc_poll(host->rtc, &rtc_event, now))
-    {
-        uint32_t slot = host->rtc_slot[rtc_event.index];
-        if (slot == NET_NO_PEER)
-        {
-            continue;   // a peer we already let go
-        }
-        event->peer = slot;
-        switch (rtc_event.type)
-        {
-        case NetRtcEventType::none:
-            continue;
-        case NetRtcEventType::connected:
-            event->type = NetEventType::connected;
-            return true;
-        case NetRtcEventType::disconnected:
-            net_host_slot_free(host, slot);
-            event->type = NetEventType::disconnected;
-            return true;
-        case NetRtcEventType::received:
-            if (rtc_event.channel == NetChannel::input && take_host_frame(host, slot, rtc_event.data, rtc_event.size, now))
-            {
-                continue;
-            }
-            event->type = NetEventType::received;
-            event->channel = rtc_event.channel;
-            event->data = rtc_event.data;
-            event->size = rtc_event.size;
-            return true;
-        case NetRtcEventType::signal:
-            event->type = NetEventType::signal;
-            event->data = rtc_event.data;
-            event->size = rtc_event.size;
-            return true;
-        }
-    }
-    return false;
 }
 
 bool net_host_poll(NetHost* host, NetEvent* event)
@@ -640,6 +449,8 @@ bool net_host_poll(NetHost* host, NetEvent* event)
     }
     return true;
 }
+
+// --- discovery requests -----------------------------------------------------
 
 // `fresh`: a new request (a new nonce; replies to an older one are stale).
 static bool discover_to(NetHost* host, const ENetAddress* to, bool fresh)
@@ -720,6 +531,8 @@ bool net_host_send_datagram(NetHost* host, NetAddress to, const uint8_t* data, s
     return send_raw(host->enet, &enet_to, const_cast<uint8_t*>(data), size);
 }
 
+// --- peers ------------------------------------------------------------------
+
 bool net_host_connect(NetHost* host, NetAddress address, uint32_t* peer)
 {
     if (host->enet == nullptr)
@@ -753,12 +566,6 @@ static ENetPeer* enet_peer_of(const NetHost* host, uint32_t peer)
         return nullptr;
     }
     return &host->enet->peers[slot->index];
-}
-
-static bool net_host_is_rtc(const NetHost* host, uint32_t peer)
-{
-    const NetHostSlot* slot = slot_get(host, peer);
-    return slot != nullptr && slot->transport == NetTransport::rtc && host->rtc != nullptr;
 }
 
 bool net_host_send(NetHost* host, uint32_t peer, NetChannel channel, const uint8_t* data, size_t size)
@@ -886,199 +693,4 @@ NetTransport net_host_peer_transport(const NetHost* host, uint32_t peer)
 {
     const NetHostSlot* slot = slot_get(host, peer);
     return slot != nullptr ? slot->transport : NetTransport::enet;
-}
-
-bool net_host_enable_rtc(NetHost* host, const char* stun)
-{
-    if (host->rtc != nullptr)
-    {
-        return true;
-    }
-    if (!net_rtc_available())
-    {
-        return false;
-    }
-    host->rtc = net_rtc_create(stun);
-    return host->rtc != nullptr;
-}
-
-static bool rtc_open(NetHost* host, bool accept, uint32_t* peer)
-{
-    uint32_t index = 0;
-    if (host->rtc == nullptr || !(accept ? net_rtc_accept(host->rtc, &index) : net_rtc_connect(host->rtc, &index)))
-    {
-        return false;
-    }
-    *peer = net_host_slot_take(host, NetTransport::rtc, index);
-    if (*peer == NET_NO_PEER)
-    {
-        net_rtc_close(host->rtc, index);
-        return false;
-    }
-    return true;
-}
-
-bool net_host_rtc_connect(NetHost* host, uint32_t* peer)
-{
-    return rtc_open(host, false, peer);
-}
-
-bool net_host_rtc_accept(NetHost* host, uint32_t* peer)
-{
-    return rtc_open(host, true, peer);
-}
-
-bool net_host_rtc_signal(NetHost* host, uint32_t peer, const uint8_t* data, size_t size)
-{
-    return net_host_is_rtc(host, peer) && net_rtc_signal(host->rtc, host->slots[peer].index, data, size);
-}
-
-bool net_address_from_text(const char* text, uint16_t port, NetAddress* address)
-{
-    // "[2001:db8::5]" as people write it next to a port: without the brackets.
-    char unbracketed[256];
-    size_t length = std::strlen(text);
-    if (length >= 2 && text[0] == '[' && text[length - 1] == ']' && length - 2 < sizeof(unbracketed))
-    {
-        std::memcpy(unbracketed, text + 1, length - 2);
-        unbracketed[length - 2] = '\0';
-        text = unbracketed;
-    }
-    ENetAddress enet_address = {};
-    if (enet_address_set_host_new(&enet_address, text) != 0)
-    {
-        host_log(LogLevel::warning, "Network: unknown address \"%s\"", text);
-        return false;
-    }
-    enet_address.port = port;
-    *address = net_address_from_enet(&enet_address);
-    return true;
-}
-
-void net_address_to_text(NetAddress address, char* out, size_t capacity)
-{
-    ENetAddress enet_address = net_address_to_enet(address);
-    char ip[64] = {};
-    // IPv4-mapped addresses come out as plain IPv4 ("192.168.1.20").
-    if (enet_address_get_host_ip_new(&enet_address, ip, sizeof(ip)) != 0)
-    {
-        std::snprintf(ip, sizeof(ip), "?");
-    }
-    if (net_address_is_ipv4(address))
-    {
-        std::snprintf(out, capacity, "%s:%u", ip, static_cast<unsigned>(address.port));
-    }
-    else
-    {
-        std::snprintf(out, capacity, "[%s]:%u", ip, static_cast<unsigned>(address.port));
-    }
-}
-
-bool net_address_is_ipv4(NetAddress address)
-{
-    static const uint8_t mapped_prefix[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF};
-    return std::memcmp(address.ip, mapped_prefix, sizeof(mapped_prefix)) == 0;
-}
-
-bool net_address_equal(NetAddress a, NetAddress b)
-{
-    return std::memcmp(a.ip, b.ip, sizeof(a.ip)) == 0 && a.port == b.port && a.scope == b.scope;
-}
-
-uint32_t net_address_resolve(const char* text, uint16_t default_port, NetAddress* out)
-{
-    // Split "name:port", "[v6]:port", "[v6]", "v6" (more than one ':' and no
-    // brackets: all address) and "name".
-    char name[256];
-    uint16_t port = default_port;
-    size_t length = std::strlen(text);
-    if (length == 0 || length >= sizeof(name))
-    {
-        return 0;
-    }
-    const char* port_text = nullptr;
-    if (text[0] == '[')
-    {
-        const char* close = std::strchr(text, ']');
-        if (close == nullptr)
-        {
-            return 0;
-        }
-        size_t name_length = static_cast<size_t>(close - text - 1);
-        std::memcpy(name, text + 1, name_length);
-        name[name_length] = '\0';
-        if (close[1] == ':')
-        {
-            port_text = close + 2;
-        }
-        else if (close[1] != '\0')
-        {
-            return 0;
-        }
-    }
-    else
-    {
-        const char* colon = std::strchr(text, ':');
-        if (colon != nullptr && std::strchr(colon + 1, ':') == nullptr)
-        {
-            size_t name_length = static_cast<size_t>(colon - text);
-            std::memcpy(name, text, name_length);
-            name[name_length] = '\0';
-            port_text = colon + 1;
-        }
-        else
-        {
-            std::memcpy(name, text, length + 1);
-        }
-    }
-    if (port_text != nullptr)
-    {
-        char* end = nullptr;
-        unsigned long value = std::strtoul(port_text, &end, 10);
-        if (*port_text == '\0' || *end != '\0' || value == 0 || value > 65535)
-        {
-            return 0;
-        }
-        port = static_cast<uint16_t>(value);
-    }
-
-    addrinfo hints = {};
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_DGRAM;
-    addrinfo* list = nullptr;
-    if (getaddrinfo(name, nullptr, &hints, &list) != 0)
-    {
-        host_log(LogLevel::warning, "Network: unknown server \"%s\"", name);
-        return 0;
-    }
-    bool have_ipv4 = false;
-    bool have_ipv6 = false;
-    uint32_t count = 0;
-    for (addrinfo* item = list; item != nullptr && count < 2; item = item->ai_next)
-    {
-        NetAddress address;
-        if (item->ai_family == AF_INET && !have_ipv4)
-        {
-            const sockaddr_in* v4 = reinterpret_cast<const sockaddr_in*>(item->ai_addr);
-            address.ip[10] = 0xFF;
-            address.ip[11] = 0xFF;
-            std::memcpy(address.ip + 12, &v4->sin_addr, 4);
-            have_ipv4 = true;
-        }
-        else if (item->ai_family == AF_INET6 && !have_ipv6)
-        {
-            const sockaddr_in6* v6 = reinterpret_cast<const sockaddr_in6*>(item->ai_addr);
-            std::memcpy(address.ip, &v6->sin6_addr, 16);
-            address.scope = static_cast<uint16_t>(v6->sin6_scope_id);
-            have_ipv6 = true;
-        }
-        else
-        {
-            continue;
-        }
-        address.port = port;
-        out[count++] = address;
-    }
-    freeaddrinfo(list);
-    return count;
 }
