@@ -1,10 +1,8 @@
 #include "net_session.h"
 
-#include <cstdio>
 #include <cstring>
 
 #include "host_log.h"
-#include "monocypher.h"
 
 static void buffers_create(NetSession* session)
 {
@@ -287,12 +285,4 @@ bool net_session_send(NetSession* session, uint32_t peer, NetChannel channel, co
 void net_session_close(NetSession* session, uint32_t peer)
 {
     net_host_disconnect(&session->host, peer);
-}
-
-void net_key_fingerprint(const uint8_t* key, char* out, size_t capacity)
-{
-    uint8_t hash[8];
-    crypto_blake2b(hash, sizeof(hash), key, NET_KEY_SIZE);
-    std::snprintf(out, capacity, "%02x%02x-%02x%02x-%02x%02x-%02x%02x", hash[0], hash[1], hash[2], hash[3], hash[4],
-                  hash[5], hash[6], hash[7]);
 }

@@ -40,6 +40,9 @@ struct NetKeypair
 bool net_keypair_generate(NetKeypair* keypair);
 void net_keypair_from_secret(NetKeypair* keypair, const uint8_t* secret);
 void net_keypair_wipe(NetKeypair* keypair);
+// A short, readable form of a device key for logs and screens:
+// "3fa2-91c0-7d4e-b815" (the first 8 bytes of BLAKE2b(key), hex in groups).
+void net_key_fingerprint(const uint8_t* key, char* out, size_t capacity);
 
 // ChaCha20-Poly1305 (RFC 8439) with Noise's nonce: 4 zero bytes, then the
 // 64-bit counter little-endian.

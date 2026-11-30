@@ -1,5 +1,6 @@
 #include "net_noise.h"
 
+#include <cstdio>
 #include <cstring>
 
 #include "monocypher.h"
@@ -33,6 +34,14 @@ bool net_keypair_generate(NetKeypair* keypair)
 void net_keypair_wipe(NetKeypair* keypair)
 {
     crypto_wipe(keypair, sizeof(*keypair));
+}
+
+void net_key_fingerprint(const uint8_t* key, char* out, size_t capacity)
+{
+    uint8_t hash[8];
+    crypto_blake2b(hash, sizeof(hash), key, NET_KEY_SIZE);
+    std::snprintf(out, capacity, "%02x%02x-%02x%02x-%02x%02x-%02x%02x", hash[0], hash[1], hash[2], hash[3], hash[4],
+                  hash[5], hash[6], hash[7]);
 }
 
 // ---------------------------------------------------------------------------

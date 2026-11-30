@@ -87,7 +87,3 @@ bool net_session_enable_rtc(NetSession* session, const char* stun);
 bool net_session_rtc_connect(NetSession* session, uint32_t* peer);
 bool net_session_rtc_accept(NetSession* session, uint32_t* peer);
 bool net_session_rtc_signal(NetSession* session, uint32_t peer, const uint8_t* data, size_t size);
-
-// A short, readable form of a device key for logs and screens:
-// "3fa2-91c0-7d4e-b815" (the first 8 bytes of BLAKE2b(key), hex in groups).
-void net_key_fingerprint(const uint8_t* key, char* out, size_t capacity);
