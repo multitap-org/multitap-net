@@ -139,6 +139,9 @@ constexpr size_t NET_PAIR_MAX_MESSAGE = 1 + 4 + NET_DEVICE_INFO_MAX;
 // signature) with the releases key; the frontend provides it (multitap-net
 // has no keys). Null = every build reads as unsigned.
 typedef bool (*NetVerifyBuildFn)(void* user, const NetDeviceInfo* info);
+// A device's build is signed: there is a `verify` and it accepts the info's
+// record (an info without one never is).
+bool net_pair_build_signed(NetVerifyBuildFn verify, void* user, const NetDeviceInfo* info);
 
 
 // A uniformly random 9-digit code ("482193706"), NUL-terminated (10 bytes).

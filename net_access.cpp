@@ -404,11 +404,6 @@ static void refuse_pairing(NetAccess* access, uint32_t index)
     net_session_close(&access->session, index);
 }
 
-static bool check_build(const NetAccess* access, const NetDeviceInfo* info)
-{
-    return access->verify_build != nullptr && info->record_size > 0 && access->verify_build(access->verify_user, info);
-}
-
 // What a device would get here by default: what it uses and we offer; for an
 // unsigned build not FILE TRANSFER or SETTINGS (Andrés, 2026-11-25).
 static NetCaps default_grants(const NetAccess* access, const NetAccessPeer* peer, NetCaps base)
@@ -435,7 +430,7 @@ static void on_paired_hello(NetAccess* access, uint32_t index, const uint8_t* da
         return;
     }
     peer->has_info = true;
-    peer->signed_build = check_build(access, &peer->info);
+    peer->signed_build = net_pair_build_signed(access->verify_build, access->verify_user, &peer->info);
     refresh_trust(access);
     if (peer->state != NetAccessPeerState::hello_wait)
     {
@@ -999,7 +994,8 @@ static bool on_message(NetAccess* access, const NetSessionEvent* session_event, 
     {
         // A device we don't know says who it is: kept for a pair_ask.
         peer->has_info = net_message_read_hello(session_event->data, session_event->size, &peer->info);
-        peer->signed_build = peer->has_info && check_build(access, &peer->info);
+        peer->signed_build = peer->has_info &&
+                             net_pair_build_signed(access->verify_build, access->verify_user, &peer->info);
         if (!peer->has_info)
         {
             refuse_pairing(access, index);

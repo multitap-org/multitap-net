@@ -191,6 +191,11 @@ static bool read_info(const uint8_t* data, size_t size, NetDeviceInfo* info)
     return true;
 }
 
+bool net_pair_build_signed(NetVerifyBuildFn verify, void* user, const NetDeviceInfo* info)
+{
+    return verify != nullptr && info->record_size > 0 && verify(user, info);
+}
+
 // --- messages ---------------------------------------------------------------
 
 NetCaps net_message_required_cap(uint8_t type)

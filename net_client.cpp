@@ -464,11 +464,6 @@ static void on_pair_response(NetClient* client, const uint8_t* data, size_t size
     client->state = NetClientState::confirming;
 }
 
-static bool check_build(const NetClient* client, const NetDeviceInfo* info)
-{
-    return client->verify_build != nullptr && info->record_size > 0 && client->verify_build(client->verify_user, info);
-}
-
 // What the host said about itself, and what it lets us use, kept in its record.
 static void store_host(NetClient* client)
 {
@@ -649,7 +644,7 @@ static void on_control(NetClient* client, const uint8_t* data, size_t size, NetC
         NetCaps caps = 0;
         if (net_message_read_welcome(data, size, &caps, &client->host))
         {
-            client->host_signed = check_build(client, &client->host);
+            client->host_signed = net_pair_build_signed(client->verify_build, client->verify_user, &client->host);
             refresh_trust(client);
             int32_t device = net_trust_find(&client->trust, client->host_key);
             if (device < 0)
@@ -672,7 +667,7 @@ static void on_control(NetClient* client, const uint8_t* data, size_t size, NetC
         }
         if (net_message_read_pairing_needed(data, size, &open, &client->host))
         {
-            client->host_signed = check_build(client, &client->host);
+            client->host_signed = net_pair_build_signed(client->verify_build, client->verify_user, &client->host);
             if (!open)
             {
                 // The host closes the connection itself after this message.
