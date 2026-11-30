@@ -1,8 +1,8 @@
 #pragma once
 
 // Writing and reading the fields of our network messages (little-endian
-// numbers, text = u16 length + UTF-8 bytes), for net_content and
-// net_settings. A writer stops at its capacity and a reader at the end of
+// numbers, text = u16 length + UTF-8 bytes), for net_content, net_share and
+// net_speed here, net_settings and others in frontends-common. A writer stops at its capacity and a reader at the end of
 // the payload: once something doesn't fit (or isn't there), `ok` stays false
 // and the rest does nothing, so a message is checked once, at the end.
 

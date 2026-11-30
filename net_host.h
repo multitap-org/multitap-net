@@ -20,9 +20,11 @@
 //            reordered): input frames, which carry the last few frames each
 //            so a lost packet costs nothing. The same stream serves remote
 //            input (piccoletto) and later rollback netplay.
+//   stream   unreliable, sequenced: remote play's frames and audio
+//   files    reliable, in order: file transfers (SHARE), apart from control
+// (NetChannel below.)
 //
-// Nothing here authenticates or encrypts yet (milestones 2-3): a frontend
-// must not act on what connected peers send until then.
+// Nothing here authenticates or encrypts: net_session.h does, on top.
 //
 // IPv6 and IPv4 on the same socket (zpl-c's ENet, dual-stack): a host listens
 // on both, and IPv4 peers show up as IPv4-mapped addresses (::ffff:a.b.c.d).

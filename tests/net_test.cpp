@@ -43,7 +43,6 @@ static void check(bool condition, const char* what)
     }
 }
 
-// The levels, the message ranges and the names in the device list.
 // Pairing codes: nine digits, all of them random (the first three are the
 // beacon slot: always 000 would put every pairing in one room).
 static void test_pair_codes()

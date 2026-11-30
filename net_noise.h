@@ -6,8 +6,8 @@
 //
 // Why XX (decided 2026-11-19): neither side needs to know the other's key
 // beforehand, and both learn each other's static (device) key, encrypted.
-// Whether that key is trusted is decided above this module (pairing,
-// milestone 3), never here.
+// Whether that key is trusted is decided above this module (net_access.h /
+// net_client.h), never here.
 //
 //   -> e                     initiator's ephemeral key
 //   <- e, ee, s, es          responder's ephemeral, its static key (encrypted)
@@ -16,7 +16,7 @@
 // Each message may carry a payload (encrypted from the second message on).
 // After the third message both sides call net_noise_split() for one cipher
 // per direction. Checked against the official test vectors (cacophony) in
-// tests/net_test.cpp.
+// tests/net_noise_test.cpp.
 //
 // The spec's names are kept (MixHash, MixKey, EncryptAndHash, Split) in the
 // .cpp so it can be read side by side with the specification.

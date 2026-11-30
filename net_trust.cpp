@@ -412,7 +412,9 @@ int32_t net_trust_find(const NetTrust* trust, const uint8_t* key)
 static std::string today()
 {
     std::time_t now = std::time(nullptr);
-    // std::localtime isn't thread-safe; pairing runs on the main thread only.
+    // std::localtime isn't thread-safe; callers hold the trust file lock
+    // (net_access / net_client edit under it), which keeps them from each
+    // other, not from other users of localtime in the process.
     std::tm* local = std::localtime(&now);
     char text[16] = "";
     if (local != nullptr)

@@ -6,12 +6,12 @@
 //
 // A connection is reported (`secured`) only once its Noise handshake is done,
 // with the peer's device key. Whether that key is trusted is the frontend's
-// call (pairing, milestone 3); until it decides, it should send nothing and
+// call (net_access.h / net_client.h); until it decides, it should send nothing and
 // act on nothing. A handshake that fails, or doesn't finish within
 // NET_SESSION_HANDSHAKE_SECONDS, closes the connection.
 //
-// Buffers are made at creation: polling and sending don't allocate (ENet
-// still allocates a packet per send; see docs/design-notes.md).
+// Buffers are made at creation: polling and sending don't allocate (ENet's
+// packets come from net_memory's reused blocks: net_memory.h).
 
 #include <cstddef>
 #include <cstdint>

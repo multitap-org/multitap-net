@@ -2,7 +2,7 @@
 
 // Secret random bytes from the operating system (keys, nonces that must not
 // be guessed). Monocypher has no random generator of its own by design.
-// One file per platform, chosen by CMake (like game_mode_*.cpp):
+// One file per platform, chosen by CMake (like frontends-common's game_mode_*.cpp):
 //   net_random_posix.cpp    /dev/urandom (Linux, Android, macOS)
 //   net_random_windows.cpp  BCryptGenRandom
 // /dev/urandom rather than getrandom()/getentropy(): every POSIX target has
