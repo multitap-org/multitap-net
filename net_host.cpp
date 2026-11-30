@@ -701,18 +701,7 @@ void net_host_set_discovery_key(NetHost* host, const uint8_t* public_key)
 
 bool net_host_discover(NetHost* host, uint16_t port)
 {
-    // 255.255.255.255 as ::ffff:255.255.255.255: the dual-stack socket sends
-    // it as an IPv4 broadcast (ENet's own mapping turns 255.255.255.255 into
-    // all-ones IPv6, which isn't one).
-    NetAddress broadcast;
-    broadcast.ip[10] = 0xFF;
-    broadcast.ip[11] = 0xFF;
-    broadcast.ip[12] = 0xFF;
-    broadcast.ip[13] = 0xFF;
-    broadcast.ip[14] = 0xFF;
-    broadcast.ip[15] = 0xFF;
-    broadcast.port = port;
-    ENetAddress to = address_to_enet(broadcast);
+    ENetAddress to = broadcast_to(port);
     return discover_to(host, &to, true);
 }
 
