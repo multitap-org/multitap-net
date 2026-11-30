@@ -10,10 +10,9 @@
 
 static void load_trust(NetClient* client)
 {
-    client->trust_generation = net_trust_generation();
     // An unreadable file keeps our copy (net_trust_load) and forbids saving
     // it back until a load works: the next edit_begin tries again.
-    client->trust_readable = net_trust_load(&client->trust, client->trust_path.c_str());
+    client->trust_readable = net_trust_load_copy(&client->trust, client->trust_path.c_str(), &client->trust_generation);
 }
 
 // The device we're connected to keeps its place in our list after a reload.
@@ -47,17 +46,7 @@ static void edit_begin(NetClient* client)
 
 static void edit_end(NetClient* client)
 {
-    if (!client->trust_readable)
-    {
-        // The change stays in memory only: saving now would replace the
-        // file we couldn't read with a list that may lack its devices.
-        host_log(LogLevel::error, "Network: %s was unreadable: not saving over it", client->trust_path.c_str());
-    }
-    else if (!net_trust_save(&client->trust, client->trust_path.c_str()))
-    {
-        host_log(LogLevel::error, "Network: could not save the paired devices to %s", client->trust_path.c_str());
-    }
-    client->trust_generation = net_trust_generation();
+    net_trust_save_copy(&client->trust, client->trust_path.c_str(), client->trust_readable, &client->trust_generation);
     net_trust_file_unlock();
 }
 

@@ -348,6 +348,27 @@ bool net_trust_save(const NetTrust* trust, const char* path)
     return saved;
 }
 
+bool net_trust_load_copy(NetTrust* trust, const char* path, uint32_t* generation)
+{
+    *generation = net_trust_generation();
+    return net_trust_load(trust, path);
+}
+
+void net_trust_save_copy(const NetTrust* trust, const char* path, bool readable, uint32_t* generation)
+{
+    if (!readable)
+    {
+        // The change stays in memory only: saving now would replace the
+        // file we couldn't read with a list that may lack its devices.
+        host_log(LogLevel::error, "Network: %s was unreadable: not saving over it", path);
+    }
+    else if (!net_trust_save(trust, path))
+    {
+        host_log(LogLevel::error, "Network: could not save the paired devices to %s", path);
+    }
+    *generation = net_trust_generation();
+}
+
 bool net_trust_merge_old_hosts(NetTrust* trust, const char* path, const char* old_hosts_path)
 {
     if (!host_fs_exists(old_hosts_path))

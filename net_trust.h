@@ -103,6 +103,12 @@ bool net_trust_save(const NetTrust* trust, const char* path);
 void     net_trust_file_lock();
 void     net_trust_file_unlock();
 uint32_t net_trust_generation();
+// A side's copy, under the lock. Load: notes the generation, then loads;
+// returns whether the file was readable. Save: saves unless the last load
+// found the file unreadable (logged either way it fails), then notes the
+// generation. The caller unlocks.
+bool     net_trust_load_copy(NetTrust* trust, const char* path, uint32_t* generation);
+void     net_trust_save_copy(const NetTrust* trust, const char* path, bool readable, uint32_t* generation);
 
 // Index of the device with this key, or -1.
 int32_t net_trust_find(const NetTrust* trust, const uint8_t* key);

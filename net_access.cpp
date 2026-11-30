@@ -15,10 +15,9 @@ static NetCaps default_grants(const NetAccess* access, const NetAccessPeer* peer
 
 static void load_trust(NetAccess* access)
 {
-    access->trust_generation = net_trust_generation();
     // An unreadable file keeps our copy (net_trust_load) and forbids saving
     // it back until a load works: the next edit_begin tries again.
-    access->trust_readable = net_trust_load(&access->trust, access->trust_path.c_str());
+    access->trust_readable = net_trust_load_copy(&access->trust, access->trust_path.c_str(), &access->trust_generation);
 }
 
 // Another side (net_client.h) saved: our copy again, peers moved to their
@@ -46,17 +45,7 @@ static void edit_begin(NetAccess* access)
 
 static void edit_end(NetAccess* access)
 {
-    if (!access->trust_readable)
-    {
-        // The change stays in memory only: saving now would replace the
-        // file we couldn't read with a list that may lack its devices.
-        host_log(LogLevel::error, "Network: %s was unreadable: not saving over it", access->trust_path.c_str());
-    }
-    else if (!net_trust_save(&access->trust, access->trust_path.c_str()))
-    {
-        host_log(LogLevel::error, "Network: could not save the paired devices to %s", access->trust_path.c_str());
-    }
-    access->trust_generation = net_trust_generation();
+    net_trust_save_copy(&access->trust, access->trust_path.c_str(), access->trust_readable, &access->trust_generation);
     net_trust_file_unlock();
     beacon_refresh_ids(access);
 }
