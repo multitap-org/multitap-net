@@ -30,10 +30,7 @@ void net_link_wipe(NetLink* link)
 
 static NetLinkReceive link_fail(NetLink* link)
 {
-    link->state = NetLinkState::failed;
-    net_noise_wipe(&link->noise);
-    net_cipher_wipe(&link->send);
-    net_cipher_wipe(&link->receive);
+    net_link_wipe(link);
     return NetLinkReceive::failed;
 }
 
