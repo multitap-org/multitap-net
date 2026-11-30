@@ -6,48 +6,48 @@
 #include "host_log.h"
 #include "monocypher.h"
 
-static void beacon_refresh_ids(NetAccess* access);
+static void net_access_beacon_refresh_ids(NetAccess* access);
 static void remap_peers(NetAccess* access);
-static void refuse_pairing(NetAccess* access, uint32_t index);
+static void net_access_send_refusal(NetAccess* access, uint32_t index);
 static NetCaps default_grants(const NetAccess* access, const NetAccessPeer* peer, NetCaps base);
 
 // --- the paired devices: our copy, and changes under the file lock ----------
 
-static void load_trust(NetAccess* access)
+static void net_access_load_trust(NetAccess* access)
 {
     // An unreadable file keeps our copy (net_trust_load) and forbids saving
-    // it back until a load works: the next edit_begin tries again.
+    // it back until a load works: the next net_access_edit_begin tries again.
     access->trust_readable = net_trust_load_copy(&access->trust, access->trust_path.c_str(), &access->trust_generation);
 }
 
 // Another side (net_client.h) saved: our copy again, peers moved to their
 // devices' new places (a device forgotten there closes here).
-static void refresh_trust(NetAccess* access)
+static void net_access_refresh_trust(NetAccess* access)
 {
     if (access->trust_generation == net_trust_generation())
     {
         return;
     }
     net_trust_file_lock();
-    load_trust(access);
+    net_access_load_trust(access);
     net_trust_file_unlock();
     remap_peers(access);
-    beacon_refresh_ids(access);
+    net_access_beacon_refresh_ids(access);
 }
 
-// A change: lock, a fresh copy, then edit_end saves it and unlocks.
-static void edit_begin(NetAccess* access)
+// A change: lock, a fresh copy, then net_access_edit_end saves it and unlocks.
+static void net_access_edit_begin(NetAccess* access)
 {
     net_trust_file_lock();
-    load_trust(access);
+    net_access_load_trust(access);
     remap_peers(access);
 }
 
-static void edit_end(NetAccess* access)
+static void net_access_edit_end(NetAccess* access)
 {
     net_trust_save_copy(&access->trust, access->trust_path.c_str(), access->trust_readable, &access->trust_generation);
     net_trust_file_unlock();
-    beacon_refresh_ids(access);
+    net_access_beacon_refresh_ids(access);
 }
 
 bool net_access_create(NetAccess* access, uint16_t port, const NetDeviceInfo* info, const NetKeypair* identity,
@@ -60,7 +60,7 @@ bool net_access_create(NetAccess* access, uint16_t port, const NetDeviceInfo* in
     std::memcpy(access->host_key, identity->public_key, NET_KEY_SIZE);
     access->out.resize(NET_PAIR_MAX_MESSAGE);
     net_trust_file_lock();
-    load_trust(access);
+    net_access_load_trust(access);
     net_trust_file_unlock();
     if (!net_session_create_listener(&access->session, port, access->info.name, identity))
     {
@@ -69,7 +69,7 @@ bool net_access_create(NetAccess* access, uint16_t port, const NetDeviceInfo* in
     net_host_set_discovery_info(&access->session.host, static_cast<uint8_t>(info->kind), info->offers,
                                 info->record_size > 0);
     net_host_set_discovery_key(&access->session.host, identity->public_key);   // lets lists tell paired from unpaired by key
-    beacon_refresh_ids(access);
+    net_access_beacon_refresh_ids(access);
     return true;
 }
 
@@ -100,7 +100,7 @@ void net_access_destroy(NetAccess* access)
 
 // The beacon registers one meeting id per paired device; computed again when
 // the list changes (only then: a change of grants leaves the ids alone).
-static void beacon_refresh_ids(NetAccess* access)
+static void net_access_beacon_refresh_ids(NetAccess* access)
 {
     std::vector<BeaconId> ids;
     ids.reserve(access->trust.devices.size() + 2);
@@ -144,7 +144,7 @@ static void beacon_refresh_ids(NetAccess* access)
     }
 }
 
-static void send_control(NetAccess* access, uint32_t peer, size_t size)
+static void net_access_send_control(NetAccess* access, uint32_t peer, size_t size)
 {
     if (size > 0)
     {
@@ -153,7 +153,7 @@ static void send_control(NetAccess* access, uint32_t peer, size_t size)
 }
 
 // What a peer may use now: the stored grant, what we offer, what it uses.
-static NetCaps effective_caps(const NetAccess* access, const NetAccessPeer* peer)
+static NetCaps net_access_effective_caps(const NetAccess* access, const NetAccessPeer* peer)
 {
     if (peer->state != NetAccessPeerState::authorized || peer->device < 0 ||
         static_cast<size_t>(peer->device) >= access->trust.devices.size())
@@ -165,14 +165,15 @@ static NetCaps effective_caps(const NetAccess* access, const NetAccessPeer* peer
 
 NetCaps net_access_peer_caps(const NetAccess* access, uint32_t peer)
 {
-    return peer < NET_MAX_PEERS ? effective_caps(access, &access->peers[peer]) : 0;
+    return peer < NET_MAX_PEERS ? net_access_effective_caps(access, &access->peers[peer]) : 0;
 }
 
-static void send_welcome(NetAccess* access, uint32_t index)
+static void net_access_send_welcome(NetAccess* access, uint32_t index)
 {
-    send_control(access, index,
-                 net_message_write_welcome(access->out.data(), access->out.size(),
-                                           effective_caps(access, &access->peers[index]), &access->info));
+    net_access_send_control(access, index,
+                            net_message_write_welcome(access->out.data(), access->out.size(),
+                                                      net_access_effective_caps(access, &access->peers[index]),
+                                                      &access->info));
 }
 
 // After the list was loaded again: each authorized peer finds its device by
@@ -221,7 +222,7 @@ static void end_shown_pairings(NetAccess* access)
         crypto_wipe(peer->isk, sizeof(peer->isk));
         crypto_wipe(peer->code, sizeof(peer->code));
         peer->shown_code = false;
-        refuse_pairing(access, i);
+        net_access_send_refusal(access, i);
         peer->state = NetAccessPeerState::none;
     }
 }
@@ -241,7 +242,7 @@ bool net_access_show_code(NetAccess* access, NetCaps grants, char* code)
     access->shown_since = net_seconds();
     access->showing = true;
     access->beacon.ids.clear();   // the pairing room (maybe a new slot) joins
-    beacon_refresh_ids(access);
+    net_access_beacon_refresh_ids(access);
     return true;
 }
 
@@ -273,12 +274,12 @@ void net_access_end_code(NetAccess* access)
     end_shown_pairings(access);
     if (was)
     {
-        beacon_refresh_ids(access);   // and leaves
+        net_access_beacon_refresh_ids(access);   // and leaves
     }
 }
 
 // Is `key` in a list of keys (NET_KEY_SIZE bytes each, one after another)?
-static bool key_listed(const std::vector<uint8_t>* keys, const uint8_t* key)
+static bool net_access_key_listed(const std::vector<uint8_t>* keys, const uint8_t* key)
 {
     for (size_t i = 0; i + NET_KEY_SIZE <= keys->size(); i += NET_KEY_SIZE)
     {
@@ -353,7 +354,7 @@ static void on_secured(NetAccess* access, const NetSessionEvent* session_event)
     {
         return;
     }
-    refresh_trust(access);
+    net_access_refresh_trust(access);
     NetAccessPeer* peer = &access->peers[index];
     peer_reset(peer);
     std::memcpy(peer->key, session_event->remote_key, NET_KEY_SIZE);
@@ -378,14 +379,15 @@ static void on_secured(NetAccess* access, const NetSessionEvent* session_event)
         host_log(LogLevel::info, "Network: %u devices are already waiting: a new unpaired one is refused",
                  static_cast<unsigned>(NET_MAX_WAITING_PEERS));
         peer->closing = true;
-        send_control(access, index,
-                     net_message_write_pairing_needed(access->out.data(), access->out.size(), false, &access->info));
+        net_access_send_control(access, index,
+                                net_message_write_pairing_needed(access->out.data(), access->out.size(), false,
+                                                                 &access->info));
         net_session_close(&access->session, index);   // sent first: ENet delivers queued messages before disconnecting
         return;
     }
-    bool open = access->accept_pairing && !key_listed(&access->refused_keys, peer->key);
-    send_control(access, index,
-                 net_message_write_pairing_needed(access->out.data(), access->out.size(), open, &access->info));
+    bool open = access->accept_pairing && !net_access_key_listed(&access->refused_keys, peer->key);
+    net_access_send_control(access, index,
+                            net_message_write_pairing_needed(access->out.data(), access->out.size(), open, &access->info));
     if (!open && access->guest_open)
     {
         // It may be a guest (guest_hello follows at once); a pairing client
@@ -399,9 +401,9 @@ static void on_secured(NetAccess* access, const NetSessionEvent* session_event)
     }
 }
 
-static void refuse_pairing(NetAccess* access, uint32_t index)
+static void net_access_send_refusal(NetAccess* access, uint32_t index)
 {
-    send_control(access, index, net_message_write_pair_result(access->out.data(), access->out.size(), false));
+    net_access_send_control(access, index, net_message_write_pair_result(access->out.data(), access->out.size(), false));
     net_session_close(&access->session, index);
 }
 
@@ -419,8 +421,8 @@ static NetCaps default_grants(const NetAccess* access, const NetAccessPeer* peer
 
 // hello from a paired device: welcome it with what it may use, and keep its
 // name, kind and build up to date.
-static void on_paired_hello(NetAccess* access, uint32_t index, const uint8_t* data, size_t size, NetAccessEvent* event,
-                            bool* filled)
+static void net_access_on_paired_hello(NetAccess* access, uint32_t index, const uint8_t* data, size_t size,
+                                       NetAccessEvent* event, bool* filled)
 {
     NetAccessPeer* peer = &access->peers[index];
     if (!net_message_read_hello(data, size, &peer->info))
@@ -432,7 +434,7 @@ static void on_paired_hello(NetAccess* access, uint32_t index, const uint8_t* da
     }
     peer->has_info = true;
     peer->signed_build = net_pair_build_signed(access->verify_build, access->verify_user, &peer->info);
-    refresh_trust(access);
+    net_access_refresh_trust(access);
     if (peer->state != NetAccessPeerState::hello_wait)
     {
         return;   // forgotten meanwhile (remap_peers closed it)
@@ -440,7 +442,7 @@ static void on_paired_hello(NetAccess* access, uint32_t index, const uint8_t* da
     const NetTrustedDevice* known = &access->trust.devices[static_cast<size_t>(peer->device)];
     if (known->name != peer->info.name || known->kind != peer->info.kind || known->signed_build != peer->signed_build)
     {
-        edit_begin(access);
+        net_access_edit_begin(access);
         if (peer->state == NetAccessPeerState::hello_wait)
         {
             NetTrustedDevice* device = &access->trust.devices[static_cast<size_t>(peer->device)];
@@ -448,18 +450,18 @@ static void on_paired_hello(NetAccess* access, uint32_t index, const uint8_t* da
             device->kind = peer->info.kind;
             device->signed_build = peer->signed_build;
         }
-        edit_end(access);
+        net_access_edit_end(access);
     }
     if (peer->state != NetAccessPeerState::hello_wait)
     {
         return;
     }
     peer->state = NetAccessPeerState::authorized;
-    send_welcome(access, index);
+    net_access_send_welcome(access, index);
     event->type = NetAccessEventType::authorized;
     event->device = peer->device;
     std::memcpy(event->key, peer->key, NET_KEY_SIZE);
-    event->caps = effective_caps(access, peer);
+    event->caps = net_access_effective_caps(access, peer);
     event->info = peer->info;
     event->signed_build = peer->signed_build;
     *filled = true;
@@ -469,7 +471,7 @@ static void on_paired_hello(NetAccess* access, uint32_t index, const uint8_t* da
 // 2026-11-29, access A4): it ends, with the pairings that took it, and the
 // frontend is told. Counted over every connection: without it a hostile
 // device gets 5 guesses per connection and just connects again.
-static void end_exhausted_code(NetAccess* access, NetAccessEvent* event)
+static void net_access_end_exhausted_code(NetAccess* access, NetAccessEvent* event)
 {
     host_log(LogLevel::warning, "Network: the shown code got %u wrong attempts: ended",
              static_cast<unsigned>(access->shown_attempts));
@@ -481,7 +483,7 @@ static void end_exhausted_code(NetAccess* access, NetAccessEvent* event)
 // otherwise we make a code and the frontend shows it (pairing_requested). A
 // pair_ask after our pair_response is the other side saying the code was
 // wrong: a request gets a new code.
-static void on_pair_ask(NetAccess* access, uint32_t index, NetAccessEvent* event, bool* filled)
+static void net_access_on_pair_ask(NetAccess* access, uint32_t index, NetAccessEvent* event, bool* filled)
 {
     NetAccessPeer* peer = &access->peers[index];
     bool retry = peer->state == NetAccessPeerState::pairing || peer->state == NetAccessPeerState::requested;
@@ -497,7 +499,7 @@ static void on_pair_ask(NetAccess* access, uint32_t index, NetAccessEvent* event
             host_log(LogLevel::warning, "Network: \"%s\" got the code wrong %u times, refused", peer->info.name,
                      static_cast<unsigned>(peer->failures));
         }
-        refuse_pairing(access, index);
+        net_access_send_refusal(access, index);
         event->type = NetAccessEventType::pairing_failed;
         *filled = true;
         return;
@@ -513,7 +515,7 @@ static void on_pair_ask(NetAccess* access, uint32_t index, NetAccessEvent* event
     }
     if (!net_pair_code_generate(peer->code))
     {
-        refuse_pairing(access, index);
+        net_access_send_refusal(access, index);
         event->type = NetAccessEventType::pairing_failed;
         *filled = true;
         return;
@@ -534,14 +536,14 @@ static void on_pair_ask(NetAccess* access, uint32_t index, NetAccessEvent* event
 
 // pair_request: the other side's CPace share, from the code its user typed.
 // We know the code, so we answer at once.
-static void on_pair_request(NetAccess* access, uint32_t index, const uint8_t* data, size_t size, NetAccessEvent* event,
-                            bool* filled)
+static void net_access_on_pair_request(NetAccess* access, uint32_t index, const uint8_t* data, size_t size,
+                                       NetAccessEvent* event, bool* filled)
 {
     NetAccessPeer* peer = &access->peers[index];
     uint8_t their_share[NET_CPACE_SHARE_SIZE];
     if (!net_message_read_pair_request(data, size, their_share))
     {
-        refuse_pairing(access, index);
+        net_access_send_refusal(access, index);
         return;
     }
     if (peer->shown_code && access->showing)
@@ -551,7 +553,7 @@ static void on_pair_request(NetAccess* access, uint32_t index, const uint8_t* da
         // guess that finds the code ends it anyway (one code, one device).
         if (access->shown_attempts >= NET_PAIR_SHOWN_CODE_MAX_FAILURES)
         {
-            end_exhausted_code(access, event);
+            net_access_end_exhausted_code(access, event);
             *filled = true;
             return;
         }
@@ -577,13 +579,13 @@ static void on_pair_request(NetAccess* access, uint32_t index, const uint8_t* da
     if (!finished)
     {
         // A low-order share: not an honest client.
-        refuse_pairing(access, index);
+        net_access_send_refusal(access, index);
         return;
     }
     uint8_t confirm[NET_PAIR_CONFIRM_SIZE];
     net_pair_confirm(peer->isk, true, confirm);
-    send_control(access, index,
-                 net_message_write_pair_response(access->out.data(), access->out.size(), our_share, confirm));
+    net_access_send_control(access, index,
+                            net_message_write_pair_response(access->out.data(), access->out.size(), our_share, confirm));
     peer->state = NetAccessPeerState::pairing;
     peer->since = net_seconds();
 }
@@ -611,15 +613,15 @@ void net_access_refuse_pairing(NetAccess* access, uint32_t index)
     {
         return;
     }
-    if (!key_listed(&access->refused_keys, peer->key))
+    if (!net_access_key_listed(&access->refused_keys, peer->key))
     {
         access->refused_keys.insert(access->refused_keys.end(), peer->key, peer->key + NET_KEY_SIZE);
     }
-    refuse_pairing(access, index);
+    net_access_send_refusal(access, index);
 }
 
-static void on_pair_confirm(NetAccess* access, uint32_t index, const uint8_t* data, size_t size, NetAccessEvent* event,
-                            bool* filled)
+static void net_access_on_pair_confirm(NetAccess* access, uint32_t index, const uint8_t* data, size_t size,
+                                       NetAccessEvent* event, bool* filled)
 {
     NetAccessPeer* peer = &access->peers[index];
     uint8_t received[NET_PAIR_CONFIRM_SIZE];
@@ -633,12 +635,12 @@ static void on_pair_confirm(NetAccess* access, uint32_t index, const uint8_t* da
         // The client accepted our confirm but its own doesn't match: not an
         // honest client.
         peer->state = NetAccessPeerState::unpaired;
-        refuse_pairing(access, index);
+        net_access_send_refusal(access, index);
         event->type = NetAccessEventType::pairing_failed;
         *filled = true;
         return;
     }
-    edit_begin(access);
+    net_access_edit_begin(access);
     uint32_t device = net_trust_add(&access->trust, peer->key, peer->info.name);
     NetTrustedDevice* record = &access->trust.devices[device];
     record->grants = peer->grants;
@@ -646,10 +648,10 @@ static void on_pair_confirm(NetAccess* access, uint32_t index, const uint8_t* da
     record->signed_build = peer->signed_build;
     peer->state = NetAccessPeerState::authorized;
     peer->device = static_cast<int32_t>(device);
-    edit_end(access);
-    send_control(access, index, net_message_write_pair_result(access->out.data(), access->out.size(), true));
+    net_access_edit_end(access);
+    net_access_send_control(access, index, net_message_write_pair_result(access->out.data(), access->out.size(), true));
     // What it may use here (our user's ticks ∩ what it uses).
-    send_welcome(access, index);
+    net_access_send_welcome(access, index);
     if (peer->shown_code)
     {
         net_access_end_code(access);   // one code, one device: the window shows who paired
@@ -660,7 +662,7 @@ static void on_pair_confirm(NetAccess* access, uint32_t index, const uint8_t* da
     event->type = NetAccessEventType::paired;
     event->device = peer->device;
     std::memcpy(event->key, peer->key, NET_KEY_SIZE);
-    event->caps = effective_caps(access, peer);
+    event->caps = net_access_effective_caps(access, peer);
     event->info = peer->info;
     event->signed_build = peer->signed_build;
     *filled = true;
@@ -672,7 +674,7 @@ static void on_pair_confirm(NetAccess* access, uint32_t index, const uint8_t* da
 // on its own (NET_NO_PEER: none did).
 static void forget_device(NetAccess* access, const uint8_t* key, uint32_t unpaired_by)
 {
-    edit_begin(access);
+    net_access_edit_begin(access);
     int32_t found = net_trust_find(&access->trust, key);
     if (found < 0)
     {
@@ -707,7 +709,7 @@ static void forget_device(NetAccess* access, const uint8_t* key, uint32_t unpair
         }
     }
     net_trust_remove(&access->trust, device);
-    edit_end(access);
+    net_access_edit_end(access);
 }
 
 uint32_t net_access_guest_count(const NetAccess* access)
@@ -733,13 +735,14 @@ static void send_guest_welcome(NetAccess* access, uint32_t index)
 {
     uint8_t mac[NET_GUEST_MAC_SIZE];
     net_guest_mac(&access->guest_link, true, access->peers[index].handshake_hash, mac);
-    send_control(access, index, net_guest_write_welcome(access->out.data(), access->out.size(), mac, access->guest_level));
+    net_access_send_control(access, index,
+                            net_guest_write_welcome(access->out.data(), access->out.size(), mac, access->guest_level));
 }
 
 // guest_hello from a device we don't know: the link's token, for this very
 // connection. Anything wrong is closed without a word (no dialog, no reply).
-static void on_guest_hello(NetAccess* access, uint32_t index, const uint8_t* data, size_t size, NetAccessEvent* event,
-                           bool* filled)
+static void net_access_on_guest_hello(NetAccess* access, uint32_t index, const uint8_t* data, size_t size,
+                                      NetAccessEvent* event, bool* filled)
 {
     NetAccessPeer* peer = &access->peers[index];
     uint8_t mac[NET_GUEST_MAC_SIZE];
@@ -757,7 +760,7 @@ static void on_guest_hello(NetAccess* access, uint32_t index, const uint8_t* dat
         peer->state = NetAccessPeerState::none;
         return;
     }
-    if (key_listed(&access->guest_kicked, peer->key))
+    if (net_access_key_listed(&access->guest_kicked, peer->key))
     {
         send_guest_bye(access, index, NetGuestBye::kicked);
         net_session_close(&access->session, index);
@@ -768,7 +771,7 @@ static void on_guest_hello(NetAccess* access, uint32_t index, const uint8_t* dat
     {
         uint8_t host_mac[NET_GUEST_MAC_SIZE];
         net_guest_mac(&access->guest_link, true, peer->handshake_hash, host_mac);
-        send_control(access, index, net_guest_write_full(access->out.data(), access->out.size(), host_mac));
+        net_access_send_control(access, index, net_guest_write_full(access->out.data(), access->out.size(), host_mac));
         net_session_close(&access->session, index);
         peer->state = NetAccessPeerState::none;
         access->guest_full_count++;
@@ -813,8 +816,8 @@ static bool guest_may_send(const NetAccess* access, NetChannel channel, const ui
 }
 
 // A control message from an authorized peer. True if `event` was filled.
-static bool on_authorized_control(NetAccess* access, uint32_t index, const NetSessionEvent* session_event,
-                                  NetAccessEvent* event)
+static bool net_access_on_authorized_control(NetAccess* access, uint32_t index, const NetSessionEvent* session_event,
+                                             NetAccessEvent* event)
 {
     NetAccessPeer* peer = &access->peers[index];
     const uint8_t* data = session_event->data;
@@ -835,12 +838,12 @@ static bool on_authorized_control(NetAccess* access, uint32_t index, const NetSe
     NetCaps granted = 0;
     if (net_message_read_grant(data, size, &granted))
     {
-        edit_begin(access);
+        net_access_edit_begin(access);
         if (peer->state == NetAccessPeerState::authorized)
         {
             access->trust.devices[static_cast<size_t>(peer->device)].granted = granted;
         }
-        edit_end(access);
+        net_access_edit_end(access);
         if (peer->state != NetAccessPeerState::authorized)
         {
             return false;
@@ -855,7 +858,7 @@ static bool on_authorized_control(NetAccess* access, uint32_t index, const NetSe
     }
     // Other control messages of this layer aren't the application's, and an
     // application message needs its capability.
-    if (type < NET_MESSAGE_FIRST_APP || !net_caps_allow(effective_caps(access, peer), type))
+    if (type < NET_MESSAGE_FIRST_APP || !net_caps_allow(net_access_effective_caps(access, peer), type))
     {
         if (type >= NET_MESSAGE_FIRST_APP)
         {
@@ -867,8 +870,8 @@ static bool on_authorized_control(NetAccess* access, uint32_t index, const NetSe
 }
 
 // on_message for a guest: every path returns.
-static bool on_guest_message(NetAccess* access, uint32_t index, const NetSessionEvent* session_event,
-                             NetAccessEvent* event)
+static bool net_access_on_guest_message(NetAccess* access, uint32_t index, const NetSessionEvent* session_event,
+                                        NetAccessEvent* event)
 {
     NetAccessPeer* peer = &access->peers[index];
     if (peer->guest_leaving ||
@@ -908,7 +911,7 @@ static bool on_authorized_message(NetAccess* access, uint32_t index, const NetSe
     //   control: below.
     if (session_event->channel == NetChannel::input)
     {
-        if ((effective_caps(access, peer) & NET_CAP_GAMEPAD) == 0 ||
+        if ((net_access_effective_caps(access, peer) & NET_CAP_GAMEPAD) == 0 ||
             net_message_type(session_event->data, session_event->size) >= NET_MESSAGE_FIRST_APP)
         {
             access->dropped_by_access++;
@@ -923,7 +926,7 @@ static bool on_authorized_message(NetAccess* access, uint32_t index, const NetSe
     else if (session_event->channel == NetChannel::files)
     {
         uint8_t type = net_message_type(session_event->data, session_event->size);
-        if (type < NET_MESSAGE_FIRST_SHARE || !net_caps_allow(effective_caps(access, peer), type))
+        if (type < NET_MESSAGE_FIRST_SHARE || !net_caps_allow(net_access_effective_caps(access, peer), type))
         {
             access->dropped_by_access++;
             return false;
@@ -932,18 +935,18 @@ static bool on_authorized_message(NetAccess* access, uint32_t index, const NetSe
     if (session_event->channel == NetChannel::control)
     {
         uint8_t type = net_message_type(session_event->data, session_event->size);
-        if (on_authorized_control(access, index, session_event, event))
+        if (net_access_on_authorized_control(access, index, session_event, event))
         {
             return true;
         }
-        if (type < NET_MESSAGE_FIRST_APP || !net_caps_allow(effective_caps(access, peer), type) ||
+        if (type < NET_MESSAGE_FIRST_APP || !net_caps_allow(net_access_effective_caps(access, peer), type) ||
             peer->state != NetAccessPeerState::authorized)
         {
             return false;
         }
     }
     event->type = NetAccessEventType::message;
-    event->caps = effective_caps(access, peer);
+    event->caps = net_access_effective_caps(access, peer);
     event->peer = index;
     event->device = peer->device;
     std::memcpy(event->key, peer->key, NET_KEY_SIZE);
@@ -969,7 +972,7 @@ static bool on_message(NetAccess* access, const NetSessionEvent* session_event, 
     }
     if (peer->state == NetAccessPeerState::guest)
     {
-        return on_guest_message(access, index, session_event, event);
+        return net_access_on_guest_message(access, index, session_event, event);
     }
     if (session_event->channel != NetChannel::control)
     {
@@ -980,17 +983,17 @@ static bool on_message(NetAccess* access, const NetSessionEvent* session_event, 
     {
         if (type == static_cast<uint8_t>(NetMessage::hello))
         {
-            on_paired_hello(access, index, session_event->data, session_event->size, event, &filled);
+            net_access_on_paired_hello(access, index, session_event->data, session_event->size, event, &filled);
         }
         else
         {
             host_log(LogLevel::warning, "Network: a paired device sent %u before hello: closed", static_cast<unsigned>(type));
-            refuse_pairing(access, index);   // nothing before hello
+            net_access_send_refusal(access, index);   // nothing before hello
         }
     }
     else if (peer->state == NetAccessPeerState::unpaired && type == static_cast<uint8_t>(NetGuestMessage::hello))
     {
-        on_guest_hello(access, index, session_event->data, session_event->size, event, &filled);
+        net_access_on_guest_hello(access, index, session_event->data, session_event->size, event, &filled);
     }
     else if (peer->state == NetAccessPeerState::unpaired && type == static_cast<uint8_t>(NetMessage::hello))
     {
@@ -1000,7 +1003,7 @@ static bool on_message(NetAccess* access, const NetSessionEvent* session_event, 
                              net_pair_build_signed(access->verify_build, access->verify_user, &peer->info);
         if (!peer->has_info)
         {
-            refuse_pairing(access, index);
+            net_access_send_refusal(access, index);
         }
     }
     else if (peer->guest_only)
@@ -1013,15 +1016,15 @@ static bool on_message(NetAccess* access, const NetSessionEvent* session_event, 
               peer->state == NetAccessPeerState::pairing) &&
              net_message_read_pair_ask(session_event->data, session_event->size))
     {
-        on_pair_ask(access, index, event, &filled);
+        net_access_on_pair_ask(access, index, event, &filled);
     }
     else if (peer->state == NetAccessPeerState::requested && type == static_cast<uint8_t>(NetMessage::pair_request))
     {
-        on_pair_request(access, index, session_event->data, session_event->size, event, &filled);
+        net_access_on_pair_request(access, index, session_event->data, session_event->size, event, &filled);
     }
     else if (peer->state == NetAccessPeerState::pairing && type == static_cast<uint8_t>(NetMessage::pair_confirm))
     {
-        on_pair_confirm(access, index, session_event->data, session_event->size, event, &filled);
+        net_access_on_pair_confirm(access, index, session_event->data, session_event->size, event, &filled);
     }
     else
     {
@@ -1029,7 +1032,7 @@ static bool on_message(NetAccess* access, const NetSessionEvent* session_event, 
         // `closed` tells the frontend if it was a request).
         host_log(LogLevel::warning, "Network: message %u out of place (state %d): closed", static_cast<unsigned>(type),
                  static_cast<int>(peer->state));
-        refuse_pairing(access, index);
+        net_access_send_refusal(access, index);
     }
     if (filled)
     {
@@ -1069,7 +1072,7 @@ static bool check_timers(NetAccess* access, NetAccessEvent* event)
         }
         if (!pending)
         {
-            end_exhausted_code(access, event);
+            net_access_end_exhausted_code(access, event);
             return true;
         }
     }
@@ -1087,7 +1090,7 @@ bool net_access_poll(NetAccess* access, NetAccessEvent* event)
     *event = {};
     net_beacon_host_update(&access->beacon, &access->session.host, net_seconds());
     net_signal_update(&access->signal, &access->session, net_seconds());
-    refresh_trust(access);
+    net_access_refresh_trust(access);
     if (check_timers(access, event))
     {
         return true;
@@ -1229,20 +1232,20 @@ void net_access_set_grants(NetAccess* access, uint32_t device, NetCaps grants)
     }
     uint8_t key[NET_KEY_SIZE];
     std::memcpy(key, access->trust.devices[device].key, NET_KEY_SIZE);
-    edit_begin(access);
+    net_access_edit_begin(access);
     int32_t found = net_trust_find(&access->trust, key);
     if (found >= 0)
     {
         access->trust.devices[static_cast<size_t>(found)].grants = grants & NET_CAPS_ALL;
     }
-    edit_end(access);
+    net_access_edit_end(access);
     // A connected device gets a new welcome (to show what it can use).
     for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
     {
         if (found >= 0 && access->peers[i].state == NetAccessPeerState::authorized &&
             access->peers[i].device == found)
         {
-            send_welcome(access, i);
+            net_access_send_welcome(access, i);
         }
     }
 }
@@ -1274,7 +1277,7 @@ bool net_access_peer_address(const NetAccess* access, uint32_t peer, NetAddress*
 void net_access_set_beacon(NetAccess* access, const NetAddress* servers, uint32_t count)
 {
     net_beacon_host_set_servers(&access->beacon, servers, count);
-    beacon_refresh_ids(access);
+    net_access_beacon_refresh_ids(access);
 }
 
 NetBeaconStatus net_access_beacon_status(const NetAccess* access)
@@ -1328,7 +1331,7 @@ bool net_access_set_signal(NetAccess* access, const char* url, const char* stun)
     }
     net_signal_host_start(&access->signal, url);
     access->beacon.ids.clear();   // computed again: the rooms come with them
-    beacon_refresh_ids(access);
+    net_access_beacon_refresh_ids(access);
     return true;
 }
 
@@ -1358,7 +1361,7 @@ void net_access_guest_open(NetAccess* access, const NetGuestLink* link, uint32_t
     access->guest_level = level;
     access->guest_open = true;
     net_signal_host_set_guest_room(&access->signal, &access->guest_link.meeting, access->guest_link.signal_key);
-    beacon_refresh_ids(access);
+    net_access_beacon_refresh_ids(access);
     if (level_changed)
     {
         net_access_guest_set_level(access, level);
@@ -1389,7 +1392,7 @@ void net_access_guest_kick(NetAccess* access, uint32_t peer)
     {
         return;
     }
-    if (!key_listed(&access->guest_kicked, access->peers[peer].key))
+    if (!net_access_key_listed(&access->guest_kicked, access->peers[peer].key))
     {
         access->guest_kicked.insert(access->guest_kicked.end(), access->peers[peer].key,
                                     access->peers[peer].key + NET_KEY_SIZE);
@@ -1423,7 +1426,7 @@ void net_access_guest_close(NetAccess* access)
     if (was)
     {
         net_signal_host_set_guest_room(&access->signal, nullptr, nullptr);
-        beacon_refresh_ids(access);
+        net_access_beacon_refresh_ids(access);
     }
 }
 
