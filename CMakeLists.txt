@@ -254,13 +254,23 @@ endif()
 if(MULTITAP_BUILD_TESTS)
     set(MULTITAP_NET_TEST_FAIL "FAIL|ERROR: AddressSanitizer|ERROR: LeakSanitizer|runtime error:")
 
-    # Discovery packets, then a listener and a client over loopback.
+    # Discovery packets, a listener and a client over loopback, IPv6, NetSession.
     add_executable(multitap_net_test tests/net_test.cpp)
     target_link_libraries(multitap_net_test PRIVATE multitap_net multitap_dep_enet)
     multitap_set_project_flags(multitap_net_test)
-    add_test(NAME multitap_net COMMAND multitap_net_test "${CMAKE_CURRENT_BINARY_DIR}/net_test")
+    add_test(NAME multitap_net COMMAND multitap_net_test)
     set_tests_properties(multitap_net PROPERTIES
                          PASS_REGULAR_EXPRESSION "all net checks passed"
+                         FAIL_REGULAR_EXPRESSION "${MULTITAP_NET_TEST_FAIL}")
+
+    # Pairing codes, capabilities, the paired-devices file, pairing and access
+    # end to end over loopback (files in a scratch folder).
+    add_executable(multitap_net_access_test tests/net_access_test.cpp)
+    target_link_libraries(multitap_net_access_test PRIVATE multitap_net)
+    multitap_set_project_flags(multitap_net_access_test)
+    add_test(NAME multitap_net_access COMMAND multitap_net_access_test "${CMAKE_CURRENT_BINARY_DIR}/net_access_test")
+    set_tests_properties(multitap_net_access PROPERTIES
+                         PASS_REGULAR_EXPRESSION "all net access checks passed"
                          FAIL_REGULAR_EXPRESSION "${MULTITAP_NET_TEST_FAIL}")
 
     # Across the internet through a beacon, end to end over loopback against
