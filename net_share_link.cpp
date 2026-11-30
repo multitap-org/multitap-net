@@ -354,13 +354,10 @@ void net_share_link_set_folders(NetShareLink* link, const NetShareFolderPaths* p
 
 // --- Connecting -------------------------------------------------------------
 
-bool net_share_link_connect(NetShareLink* link, NetAddress address, bool pair)
+// With the lock held: closes the connection that runs, if any (and not
+// already closing), and drops what the share client had on it.
+static void close_current(NetShareLink* link)
 {
-    std::lock_guard<std::mutex> guard(link->lock);
-    if (!link->running)
-    {
-        return false;
-    }
     if (link->client.state != NetClientState::idle)
     {
         if (!link->closing)
@@ -370,6 +367,16 @@ bool net_share_link_connect(NetShareLink* link, NetAddress address, bool pair)
         }
         net_share_client_disconnected(&link->share);
     }
+}
+
+bool net_share_link_connect(NetShareLink* link, NetAddress address, bool pair)
+{
+    std::lock_guard<std::mutex> guard(link->lock);
+    if (!link->running)
+    {
+        return false;
+    }
+    close_current(link);
     // Started by the thread once the client is idle (at its next poll, or
     // once the old connection is gone).
     link->newly_paired = false;
@@ -388,15 +395,7 @@ bool net_share_link_connect(NetShareLink* link, NetAddress address, bool pair)
 // once its addresses are looked up (the thread does both).
 static void connect_through_beacon(NetShareLink* link, const std::string* beacon)
 {
-    if (link->client.state != NetClientState::idle)
-    {
-        if (!link->closing)
-        {
-            net_client_close(&link->client);
-            link->closing = true;
-        }
-        net_share_client_disconnected(&link->share);
-    }
+    close_current(link);
     link->connect_pending = true;
     link->connect_beacon = true;
     link->connect_beacon_name = *beacon;
