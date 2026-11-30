@@ -779,6 +779,83 @@ static void on_control(NetClient* client, const uint8_t* data, size_t size, NetC
     refuse(client, NetClientRefusal::connection, true, event);   // a message out of place
 }
 
+// A beacon's PRESENT answer to net_client_ask_presence: which of our devices
+// are online.
+static void net_client_on_presence(NetClient* client, const NetSessionEvent* session_event)
+{
+    uint64_t round = session_event->beacon.nonce - client->presence_base;
+    if (client->presence_base != 0 && round < (client->online_pending.size() + 7) / 8)
+    {
+        for (uint32_t bit = 0; bit < BEACON_MAX_IDS; bit++)
+        {
+            size_t device = static_cast<size_t>(round) * BEACON_MAX_IDS + bit;
+            if (device < client->online_pending.size() && (session_event->beacon.present & (1u << bit)) != 0)
+            {
+                client->online_pending[device] = 1;
+            }
+        }
+        client->online = client->online_pending;
+        client->presence_answered = true;
+    }
+}
+
+// A guest's first message on a secured connection: the token, for this
+// connection, before anything else.
+static void net_client_send_guest_hello(NetClient* client)
+{
+    uint8_t mac[NET_GUEST_MAC_SIZE];
+    net_guest_mac(&client->guest_link, false, client->handshake_hash, mac);
+    uint8_t hello[NET_GUEST_MAX_MESSAGE];
+    size_t hello_size = net_guest_write_hello(hello, sizeof(hello), mac, client->name.c_str());
+    net_session_send(&client->session, client->peer, NetChannel::control, hello, hello_size);
+}
+
+// The connection closed: WebRTC through the signaling if UDP never came up
+// through the beacon, else back to idle and what to tell the frontend.
+static void on_closed(NetClient* client, NetClientEvent* event)
+{
+    NetClientState state = client->state;
+    bool via_beacon = client->via_beacon;
+    // UDP punched but ENet never connected: WebRTC through the
+    // signaling before giving up (the same flow, another transport).
+    if (via_beacon && !client->via_signal && state == NetClientState::connecting)
+    {
+        net_beacon_client_stop(&client->beacon);
+        if (start_signal(client))
+        {
+            return;
+        }
+    }
+    forget_secrets(client);
+    net_beacon_client_stop(&client->beacon);
+    net_signal_stop(&client->signal);
+    client->via_beacon = false;
+    client->via_signal = false;
+    client->state = NetClientState::idle;
+    bool guest = client->guest;
+    event->guest = guest;
+    event->guest_bye = client->guest_bye;
+    guest_done(client);
+    if (state == NetClientState::ready)
+    {
+        event->type = NetClientEventType::closed;
+    }
+    else if (state != NetClientState::idle)
+    {
+        event->type = NetClientEventType::refused;
+        // Through the beacon, a connection that never came up means
+        // the NATs didn't let it through.
+        event->refusal = via_beacon && state == NetClientState::connecting ? NetClientRefusal::no_route
+                                                                            : NetClientRefusal::connection;
+        if (guest && state == NetClientState::waiting)
+        {
+            // The host got through to us and closed without a word:
+            // the token isn't this session's (ended, or a new link).
+            event->refusal = NetClientRefusal::guest_link;
+        }
+    }
+}
+
 bool net_client_poll(NetClient* client, NetClientEvent* event)
 {
     *event = {};
@@ -799,20 +876,7 @@ bool net_client_poll(NetClient* client, NetClientEvent* event)
         if (session_event.type == NetSessionEventType::beacon &&
             session_event.beacon.type == BeaconType::PRESENT)
         {
-            uint64_t round = session_event.beacon.nonce - client->presence_base;
-            if (client->presence_base != 0 && round < (client->online_pending.size() + 7) / 8)
-            {
-                for (uint32_t bit = 0; bit < BEACON_MAX_IDS; bit++)
-                {
-                    size_t device = static_cast<size_t>(round) * BEACON_MAX_IDS + bit;
-                    if (device < client->online_pending.size() && (session_event.beacon.present & (1u << bit)) != 0)
-                    {
-                        client->online_pending[device] = 1;
-                    }
-                }
-                client->online = client->online_pending;
-                client->presence_answered = true;
-            }
+            net_client_on_presence(client, &session_event);
             continue;
         }
         if (session_event.type == NetSessionEventType::beacon)
@@ -856,12 +920,7 @@ bool net_client_poll(NetClient* client, NetClientEvent* event)
             }
             else
             {
-                // The token, for this connection, before anything else.
-                uint8_t mac[NET_GUEST_MAC_SIZE];
-                net_guest_mac(&client->guest_link, false, client->handshake_hash, mac);
-                uint8_t hello[NET_GUEST_MAX_MESSAGE];
-                size_t hello_size = net_guest_write_hello(hello, sizeof(hello), mac, client->name.c_str());
-                net_session_send(&client->session, client->peer, NetChannel::control, hello, hello_size);
+                net_client_send_guest_hello(client);
             }
             break;
         case NetSessionEventType::message:
@@ -881,49 +940,8 @@ bool net_client_poll(NetClient* client, NetClientEvent* event)
             }
             break;
         case NetSessionEventType::closed:
-        {
-            NetClientState state = client->state;
-            bool via_beacon = client->via_beacon;
-            // UDP punched but ENet never connected: WebRTC through the
-            // signaling before giving up (the same flow, another transport).
-            if (via_beacon && !client->via_signal && state == NetClientState::connecting)
-            {
-                net_beacon_client_stop(&client->beacon);
-                if (start_signal(client))
-                {
-                    break;
-                }
-            }
-            forget_secrets(client);
-            net_beacon_client_stop(&client->beacon);
-            net_signal_stop(&client->signal);
-            client->via_beacon = false;
-            client->via_signal = false;
-            client->state = NetClientState::idle;
-            bool guest = client->guest;
-            event->guest = guest;
-            event->guest_bye = client->guest_bye;
-            guest_done(client);
-            if (state == NetClientState::ready)
-            {
-                event->type = NetClientEventType::closed;
-            }
-            else if (state != NetClientState::idle)
-            {
-                event->type = NetClientEventType::refused;
-                // Through the beacon, a connection that never came up means
-                // the NATs didn't let it through.
-                event->refusal = via_beacon && state == NetClientState::connecting ? NetClientRefusal::no_route
-                                                                                    : NetClientRefusal::connection;
-                if (guest && state == NetClientState::waiting)
-                {
-                    // The host got through to us and closed without a word:
-                    // the token isn't this session's (ended, or a new link).
-                    event->refusal = NetClientRefusal::guest_link;
-                }
-            }
+            on_closed(client, event);
             break;
-        }
         }
         if (event->type != NetClientEventType::none)
         {
