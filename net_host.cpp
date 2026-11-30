@@ -40,7 +40,7 @@ static void name_copy(std::string* out, const char* name)
 
 static_assert(sizeof(in6_addr) == sizeof(NetAddress::ip), "NetAddress holds an IPv6 address");
 
-static NetAddress address_from_enet(const ENetAddress* address)
+static NetAddress net_address_from_enet(const ENetAddress* address)
 {
     NetAddress result;
     std::memcpy(result.ip, &address->host, sizeof(result.ip));
@@ -49,7 +49,7 @@ static NetAddress address_from_enet(const ENetAddress* address)
     return result;
 }
 
-static ENetAddress address_to_enet(NetAddress address)
+static ENetAddress net_address_to_enet(NetAddress address)
 {
     ENetAddress result = {};
     std::memcpy(&result.host, address.ip, sizeof(address.ip));
@@ -113,7 +113,7 @@ static int ENET_CALLBACK intercept(ENetHost* enet, void* event)
         if (host->beacon_count < NET_MAX_BEACON_QUEUED)
         {
             host->beacon_queue[host->beacon_count] = beacon;
-            host->beacon_from[host->beacon_count] = address_from_enet(&enet->receivedAddress);
+            host->beacon_from[host->beacon_count] = net_address_from_enet(&enet->receivedAddress);
             host->beacon_count++;
         }
         return 1;
@@ -127,7 +127,7 @@ static int ENET_CALLBACK intercept(ENetHost* enet, void* event)
         if (!host->listener && reply.nonce == host->discovery_nonce && host->discovered_count < NET_MAX_DISCOVERED)
         {
             host->discovered[host->discovered_count] = reply;
-            host->discovered_from[host->discovered_count] = address_from_enet(&enet->receivedAddress);
+            host->discovered_from[host->discovered_count] = net_address_from_enet(&enet->receivedAddress);
             host->discovered_count++;
         }
         return 1;
@@ -186,7 +186,7 @@ static void slots_reset(NetHost* host)
     }
 }
 
-static uint32_t slot_take(NetHost* host, NetTransport transport, uint32_t index)
+static uint32_t net_host_slot_take(NetHost* host, NetTransport transport, uint32_t index)
 {
     uint32_t* map = transport == NetTransport::enet ? host->enet_slot : host->rtc_slot;
     if (index >= NET_MAX_PEERS)
@@ -211,7 +211,7 @@ static uint32_t slot_take(NetHost* host, NetTransport transport, uint32_t index)
     return NET_NO_PEER;
 }
 
-static void slot_free(NetHost* host, uint32_t slot)
+static void net_host_slot_free(NetHost* host, uint32_t slot)
 {
     if (slot >= NET_MAX_PEERS || !host->slots[slot].used)
     {
@@ -519,7 +519,7 @@ static void net_host_rtc_close_slot(NetHost* host, uint32_t peer)
 }
 
 // WebRTC's events, after ENet's (nothing when it isn't enabled).
-static bool poll_rtc(NetHost* host, NetEvent* event)
+static bool net_host_poll_rtc(NetHost* host, NetEvent* event)
 {
     if (host->rtc == nullptr)
     {
@@ -544,7 +544,7 @@ static bool poll_rtc(NetHost* host, NetEvent* event)
             event->type = NetEventType::connected;
             return true;
         case NetRtcEventType::disconnected:
-            slot_free(host, slot);
+            net_host_slot_free(host, slot);
             event->type = NetEventType::disconnected;
             return true;
         case NetRtcEventType::received:
@@ -577,7 +577,7 @@ bool net_host_poll(NetHost* host, NetEvent* event)
     }
     if (host->enet == nullptr)
     {
-        return poll_rtc(host, event);
+        return net_host_poll_rtc(host, event);
     }
     if (take_discovered(host, event) || take_beacon(host, event))
     {
@@ -596,19 +596,19 @@ bool net_host_poll(NetHost* host, NetEvent* event)
     if (result == 0)
     {
         // The intercept may have queued replies during this call.
-        return take_discovered(host, event) || take_beacon(host, event) || poll_rtc(host, event);
+        return take_discovered(host, event) || take_beacon(host, event) || net_host_poll_rtc(host, event);
     }
 
     uint32_t index = enet_index(host, enet_event.peer);
-    event->address = address_from_enet(&enet_event.peer->address);
+    event->address = net_address_from_enet(&enet_event.peer->address);
     switch (enet_event.type)
     {
     case ENET_EVENT_TYPE_CONNECT:
-        event->peer = slot_take(host, NetTransport::enet, index);
+        event->peer = net_host_slot_take(host, NetTransport::enet, index);
         if (event->peer == NET_NO_PEER)
         {
             enet_peer_reset(enet_event.peer);   // every slot taken (by WebRTC peers too)
-            return poll_rtc(host, event);
+            return net_host_poll_rtc(host, event);
         }
         event->type = NetEventType::connected;
         break;
@@ -617,9 +617,9 @@ bool net_host_poll(NetHost* host, NetEvent* event)
         event->peer = host->enet_slot[index];
         if (event->peer == NET_NO_PEER)
         {
-            return poll_rtc(host, event);
+            return net_host_poll_rtc(host, event);
         }
-        slot_free(host, event->peer);
+        net_host_slot_free(host, event->peer);
         event->type = NetEventType::disconnected;
         break;
     case ENET_EVENT_TYPE_RECEIVE:
@@ -627,7 +627,7 @@ bool net_host_poll(NetHost* host, NetEvent* event)
         if (event->peer == NET_NO_PEER)
         {
             enet_packet_destroy(enet_event.packet);
-            return poll_rtc(host, event);
+            return net_host_poll_rtc(host, event);
         }
         event->type = NetEventType::received;
         event->channel = static_cast<NetChannel>(enet_event.channelID);
@@ -636,7 +636,7 @@ bool net_host_poll(NetHost* host, NetEvent* event)
         host->held_packet = enet_event.packet;
         break;
     case ENET_EVENT_TYPE_NONE:
-        return poll_rtc(host, event);
+        return net_host_poll_rtc(host, event);
     }
     return true;
 }
@@ -674,7 +674,7 @@ static ENetAddress broadcast_to(uint16_t port)
         broadcast.ip[i] = 0xFF;
     }
     broadcast.port = port;
-    return address_to_enet(broadcast);
+    return net_address_to_enet(broadcast);
 }
 
 bool net_host_discover_devices(NetHost* host)
@@ -706,7 +706,7 @@ bool net_host_discover(NetHost* host, uint16_t port)
 
 bool net_host_discover_at(NetHost* host, NetAddress address)
 {
-    ENetAddress to = address_to_enet(address);
+    ENetAddress to = net_address_to_enet(address);
     return discover_to(host, &to, true);
 }
 
@@ -716,7 +716,7 @@ bool net_host_send_datagram(NetHost* host, NetAddress to, const uint8_t* data, s
     {
         return false;
     }
-    ENetAddress enet_to = address_to_enet(to);
+    ENetAddress enet_to = net_address_to_enet(to);
     return send_raw(host->enet, &enet_to, const_cast<uint8_t*>(data), size);
 }
 
@@ -726,14 +726,14 @@ bool net_host_connect(NetHost* host, NetAddress address, uint32_t* peer)
     {
         return false;
     }
-    ENetAddress to = address_to_enet(address);
+    ENetAddress to = net_address_to_enet(address);
     ENetPeer* enet_peer = enet_host_connect(host->enet, &to, NET_CHANNEL_COUNT, 0);
     if (enet_peer == nullptr)
     {
         host_log(LogLevel::warning, "Network: no free peer slot to connect");
         return false;
     }
-    *peer = slot_take(host, NetTransport::enet, enet_index(host, enet_peer));
+    *peer = net_host_slot_take(host, NetTransport::enet, enet_index(host, enet_peer));
     if (*peer == NET_NO_PEER)
     {
         enet_peer_reset(enet_peer);
@@ -755,7 +755,7 @@ static ENetPeer* enet_peer_of(const NetHost* host, uint32_t peer)
     return &host->enet->peers[slot->index];
 }
 
-static bool is_rtc(const NetHost* host, uint32_t peer)
+static bool net_host_is_rtc(const NetHost* host, uint32_t peer)
 {
     const NetHostSlot* slot = slot_get(host, peer);
     return slot != nullptr && slot->transport == NetTransport::rtc && host->rtc != nullptr;
@@ -763,7 +763,7 @@ static bool is_rtc(const NetHost* host, uint32_t peer)
 
 bool net_host_send(NetHost* host, uint32_t peer, NetChannel channel, const uint8_t* data, size_t size)
 {
-    if (is_rtc(host, peer))
+    if (net_host_is_rtc(host, peer))
     {
         return net_rtc_send(host->rtc, host->slots[peer].index, channel, data, size);
     }
@@ -815,7 +815,7 @@ static size_t queued_bytes(const ENetList* list)
 
 size_t net_host_peer_pending(const NetHost* host, uint32_t peer)
 {
-    if (is_rtc(host, peer))
+    if (net_host_is_rtc(host, peer))
     {
         // What the data channels still hold to send (reliable ones).
         uint32_t index = host->slots[peer].index;
@@ -835,7 +835,7 @@ size_t net_host_peer_pending(const NetHost* host, uint32_t peer)
 
 bool net_host_peer_stats(const NetHost* host, uint32_t peer, NetLinkStats* stats)
 {
-    if (is_rtc(host, peer))
+    if (net_host_is_rtc(host, peer))
     {
         // NetHost's own pings (libdatachannel's C API and the browser's
         // channels give no round trip): 0 until the first pong.
@@ -864,13 +864,13 @@ bool net_host_peer_address(const NetHost* host, uint32_t peer, NetAddress* addre
     {
         return false;   // WebRTC peers too: their address is the browser's business
     }
-    *address = address_from_enet(&enet_peer->address);
+    *address = net_address_from_enet(&enet_peer->address);
     return true;
 }
 
 void net_host_disconnect(NetHost* host, uint32_t peer)
 {
-    if (is_rtc(host, peer))
+    if (net_host_is_rtc(host, peer))
     {
         net_host_rtc_close_slot(host, peer);
         return;
@@ -909,7 +909,7 @@ static bool rtc_open(NetHost* host, bool accept, uint32_t* peer)
     {
         return false;
     }
-    *peer = slot_take(host, NetTransport::rtc, index);
+    *peer = net_host_slot_take(host, NetTransport::rtc, index);
     if (*peer == NET_NO_PEER)
     {
         net_rtc_close(host->rtc, index);
@@ -930,7 +930,7 @@ bool net_host_rtc_accept(NetHost* host, uint32_t* peer)
 
 bool net_host_rtc_signal(NetHost* host, uint32_t peer, const uint8_t* data, size_t size)
 {
-    return is_rtc(host, peer) && net_rtc_signal(host->rtc, host->slots[peer].index, data, size);
+    return net_host_is_rtc(host, peer) && net_rtc_signal(host->rtc, host->slots[peer].index, data, size);
 }
 
 bool net_address_from_text(const char* text, uint16_t port, NetAddress* address)
@@ -951,13 +951,13 @@ bool net_address_from_text(const char* text, uint16_t port, NetAddress* address)
         return false;
     }
     enet_address.port = port;
-    *address = address_from_enet(&enet_address);
+    *address = net_address_from_enet(&enet_address);
     return true;
 }
 
 void net_address_to_text(NetAddress address, char* out, size_t capacity)
 {
-    ENetAddress enet_address = address_to_enet(address);
+    ENetAddress enet_address = net_address_to_enet(address);
     char ip[64] = {};
     // IPv4-mapped addresses come out as plain IPv4 ("192.168.1.20").
     if (enet_address_get_host_ip_new(&enet_address, ip, sizeof(ip)) != 0)
