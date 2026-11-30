@@ -4,6 +4,7 @@
 
 #include "host_log.h"
 #include "net_link.h"
+#include "net_share_client.h"
 
 // ---------------------------------------------------------------------------
 // The worker
@@ -507,8 +508,7 @@ bool net_share_host_handle(NetShareHost* share, NetAccess* access, const NetAcce
     // message must come on the channel it belongs to: requests, progress,
     // end, result and cancel on control, chunks on files. Dropped silently
     // (a flood would flood the log; NetAccess counts what it drops).
-    NetChannel channel = event->data[0] == static_cast<uint8_t>(NetShareMessage::chunk) ? NetChannel::files
-                                                                                        : NetChannel::control;
+    NetChannel channel = net_share_channel(event->data[0]);
     if (event->guest || (event->caps & NET_CAP_SHARE) == 0 || event->channel != channel)
     {
         return true;
@@ -549,8 +549,7 @@ static void pump_copy(NetShareHost* share, NetShareHostCopy* copy, NetAccess* ac
         {
             break;
         }
-        NetChannel channel = share->out[0] == static_cast<uint8_t>(NetShareMessage::chunk) ? NetChannel::files
-                                                                                          : NetChannel::control;
+        NetChannel channel = net_share_channel(share->out[0]);
         if (!net_access_send(access, copy->peer, channel, share->out.data(), size))
         {
             // The device can't take files (an older build with three
