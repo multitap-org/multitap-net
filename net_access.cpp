@@ -277,11 +277,12 @@ void net_access_end_code(NetAccess* access)
     }
 }
 
-static bool refused_before(const NetAccess* access, const uint8_t* key)
+// Is `key` in a list of keys (NET_KEY_SIZE bytes each, one after another)?
+static bool key_listed(const std::vector<uint8_t>* keys, const uint8_t* key)
 {
-    for (size_t i = 0; i + NET_KEY_SIZE <= access->refused_keys.size(); i += NET_KEY_SIZE)
+    for (size_t i = 0; i + NET_KEY_SIZE <= keys->size(); i += NET_KEY_SIZE)
     {
-        if (std::memcmp(&access->refused_keys[i], key, NET_KEY_SIZE) == 0)
+        if (std::memcmp(&(*keys)[i], key, NET_KEY_SIZE) == 0)
         {
             return true;
         }
@@ -382,7 +383,7 @@ static void on_secured(NetAccess* access, const NetSessionEvent* session_event)
         net_session_close(&access->session, index);   // sent first: ENet delivers queued messages before disconnecting
         return;
     }
-    bool open = access->accept_pairing && !refused_before(access, peer->key);
+    bool open = access->accept_pairing && !key_listed(&access->refused_keys, peer->key);
     send_control(access, index,
                  net_message_write_pairing_needed(access->out.data(), access->out.size(), open, &access->info));
     if (!open && access->guest_open)
@@ -613,7 +614,7 @@ void net_access_refuse_pairing(NetAccess* access, uint32_t index)
     {
         return;
     }
-    if (!refused_before(access, peer->key))
+    if (!key_listed(&access->refused_keys, peer->key))
     {
         access->refused_keys.insert(access->refused_keys.end(), peer->key, peer->key + NET_KEY_SIZE);
     }
@@ -712,18 +713,6 @@ static void forget_device(NetAccess* access, const uint8_t* key, uint32_t unpair
     edit_end(access);
 }
 
-static bool guest_kicked(const NetAccess* access, const uint8_t* key)
-{
-    for (size_t i = 0; i + NET_KEY_SIZE <= access->guest_kicked.size(); i += NET_KEY_SIZE)
-    {
-        if (std::memcmp(&access->guest_kicked[i], key, NET_KEY_SIZE) == 0)
-        {
-            return true;
-        }
-    }
-    return false;
-}
-
 uint32_t net_access_guest_count(const NetAccess* access)
 {
     uint32_t count = 0;
@@ -771,7 +760,7 @@ static void on_guest_hello(NetAccess* access, uint32_t index, const uint8_t* dat
         peer->state = NetAccessPeerState::none;
         return;
     }
-    if (guest_kicked(access, peer->key))
+    if (key_listed(&access->guest_kicked, peer->key))
     {
         send_guest_bye(access, index, NetGuestBye::kicked);
         net_session_close(&access->session, index);
@@ -1387,7 +1376,7 @@ void net_access_guest_kick(NetAccess* access, uint32_t peer)
     {
         return;
     }
-    if (!guest_kicked(access, access->peers[peer].key))
+    if (!key_listed(&access->guest_kicked, access->peers[peer].key))
     {
         access->guest_kicked.insert(access->guest_kicked.end(), access->peers[peer].key,
                                     access->peers[peer].key + NET_KEY_SIZE);
