@@ -188,6 +188,8 @@ add_library(multitap_net STATIC
     net_access_pairing.cpp
     net_access_guest.cpp
     net_client.cpp
+    net_client_meeting.cpp
+    net_client_guest.cpp
     net_content.cpp
     net_share.cpp
     net_share_folders.cpp
