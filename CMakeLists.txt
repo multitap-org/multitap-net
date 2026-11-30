@@ -254,48 +254,45 @@ endif()
 if(MULTITAP_BUILD_TESTS)
     set(MULTITAP_NET_TEST_FAIL "FAIL|ERROR: AddressSanitizer|ERROR: LeakSanitizer|runtime error:")
 
+    # One test program: target <name>_test built from `source` and linked with
+    # multitap_net (and LINK ...), ctest <name> runs it with ARGS ...; it
+    # passes when it prints `pass_text`, and fails on MULTITAP_NET_TEST_FAIL
+    # (and FAIL_ALSO).
+    function(multitap_net_add_test name source pass_text)
+        cmake_parse_arguments(PARSE_ARGV 3 TEST "" "FAIL_ALSO" "LINK;ARGS")
+        add_executable(${name}_test ${source})
+        target_link_libraries(${name}_test PRIVATE multitap_net ${TEST_LINK})
+        multitap_set_project_flags(${name}_test)
+        add_test(NAME ${name} COMMAND ${name}_test ${TEST_ARGS})
+        set(fail "${MULTITAP_NET_TEST_FAIL}")
+        if(TEST_FAIL_ALSO)
+            set(fail "${fail}|${TEST_FAIL_ALSO}")
+        endif()
+        set_tests_properties(${name} PROPERTIES
+                             PASS_REGULAR_EXPRESSION "${pass_text}"
+                             FAIL_REGULAR_EXPRESSION "${fail}")
+    endfunction()
+
     # Discovery packets, a listener and a client over loopback, IPv6, NetSession.
-    add_executable(multitap_net_test tests/net_test.cpp)
-    target_link_libraries(multitap_net_test PRIVATE multitap_net multitap_dep_enet)
-    multitap_set_project_flags(multitap_net_test)
-    add_test(NAME multitap_net COMMAND multitap_net_test)
-    set_tests_properties(multitap_net PROPERTIES
-                         PASS_REGULAR_EXPRESSION "all net checks passed"
-                         FAIL_REGULAR_EXPRESSION "${MULTITAP_NET_TEST_FAIL}")
+    multitap_net_add_test(multitap_net tests/net_test.cpp "all net checks passed"
+                          LINK multitap_dep_enet)
 
     # Pairing codes, capabilities, the paired-devices file, pairing and access
     # end to end over loopback (files in a scratch folder).
-    add_executable(multitap_net_access_test tests/net_access_test.cpp)
-    target_link_libraries(multitap_net_access_test PRIVATE multitap_net)
-    multitap_set_project_flags(multitap_net_access_test)
-    add_test(NAME multitap_net_access COMMAND multitap_net_access_test "${CMAKE_CURRENT_BINARY_DIR}/net_access_test")
-    set_tests_properties(multitap_net_access PROPERTIES
-                         PASS_REGULAR_EXPRESSION "all net access checks passed"
-                         FAIL_REGULAR_EXPRESSION "${MULTITAP_NET_TEST_FAIL}")
+    multitap_net_add_test(multitap_net_access tests/net_access_test.cpp "all net access checks passed"
+                          ARGS "${CMAKE_CURRENT_BINARY_DIR}/net_access_test")
 
     # Across the internet through a beacon, end to end over loopback against
     # the real server (deps/beacon's server code, built here for the test;
     # Linux only, like the server).
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        add_executable(multitap_net_beacon_test tests/net_beacon_test.cpp)
-        target_link_libraries(multitap_net_beacon_test PRIVATE multitap_net beacon_core)
-        multitap_set_project_flags(multitap_net_beacon_test)
-        add_test(NAME multitap_net_beacon
-                 COMMAND multitap_net_beacon_test "${CMAKE_CURRENT_BINARY_DIR}/net_beacon_test")
-        set_tests_properties(multitap_net_beacon PROPERTIES
-                             PASS_REGULAR_EXPRESSION "net beacon: all checks passed"
-                             FAIL_REGULAR_EXPRESSION "${MULTITAP_NET_TEST_FAIL}")
+        multitap_net_add_test(multitap_net_beacon tests/net_beacon_test.cpp "net beacon: all checks passed"
+                              LINK beacon_core ARGS "${CMAKE_CURRENT_BINARY_DIR}/net_beacon_test")
     endif()
 
     # WebRTC data channels under NetSession, in one process (libdatachannel).
     if(MULTITAP_HAVE_RTC)
-        add_executable(multitap_net_rtc_test tests/net_rtc_test.cpp)
-        target_link_libraries(multitap_net_rtc_test PRIVATE multitap_net)
-        multitap_set_project_flags(multitap_net_rtc_test)
-        add_test(NAME multitap_net_rtc COMMAND multitap_net_rtc_test)
-        set_tests_properties(multitap_net_rtc PROPERTIES
-                             PASS_REGULAR_EXPRESSION "net rtc: all checks passed"
-                             FAIL_REGULAR_EXPRESSION "${MULTITAP_NET_TEST_FAIL}")
+        multitap_net_add_test(multitap_net_rtc tests/net_rtc_test.cpp "net rtc: all checks passed")
 
         # The native half of the mixed browser test (tests/net_web_test.cpp
         # "host": a libdatachannel host the page meets). Run by hand, not by ctest.
@@ -308,75 +305,29 @@ if(MULTITAP_BUILD_TESTS)
     # (spawned by the test), host and client meet in their room, the data
     # channels connect, Noise runs on them; then host_offline and unreachable.
     if(MULTITAP_HAVE_RTC AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        add_executable(multitap_net_signal_test tests/net_signal_test.cpp)
-        target_link_libraries(multitap_net_signal_test PRIVATE multitap_net)
+        multitap_net_add_test(multitap_net_signal tests/net_signal_test.cpp "net signal: all checks passed"
+                              ARGS $<TARGET_FILE:beacon> "${CMAKE_CURRENT_BINARY_DIR}/net_signal_test")
         add_dependencies(multitap_net_signal_test beacon)
-        multitap_set_project_flags(multitap_net_signal_test)
-        add_test(NAME multitap_net_signal
-                 COMMAND multitap_net_signal_test $<TARGET_FILE:beacon> "${CMAKE_CURRENT_BINARY_DIR}/net_signal_test")
-        set_tests_properties(multitap_net_signal PROPERTIES
-                             PASS_REGULAR_EXPRESSION "net signal: all checks passed"
-                             FAIL_REGULAR_EXPRESSION "${MULTITAP_NET_TEST_FAIL}")
     endif()
 
     # Files between devices (OWNER): messages, chunks, pages.
-    add_executable(multitap_net_share_test tests/net_share_test.cpp)
-    target_link_libraries(multitap_net_share_test PRIVATE multitap_net)
-    multitap_set_project_flags(multitap_net_share_test)
-    add_test(NAME multitap_net_share COMMAND multitap_net_share_test)
-    set_tests_properties(multitap_net_share PROPERTIES
-                         PASS_REGULAR_EXPRESSION "net share: all checks passed"
-                         FAIL_REGULAR_EXPRESSION "${MULTITAP_NET_TEST_FAIL}")
-    add_executable(multitap_net_share_engine_test tests/net_share_engine_test.cpp)
-    target_link_libraries(multitap_net_share_engine_test PRIVATE multitap_net)
-    multitap_set_project_flags(multitap_net_share_engine_test)
-    add_test(NAME multitap_net_share_engine
-             COMMAND multitap_net_share_engine_test "${CMAKE_CURRENT_BINARY_DIR}/net_share_engine_test")
-    set_tests_properties(multitap_net_share_engine PROPERTIES
-                         PASS_REGULAR_EXPRESSION "net share engine: all checks passed"
-                         FAIL_REGULAR_EXPRESSION "${MULTITAP_NET_TEST_FAIL}|ThreadSanitizer")
-    add_executable(multitap_net_share_folders_test tests/net_share_folders_test.cpp)
-    target_link_libraries(multitap_net_share_folders_test PRIVATE multitap_net)
-    multitap_set_project_flags(multitap_net_share_folders_test)
-    add_test(NAME multitap_net_share_folders
-             COMMAND multitap_net_share_folders_test "${CMAKE_CURRENT_BINARY_DIR}/net_share_folders_test")
-    set_tests_properties(multitap_net_share_folders PROPERTIES
-                         PASS_REGULAR_EXPRESSION "net share folders: all checks passed"
-                         FAIL_REGULAR_EXPRESSION "${MULTITAP_NET_TEST_FAIL}")
+    multitap_net_add_test(multitap_net_share tests/net_share_test.cpp "net share: all checks passed")
+    multitap_net_add_test(multitap_net_share_engine tests/net_share_engine_test.cpp
+                          "net share engine: all checks passed"
+                          ARGS "${CMAKE_CURRENT_BINARY_DIR}/net_share_engine_test" FAIL_ALSO "ThreadSanitizer")
+    multitap_net_add_test(multitap_net_share_folders tests/net_share_folders_test.cpp
+                          "net share folders: all checks passed"
+                          ARGS "${CMAKE_CURRENT_BINARY_DIR}/net_share_folders_test")
 
     # Guest links: the derivations, the link's forms, the messages, the card.
-    add_executable(multitap_net_guest_test tests/net_guest_test.cpp)
-    target_link_libraries(multitap_net_guest_test PRIVATE multitap_net)
-    multitap_set_project_flags(multitap_net_guest_test)
-    add_test(NAME multitap_net_guest COMMAND multitap_net_guest_test)
-    set_tests_properties(multitap_net_guest PROPERTIES
-                         PASS_REGULAR_EXPRESSION "net guest: all checks passed"
-                         FAIL_REGULAR_EXPRESSION "${MULTITAP_NET_TEST_FAIL}")
+    multitap_net_add_test(multitap_net_guest tests/net_guest_test.cpp "net guest: all checks passed")
 
     # The host link (net_pair_link.h): kept for links to come, checked here.
-    add_executable(multitap_net_pair_link_test tests/net_pair_link_test.cpp)
-    target_link_libraries(multitap_net_pair_link_test PRIVATE multitap_net)
-    multitap_set_project_flags(multitap_net_pair_link_test)
-    add_test(NAME multitap_net_pair_link COMMAND multitap_net_pair_link_test)
-    set_tests_properties(multitap_net_pair_link PROPERTIES
-                         PASS_REGULAR_EXPRESSION "net pair link: all checks passed"
-                         FAIL_REGULAR_EXPRESSION "${MULTITAP_NET_TEST_FAIL}")
+    multitap_net_add_test(multitap_net_pair_link tests/net_pair_link_test.cpp "net pair link: all checks passed")
 
     # Speed test: messages, pacing, counting.
-    add_executable(multitap_net_speed_test tests/net_speed_test.cpp)
-    target_link_libraries(multitap_net_speed_test PRIVATE multitap_net)
-    multitap_set_project_flags(multitap_net_speed_test)
-    add_test(NAME multitap_net_speed COMMAND multitap_net_speed_test)
-    set_tests_properties(multitap_net_speed PROPERTIES
-                         PASS_REGULAR_EXPRESSION "net speed: all checks passed"
-                         FAIL_REGULAR_EXPRESSION "${MULTITAP_NET_TEST_FAIL}")
+    multitap_net_add_test(multitap_net_speed tests/net_speed_test.cpp "net speed: all checks passed")
 
     # The Noise handshake against the official test vector, then failures.
-    add_executable(multitap_net_noise_test tests/net_noise_test.cpp)
-    target_link_libraries(multitap_net_noise_test PRIVATE multitap_net)
-    multitap_set_project_flags(multitap_net_noise_test)
-    add_test(NAME multitap_net_noise COMMAND multitap_net_noise_test)
-    set_tests_properties(multitap_net_noise PROPERTIES
-                         PASS_REGULAR_EXPRESSION "all noise checks passed"
-                         FAIL_REGULAR_EXPRESSION "${MULTITAP_NET_TEST_FAIL}")
+    multitap_net_add_test(multitap_net_noise tests/net_noise_test.cpp "all noise checks passed")
 endif()
