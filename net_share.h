@@ -107,6 +107,10 @@ struct NetShareEntry
     std::string  name;
 };
 
+// Is this first byte of a message one of piccolo-share's (list_request to
+// cancel)?
+bool net_share_is_message(uint8_t type);
+
 // --- messages ---------------------------------------------------------------
 // Writers return the size, 0 if `capacity` is too small. Readers are false
 // unless the payload is exactly that message (texts without NUL bytes, at

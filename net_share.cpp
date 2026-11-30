@@ -43,6 +43,12 @@ static size_t writer_end(const NetWriter* writer)
     return writer->ok ? writer->size : 0;
 }
 
+bool net_share_is_message(uint8_t type)
+{
+    return type >= static_cast<uint8_t>(NetShareMessage::list_request) &&
+           type <= static_cast<uint8_t>(NetShareMessage::cancel);
+}
+
 // ---------------------------------------------------------------------------
 // Listing
 // ---------------------------------------------------------------------------

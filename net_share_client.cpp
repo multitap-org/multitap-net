@@ -302,8 +302,7 @@ static void handle_copy(NetShareClient* client, const uint8_t* data, size_t size
 
 bool net_share_client_handle(NetShareClient* client, const uint8_t* data, size_t size)
 {
-    if (size == 0 || data[0] < static_cast<uint8_t>(NetShareMessage::list_request) ||
-        data[0] > static_cast<uint8_t>(NetShareMessage::cancel))
+    if (size == 0 || !net_share_is_message(data[0]))
     {
         return false;
     }
