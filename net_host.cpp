@@ -296,29 +296,11 @@ bool net_host_create_client(NetHost* host)
     return true;
 }
 
-static void send_host_frame(NetHost* host, uint32_t index, uint8_t type, uint32_t seq, uint32_t time_ms);
-constexpr uint8_t HOST_FRAME_BYE = 1;   // (NetHost's own frames: see poll_rtc)
+static void net_host_rtc_bye_all(NetHost* host);
 
 void net_host_destroy(NetHost* host)
 {
-    // WebRTC peers still connected get a bye, and a moment for it to leave
-    // (the backends send on their own threads): otherwise they'd notice only
-    // after their timeouts (a browser: ~15 s).
-    bool said_bye = false;
-    for (uint32_t i = 0; i < NET_MAX_PEERS && host->rtc != nullptr; i++)
-    {
-        const NetHostSlot* slot = &host->slots[i];
-        if (slot->used && slot->transport == NetTransport::rtc && net_rtc_connected(host->rtc, slot->index))
-        {
-            send_host_frame(host, slot->index, HOST_FRAME_BYE, 0, 0);
-            send_host_frame(host, slot->index, HOST_FRAME_BYE, 0, 0);
-            said_bye = true;
-        }
-    }
-    if (said_bye)
-    {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
+    net_host_rtc_bye_all(host);
     net_rtc_destroy(host->rtc);
     host->rtc = nullptr;
     if (host->held_packet != nullptr)
@@ -404,6 +386,7 @@ double net_seconds()
 // noticed a vanished host only after ~15 s) and its C API has no round
 // trip: hence these.
 constexpr size_t  HOST_FRAME_SIZE = 16;
+constexpr uint8_t HOST_FRAME_BYE = 1;
 constexpr uint8_t HOST_FRAME_PING = 2;
 constexpr uint8_t HOST_FRAME_PONG = 3;
 
@@ -495,6 +478,43 @@ static void tend_rtc_peers(NetHost* host, double now)
         peer->window_pings++;
         peer->next_ping = now + NET_HOST_PING_SECONDS;
         send_host_frame(host, peer->index, HOST_FRAME_PING, peer->ping_seq, clock_ms(now));
+    }
+}
+
+static void net_host_rtc_bye_all(NetHost* host)
+{
+    // WebRTC peers still connected get a bye, and a moment for it to leave
+    // (the backends send on their own threads): otherwise they'd notice only
+    // after their timeouts (a browser: ~15 s).
+    bool said_bye = false;
+    for (uint32_t i = 0; i < NET_MAX_PEERS && host->rtc != nullptr; i++)
+    {
+        const NetHostSlot* slot = &host->slots[i];
+        if (slot->used && slot->transport == NetTransport::rtc && net_rtc_connected(host->rtc, slot->index))
+        {
+            send_host_frame(host, slot->index, HOST_FRAME_BYE, 0, 0);
+            send_host_frame(host, slot->index, HOST_FRAME_BYE, 0, 0);
+            said_bye = true;
+        }
+    }
+    if (said_bye)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+}
+
+// net_host_disconnect for a WebRTC peer (`peer` is one).
+static void net_host_rtc_close_slot(NetHost* host, uint32_t peer)
+{
+    // The other side learns at once (a bye, twice: it's unreliable),
+    // then the channels close once it had time to leave.
+    NetHostSlot* slot = &host->slots[peer];
+    if (slot->closing_at < 0.0)
+    {
+        double now = net_seconds();
+        send_host_frame(host, slot->index, HOST_FRAME_BYE, 0, clock_ms(now));
+        send_host_frame(host, slot->index, HOST_FRAME_BYE, 0, clock_ms(now));
+        slot->closing_at = now + NET_HOST_BYE_SECONDS;
     }
 }
 
@@ -852,16 +872,7 @@ void net_host_disconnect(NetHost* host, uint32_t peer)
 {
     if (is_rtc(host, peer))
     {
-        // The other side learns at once (a bye, twice: it's unreliable),
-        // then the channels close once it had time to leave.
-        NetHostSlot* slot = &host->slots[peer];
-        if (slot->closing_at < 0.0)
-        {
-            double now = net_seconds();
-            send_host_frame(host, slot->index, HOST_FRAME_BYE, 0, clock_ms(now));
-            send_host_frame(host, slot->index, HOST_FRAME_BYE, 0, clock_ms(now));
-            slot->closing_at = now + NET_HOST_BYE_SECONDS;
-        }
+        net_host_rtc_close_slot(host, peer);
         return;
     }
     ENetPeer* enet_peer = enet_peer_of(host, peer);
