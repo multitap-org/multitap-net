@@ -25,7 +25,7 @@ static void remap_device(NetClient* client)
     client->device = net_trust_find(&client->trust, client->host_key);
 }
 
-static void refresh_trust(NetClient* client)
+static void net_client_refresh_trust(NetClient* client)
 {
     if (client->trust_generation == net_trust_generation())
     {
@@ -72,7 +72,7 @@ void net_client_set_verify_build(NetClient* client, NetVerifyBuildFn verify, voi
     client->verify_user = user;
 }
 
-static void forget_secrets(NetClient* client)
+static void net_client_forget_secrets(NetClient* client)
 {
     crypto_wipe(client->isk, sizeof(client->isk));
     crypto_wipe(client->code, sizeof(client->code));
@@ -83,7 +83,7 @@ static void forget_secrets(NetClient* client)
 }
 
 // A guest connection is over (or never started): our own key again.
-static void guest_done(NetClient* client)
+static void net_client_guest_done(NetClient* client)
 {
     if (!client->guest)
     {
@@ -97,9 +97,9 @@ static void guest_done(NetClient* client)
 
 void net_client_destroy(NetClient* client)
 {
-    guest_done(client);
+    net_client_guest_done(client);
     net_keypair_wipe(&client->guest_identity);
-    forget_secrets(client);
+    net_client_forget_secrets(client);
     net_signal_stop(&client->signal);
     net_session_destroy(&client->session);
 }
@@ -110,7 +110,7 @@ bool net_client_connect(NetClient* client, NetAddress address, bool pair)
     {
         return false;
     }
-    forget_secrets(client);
+    net_client_forget_secrets(client);
     client->pair = pair;
     if (!net_session_connect(&client->session, address, &client->peer))
     {
@@ -122,7 +122,7 @@ bool net_client_connect(NetClient* client, NetAddress address, bool pair)
     return true;
 }
 
-static void refuse(NetClient* client, NetClientRefusal refusal, bool we_close, NetClientEvent* event);
+static void net_client_refuse(NetClient* client, NetClientRefusal refusal, bool we_close, NetClientEvent* event);
 
 void net_client_set_signal(NetClient* client, const char* url, const char* stun)
 {
@@ -131,7 +131,7 @@ void net_client_set_signal(NetClient* client, const char* url, const char* stun)
 }
 
 // WebRTC through the beacon's signaling, for the host being met.
-static bool start_signal(NetClient* client)
+static bool net_client_start_signal(NetClient* client)
 {
     if (client->signal_url.empty() || client->via_signal ||
         !net_session_enable_rtc(&client->session, client->signal_stun.empty() ? nullptr : client->signal_stun.c_str()))
@@ -167,7 +167,7 @@ static bool start_signal(NetClient* client)
 }
 
 // UDP first (MEET `id` at the beacon), else WebRTC through its signaling.
-static bool start_meeting(NetClient* client, const NetAddress* servers, uint32_t count, const BeaconId* id)
+static bool net_client_start_meeting(NetClient* client, const NetAddress* servers, uint32_t count, const BeaconId* id)
 {
     client->via_signal = false;
     client->udp_host_offline = false;
@@ -178,17 +178,17 @@ static bool start_meeting(NetClient* client, const NetAddress* servers, uint32_t
         client->state = NetClientState::meeting;
         return true;
     }
-    return start_signal(client);
+    return net_client_start_signal(client);
 }
 
 bool net_client_connect_beacon(NetClient* client, const NetAddress* servers, uint32_t count, uint32_t device)
 {
-    refresh_trust(client);
+    net_client_refresh_trust(client);
     if (client->state != NetClientState::idle || device >= client->trust.devices.size())
     {
         return false;
     }
-    forget_secrets(client);
+    net_client_forget_secrets(client);
     client->pair = false;
     std::memcpy(client->meet_key, client->trust.devices[device].key, NET_KEY_SIZE);
     client->meet_pairing = false;
@@ -198,7 +198,7 @@ bool net_client_connect_beacon(NetClient* client, const NetAddress* servers, uin
     {
         return false;
     }
-    return start_meeting(client, servers, count, &id);
+    return net_client_start_meeting(client, servers, count, &id);
 }
 
 bool net_client_pair_beacon(NetClient* client, const NetAddress* servers, uint32_t count, const char* code)
@@ -207,7 +207,7 @@ bool net_client_pair_beacon(NetClient* client, const NetAddress* servers, uint32
     {
         return false;
     }
-    forget_secrets(client);
+    net_client_forget_secrets(client);
     std::memcpy(client->code, code, NET_PAIR_CODE_DIGITS + 1);
     client->has_code = true;
     client->pair = true;
@@ -218,9 +218,9 @@ bool net_client_pair_beacon(NetClient* client, const NetAddress* servers, uint32
     std::memcpy(slot, code, NET_PAIR_SLOT_DIGITS);
     BeaconId id;
     net_beacon_pair_id(slot, &id);
-    if (!start_meeting(client, servers, count, &id))
+    if (!net_client_start_meeting(client, servers, count, &id))
     {
-        forget_secrets(client);
+        net_client_forget_secrets(client);
         return false;
     }
     client->beacon.patient = true;   // the host may not be in its room yet
@@ -233,7 +233,7 @@ bool net_client_join_guest(NetClient* client, const NetGuestLink* link, const Ne
     {
         return false;
     }
-    forget_secrets(client);
+    net_client_forget_secrets(client);
     client->pair = false;
     if (!client->has_guest_identity)
     {
@@ -252,9 +252,9 @@ bool net_client_join_guest(NetClient* client, const NetGuestLink* link, const Ne
     std::memset(client->meet_key, 0, NET_KEY_SIZE);
     client->meet_pairing = false;
     client->expect_key = false;
-    if (!start_meeting(client, servers, count, &link->meeting))
+    if (!net_client_start_meeting(client, servers, count, &link->meeting))
     {
-        guest_done(client);
+        net_client_guest_done(client);
         return false;
     }
     return true;
@@ -273,7 +273,7 @@ static NetClientRefusal meet_refusal(const NetClient* client, bool offline)
 
 // The signaling side of a meeting: the client's WebRTC peer once it offered,
 // or a refusal. True if `event` was filled.
-static bool signal_step(NetClient* client, NetClientEvent* event)
+static bool net_client_signal_step(NetClient* client, NetClientEvent* event)
 {
     if (!client->via_signal)
     {
@@ -292,10 +292,10 @@ static bool signal_step(NetClient* client, NetClientEvent* event)
         bool offline = client->signal.failure == NetSignalFailure::host_offline || client->udp_host_offline;
         if (client->guest && client->signal.failure == NetSignalFailure::refused)
         {
-            refuse(client, NetClientRefusal::guest_full, false, event);   // the beacon's room was full
+            net_client_refuse(client, NetClientRefusal::guest_full, false, event);   // the beacon's room was full
             return true;
         }
-        refuse(client, meet_refusal(client, offline), false, event);
+        net_client_refuse(client, meet_refusal(client, offline), false, event);
         return true;
     }
     uint32_t peer = net_signal_client_peer(&client->signal);
@@ -309,7 +309,7 @@ static bool signal_step(NetClient* client, NetClientEvent* event)
 
 // Across the internet: drives the beacon while meeting (and keeps punching
 // while ENet connects). True if `event` was filled (a refusal).
-static bool beacon_step(NetClient* client, NetClientEvent* event)
+static bool net_client_beacon_step(NetClient* client, NetClientEvent* event)
 {
     if (!client->via_beacon)
     {
@@ -323,12 +323,13 @@ static bool beacon_step(NetClient* client, NetClientEvent* event)
     if (client->beacon.state == NetBeaconMeetState::failed)
     {
         client->udp_host_offline = client->beacon.failure == NetBeaconFailure::host_offline;
-        if (start_signal(client))
+        if (net_client_start_signal(client))
         {
             net_beacon_client_stop(&client->beacon);   // UDP gave up: WebRTC now
             return false;
         }
-        refuse(client, meet_refusal(client, client->beacon.failure == NetBeaconFailure::host_offline), false, event);
+        net_client_refuse(client, meet_refusal(client, client->beacon.failure == NetBeaconFailure::host_offline), false,
+                          event);
         return true;
     }
     if (client->beacon.state == NetBeaconMeetState::connect)
@@ -338,7 +339,7 @@ static bool beacon_step(NetClient* client, NetClientEvent* event)
         host_log(LogLevel::info, "Network: the beacon introduced us; connecting to %s", text);
         if (!net_session_connect(&client->session, client->beacon.target, &client->peer))
         {
-            refuse(client, NetClientRefusal::no_route, false, event);
+            net_client_refuse(client, NetClientRefusal::no_route, false, event);
             return true;
         }
         client->state = NetClientState::connecting;
@@ -349,20 +350,20 @@ static bool beacon_step(NetClient* client, NetClientEvent* event)
 // `we_close`: true when the refusal is our own decision. When the host
 // refused, it closes the connection itself: both sides disconnecting at once
 // leaves ENet peers stuck until they time out.
-static void refuse(NetClient* client, NetClientRefusal refusal, bool we_close, NetClientEvent* event)
+static void net_client_refuse(NetClient* client, NetClientRefusal refusal, bool we_close, NetClientEvent* event)
 {
     if (we_close && client->peer != NET_NO_PEER)
     {
         net_session_close(&client->session, client->peer);
     }
-    forget_secrets(client);
+    net_client_forget_secrets(client);
     net_beacon_client_stop(&client->beacon);
     net_signal_stop(&client->signal);
     client->via_beacon = false;
     client->via_signal = false;
     client->state = NetClientState::idle;
     event->guest = client->guest;
-    guest_done(client);
+    net_client_guest_done(client);
     event->type = NetClientEventType::refused;
     event->refusal = refusal;
 }
@@ -418,7 +419,7 @@ static void on_pair_response(NetClient* client, const uint8_t* data, size_t size
     uint8_t their_confirm[NET_PAIR_CONFIRM_SIZE];
     if (!net_message_read_pair_response(data, size, their_share, their_confirm))
     {
-        refuse(client, NetClientRefusal::wrong_code, true, event);
+        net_client_refuse(client, NetClientRefusal::wrong_code, true, event);
         return;
     }
     uint8_t ad_a[NET_DEVICE_NAME_MAX];
@@ -444,7 +445,7 @@ static void on_pair_response(NetClient* client, const uint8_t* data, size_t size
         client->failures++;
         if (client->failures >= NET_PAIRING_MAX_FAILURES)
         {
-            refuse(client, NetClientRefusal::wrong_code, true, event);
+            net_client_refuse(client, NetClientRefusal::wrong_code, true, event);
             return;
         }
         ask_code(client);
@@ -528,7 +529,7 @@ static bool guest_host_mac_ok(const NetClient* client, const uint8_t* mac)
 
 // A guest's control messages: the host proves the token (welcome, full),
 // says goodbye (bye), or sends the application's.
-static void on_guest_control(NetClient* client, const uint8_t* data, size_t size, NetClientEvent* event)
+static void net_client_on_guest_control(NetClient* client, const uint8_t* data, size_t size, NetClientEvent* event)
 {
     uint8_t type = net_message_type(data, size);
     uint8_t mac[NET_GUEST_MAC_SIZE];
@@ -539,7 +540,7 @@ static void on_guest_control(NetClient* client, const uint8_t* data, size_t size
         if (!guest_host_mac_ok(client, mac))
         {
             // Not the host the link names.
-            refuse(client, NetClientRefusal::unknown_host, true, event);
+            net_client_refuse(client, NetClientRefusal::unknown_host, true, event);
             return;
         }
         client->guest_level = level;
@@ -562,13 +563,14 @@ static void on_guest_control(NetClient* client, const uint8_t* data, size_t size
     {
         if (net_guest_read_full(data, size, mac) && guest_host_mac_ok(client, mac))
         {
-            refuse(client, NetClientRefusal::guest_full, false, event);   // the host closes
+            net_client_refuse(client, NetClientRefusal::guest_full, false, event);   // the host closes
             return;
         }
         if (net_guest_read_bye(data, size, &bye))
         {
-            refuse(client, bye == NetGuestBye::kicked ? NetClientRefusal::guest_kicked : NetClientRefusal::guest_link,
-                   false, event);
+            net_client_refuse(client,
+                              bye == NetGuestBye::kicked ? NetClientRefusal::guest_kicked : NetClientRefusal::guest_link,
+                              false, event);
             return;
         }
         // pairing_needed (it doesn't know our throwaway key): not for a guest.
@@ -637,14 +639,14 @@ static bool on_control_waiting(NetClient* client, const uint8_t* data, size_t si
     if (net_message_read_welcome(data, size, &caps, &client->host))
     {
         client->host_signed = net_pair_build_signed(client->verify_build, client->verify_user, &client->host);
-        refresh_trust(client);
+        net_client_refresh_trust(client);
         int32_t device = net_trust_find(&client->trust, client->host_key);
         if (device < 0)
         {
-            refuse(client, NetClientRefusal::unknown_host, true, event);
+            net_client_refuse(client, NetClientRefusal::unknown_host, true, event);
             return true;
         }
-        forget_secrets(client);
+        net_client_forget_secrets(client);
         client->device = device;
         client->caps = caps;
         client->state = NetClientState::ready;
@@ -663,12 +665,12 @@ static bool on_control_waiting(NetClient* client, const uint8_t* data, size_t si
         if (!open)
         {
             // The host closes the connection itself after this message.
-            refuse(client, client->pair ? NetClientRefusal::pairing_closed : NetClientRefusal::not_paired, false,
-                   event);
+            net_client_refuse(client, client->pair ? NetClientRefusal::pairing_closed : NetClientRefusal::not_paired,
+                              false, event);
         }
         else if (!client->pair)
         {
-            refuse(client, NetClientRefusal::not_paired, true, event);
+            net_client_refuse(client, NetClientRefusal::not_paired, true, event);
         }
         else if (client->has_code)
         {
@@ -700,7 +702,7 @@ static bool on_control_pairing(NetClient* client, const uint8_t* data, size_t si
         bool ok = true;
         if (net_message_read_pair_result(data, size, &ok) && !ok)
         {
-            refuse(client, NetClientRefusal::refused, false, event);
+            net_client_refuse(client, NetClientRefusal::refused, false, event);
         }
         return true;
     }
@@ -740,11 +742,11 @@ static bool on_control_pairing(NetClient* client, const uint8_t* data, size_t si
             record->grants = 0;   // our user ticks them on the last screen (net_client_set_grants)
             client->device = static_cast<int32_t>(device);
             edit_end(client);
-            forget_secrets(client);
+            net_client_forget_secrets(client);
             client->welcome_pending = true;   // `ready` once the welcome says what we may use (just after)
             return true;
         }
-        refuse(client, NetClientRefusal::refused, false, event);   // the host closes after a refused result
+        net_client_refuse(client, NetClientRefusal::refused, false, event);   // the host closes after a refused result
         return true;
     }
     return false;
@@ -754,7 +756,7 @@ static void on_control(NetClient* client, const uint8_t* data, size_t size, NetC
 {
     if (client->guest)
     {
-        on_guest_control(client, data, size, event);
+        net_client_on_guest_control(client, data, size, event);
         return;
     }
     uint8_t type = net_message_type(data, size);
@@ -776,7 +778,7 @@ static void on_control(NetClient* client, const uint8_t* data, size_t size, NetC
     }
     host_log(LogLevel::warning, "Network: message %u out of place (state %d): closed", static_cast<unsigned>(type),
              static_cast<int>(client->state));
-    refuse(client, NetClientRefusal::connection, true, event);   // a message out of place
+    net_client_refuse(client, NetClientRefusal::connection, true, event);   // a message out of place
 }
 
 // A beacon's PRESENT answer to net_client_ask_presence: which of our devices
@@ -821,12 +823,12 @@ static void on_closed(NetClient* client, NetClientEvent* event)
     if (via_beacon && !client->via_signal && state == NetClientState::connecting)
     {
         net_beacon_client_stop(&client->beacon);
-        if (start_signal(client))
+        if (net_client_start_signal(client))
         {
             return;
         }
     }
-    forget_secrets(client);
+    net_client_forget_secrets(client);
     net_beacon_client_stop(&client->beacon);
     net_signal_stop(&client->signal);
     client->via_beacon = false;
@@ -835,7 +837,7 @@ static void on_closed(NetClient* client, NetClientEvent* event)
     bool guest = client->guest;
     event->guest = guest;
     event->guest_bye = client->guest_bye;
-    guest_done(client);
+    net_client_guest_done(client);
     if (state == NetClientState::ready)
     {
         event->type = NetClientEventType::closed;
@@ -859,8 +861,8 @@ static void on_closed(NetClient* client, NetClientEvent* event)
 bool net_client_poll(NetClient* client, NetClientEvent* event)
 {
     *event = {};
-    refresh_trust(client);
-    if (beacon_step(client, event) || signal_step(client, event))
+    net_client_refresh_trust(client);
+    if (net_client_beacon_step(client, event) || net_client_signal_step(client, event))
     {
         return true;
     }
@@ -885,7 +887,7 @@ bool net_client_poll(NetClient* client, NetClientEvent* event)
             {
                 net_beacon_client_receive(&client->beacon, &client->session.host, &session_event.beacon,
                                           session_event.address, net_seconds());
-                if (beacon_step(client, event))
+                if (net_client_beacon_step(client, event))
                 {
                     return true;
                 }
@@ -907,7 +909,7 @@ bool net_client_poll(NetClient* client, NetClientEvent* event)
             if (client->expect_key && crypto_verify32(session_event.remote_key, client->meet_key) != 0)
             {
                 // Someone else in the host's pairing room: not who the link names.
-                refuse(client, NetClientRefusal::unknown_host, true, event);
+                net_client_refuse(client, NetClientRefusal::unknown_host, true, event);
                 return true;
             }
             std::memcpy(client->host_key, session_event.remote_key, NET_KEY_SIZE);
@@ -977,7 +979,7 @@ void net_client_close(NetClient* client)
         client->via_signal = false;
         client->via_beacon = false;
         client->state = NetClientState::idle;
-        guest_done(client);
+        net_client_guest_done(client);
         return;
     }
     if (client->state != NetClientState::idle)
