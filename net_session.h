@@ -75,8 +75,6 @@ void net_session_destroy(NetSession* session);
 // One event per call; call until false, once per frame. Never blocks.
 bool net_session_poll(NetSession* session, NetSessionEvent* event);
 
-bool net_session_discover(NetSession* session, uint16_t port);
-bool net_session_discover_at(NetSession* session, NetAddress address);
 // `secured` (or `closed`) follows from net_session_poll.
 bool net_session_connect(NetSession* session, NetAddress address, uint32_t* peer);
 // Only to a secured peer; at most NET_LINK_MAX_PAYLOAD bytes.

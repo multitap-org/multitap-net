@@ -218,8 +218,6 @@ bool net_access_peer_stats(const NetAccess* access, uint32_t peer, NetLinkStats*
 // Reliable bytes still on their way to that peer (net_host_peer_pending).
 size_t net_access_peer_pending(const NetAccess* access, uint32_t peer);
 bool net_access_peer_address(const NetAccess* access, uint32_t peer, NetAddress* address);
-// Is this peer connected and authorized as that device?
-bool net_access_device_connected(const NetAccess* access, uint32_t device);
 
 // Paired devices may reach this host across the internet through a beacon
 // (net_beacon.h): `servers` = its addresses (net_address_resolve), count 0 = off.

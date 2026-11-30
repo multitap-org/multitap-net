@@ -228,16 +228,6 @@ bool net_session_poll(NetSession* session, NetSessionEvent* event)
     return false;
 }
 
-bool net_session_discover(NetSession* session, uint16_t port)
-{
-    return net_host_discover(&session->host, port);
-}
-
-bool net_session_discover_at(NetSession* session, NetAddress address)
-{
-    return net_host_discover_at(&session->host, address);
-}
-
 bool net_session_connect(NetSession* session, NetAddress address, uint32_t* peer)
 {
     if (!net_host_connect(&session->host, address, peer))

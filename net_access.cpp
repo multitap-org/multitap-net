@@ -1260,19 +1260,6 @@ void net_access_set_grants(NetAccess* access, uint32_t device, NetCaps grants)
     }
 }
 
-bool net_access_device_connected(const NetAccess* access, uint32_t device)
-{
-    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
-    {
-        if (access->peers[i].state == NetAccessPeerState::authorized &&
-            access->peers[i].device == static_cast<int32_t>(device))
-        {
-            return true;
-        }
-    }
-    return false;
-}
-
 static bool peer_in(const NetAccess* access, uint32_t peer)
 {
     return peer < NET_MAX_PEERS && (access->peers[peer].state == NetAccessPeerState::authorized ||
