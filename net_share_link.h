@@ -26,6 +26,7 @@
 constexpr uint32_t NET_SHARE_LINK_FOUND_MAX = 16;
 constexpr double   NET_SHARE_LINK_DISCOVERY_SECONDS = 3.0;   // how often the LAN is asked
 constexpr double   NET_SHARE_LINK_FOUND_SECONDS = 10.0;      // a piccolo not heard from for this long is gone
+constexpr double   NET_SHARE_LINK_PRESENCE_SECONDS = 20.0;   // how often the paired hosts are asked if they are online
 
 struct NetShareLinkFound
 {
@@ -69,8 +70,6 @@ struct NetShareLinkStatus
     int32_t           device = -1;            // ready: the host's index in `paired`
     uint8_t           host_key[NET_KEY_SIZE] = {};   // ready: the host's key
 };
-
-constexpr double NET_SHARE_LINK_PRESENCE_SECONDS = 20.0;
 
 struct NetShareLink
 {
