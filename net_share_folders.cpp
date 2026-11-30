@@ -1,3 +1,6 @@
+// The host's shared folders for SHARE devices: the roots and their names, the
+// rules that keep a virtual path inside them, listing, get and put.
+
 #include "net_share_folders.h"
 
 #include <algorithm>
@@ -8,15 +11,19 @@
 #include "net_content_path.h"
 #include "net_wire.h"
 
+// --- Constants --------------------------------------------------------------
+
 // Kept free on the disk beyond the file itself, so a put never fills it to
 // the last byte (other programs, the saves of the game being played).
 static constexpr uint64_t FREE_SPACE_MARGIN = 64ull * 1024 * 1024;
 
 static const char* const PART_SUFFIX = ".piccolo-part";
 
-// ---------------------------------------------------------------------------
-// Shared folders
-// ---------------------------------------------------------------------------
+// Never shown in CONFIG (design 11.8): what makes this device this device.
+static const char* const CONFIG_REFUSED[] = {"net_identity.cfg", "net_devices.cfg", "net_hosts.cfg",
+                                             "net_hosts.cfg.old", "cache"};
+
+// --- Shared folders ---------------------------------------------------------
 
 static bool root_named(const NetShareFolders* folders, const std::string* name)
 {
@@ -54,10 +61,6 @@ static void add_root(NetShareFolders* folders, const char* path, const std::stri
     folders->roots.push_back(root);
 }
 
-// Never shown in CONFIG (design 11.8): what makes this device this device.
-static const char* const CONFIG_REFUSED[] = {"net_identity.cfg", "net_devices.cfg", "net_hosts.cfg",
-                                             "net_hosts.cfg.old", "cache"};
-
 void net_share_set_folders(NetShareFolders* folders, const NetShareFolderPaths* paths)
 {
     folders->roots.clear();
@@ -94,9 +97,7 @@ void net_share_set_folders(NetShareFolders* folders, const NetShareFolderPaths* 
                 folders->roots.end());
 }
 
-// ---------------------------------------------------------------------------
-// Paths
-// ---------------------------------------------------------------------------
+// --- Paths ------------------------------------------------------------------
 
 static std::string join(const std::string* folder, const std::string* name)
 {
@@ -105,6 +106,11 @@ static std::string join(const std::string* folder, const std::string* name)
         return *folder + *name;
     }
     return *folder + "/" + *name;
+}
+
+static char lower_ascii(char c)
+{
+    return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
 }
 
 static bool same_ignoring_case(const std::string* a, const std::string* b)
@@ -261,22 +267,7 @@ static NetShareStatus resolve_existing(const NetShareFolders* folders, const cha
     return NetShareStatus::ok;
 }
 
-std::string net_share_part_path(const char* target)
-{
-    std::string path = target;
-    size_t slash = path.rfind('/');
-    size_t name_at = slash == std::string::npos ? 0 : slash + 1;
-    return path.substr(0, name_at) + "." + path.substr(name_at) + PART_SUFFIX;
-}
-
-// ---------------------------------------------------------------------------
-// Listing
-// ---------------------------------------------------------------------------
-
-static char lower_ascii(char c)
-{
-    return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
-}
+// --- Listing ----------------------------------------------------------------
 
 // Folders first, then by name ignoring ASCII case (then exactly, so the
 // order is the same every time).
@@ -407,9 +398,7 @@ size_t net_share_answer_list(NetShareFolders* folders, const uint8_t* request, s
     return net_share_write_list_result(out, capacity, id, status, &folders->listed, start);
 }
 
-// ---------------------------------------------------------------------------
-// Get
-// ---------------------------------------------------------------------------
+// --- Get --------------------------------------------------------------------
 
 NetShareStatus net_share_resolve_get(const NetShareFolders* folders, const char* path, std::string* real_path,
                                      uint64_t* file_size, uint64_t* mtime)
@@ -432,9 +421,15 @@ NetShareStatus net_share_resolve_get(const NetShareFolders* folders, const char*
     return NetShareStatus::ok;
 }
 
-// ---------------------------------------------------------------------------
-// Put
-// ---------------------------------------------------------------------------
+// --- Put --------------------------------------------------------------------
+
+std::string net_share_part_path(const char* target)
+{
+    std::string path = target;
+    size_t slash = path.rfind('/');
+    size_t name_at = slash == std::string::npos ? 0 : slash + 1;
+    return path.substr(0, name_at) + "." + path.substr(name_at) + PART_SUFFIX;
+}
 
 NetShareStatus net_share_begin_put(const NetShareFolders* folders, const char* path, uint64_t file_size,
                                    uint64_t mtime, uint8_t flags, std::string* target, std::string* part, uint64_t* offset)
