@@ -51,3 +51,11 @@ uint64_t net_wire_get_u64(NetReader* reader);
 void     net_wire_get_text(NetReader* reader, std::string* text);
 // Read to the last byte, nothing left over.
 bool     net_wire_done(const NetReader* reader);
+
+// Little-endian numbers at a fixed place in a buffer the caller has sized
+// (fixed layouts: discovery packets, device info, NetHost's own frames). No
+// bounds: unlike the writer and reader above, nothing is checked here.
+void     net_wire_store_u16(uint8_t* out, uint16_t value);
+void     net_wire_store_u32(uint8_t* out, uint32_t value);
+uint16_t net_wire_load_u16(const uint8_t* data);
+uint32_t net_wire_load_u32(const uint8_t* data);

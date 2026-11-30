@@ -4,6 +4,7 @@
 #include <string>
 
 #include "net_trust.h"
+#include "net_wire.h"
 
 static constexpr uint8_t MAGIC[4] = {'M', 'T', 'A', 'P'};
 static constexpr uint8_t TYPE_REQUEST = 1;
@@ -12,31 +13,6 @@ static constexpr uint8_t FLAG_SIGNED = 1;
 static constexpr uint8_t FLAG_KEY_ID = 2;   // version 3
 
 static_assert(NET_DISCOVERY_KEY_ID_SIZE == NET_KEY_ID_SIZE, "discovery carries what net_trust_has_key_id compares");
-
-static void write_u16(uint8_t* out, uint16_t value)
-{
-    out[0] = static_cast<uint8_t>(value & 0xFF);
-    out[1] = static_cast<uint8_t>(value >> 8);
-}
-
-static void write_u32(uint8_t* out, uint32_t value)
-{
-    out[0] = static_cast<uint8_t>(value & 0xFF);
-    out[1] = static_cast<uint8_t>((value >> 8) & 0xFF);
-    out[2] = static_cast<uint8_t>((value >> 16) & 0xFF);
-    out[3] = static_cast<uint8_t>(value >> 24);
-}
-
-static uint16_t read_u16(const uint8_t* data)
-{
-    return static_cast<uint16_t>(data[0] | (data[1] << 8));
-}
-
-static uint32_t read_u32(const uint8_t* data)
-{
-    return static_cast<uint32_t>(data[0]) | (static_cast<uint32_t>(data[1]) << 8) |
-           (static_cast<uint32_t>(data[2]) << 16) | (static_cast<uint32_t>(data[3]) << 24);
-}
 
 // Magic, type, version, two reserved zero bytes, nonce: the first 12 bytes of
 // both packets.
@@ -47,7 +23,7 @@ static void write_header(uint8_t* out, uint8_t type, uint8_t version, uint32_t n
     out[5] = version;
     out[6] = 0;
     out[7] = 0;
-    write_u32(out + 8, nonce);
+    net_wire_store_u32(out + 8, nonce);
 }
 
 // `version`: the packet's (any; the caller decides which it reads).
@@ -61,7 +37,7 @@ static bool read_header(const uint8_t* data, size_t size, uint8_t type, uint32_t
     {
         return false;
     }
-    *nonce = read_u32(data + 8);
+    *nonce = net_wire_load_u32(data + 8);
     *version = data[5];
     return true;
 }
@@ -98,9 +74,9 @@ size_t net_discovery_write_reply(uint8_t* out, size_t capacity, const NetDiscove
         return 0;
     }
     write_header(out, TYPE_REPLY, v3 ? static_cast<uint8_t>(3) : static_cast<uint8_t>(2), reply->nonce);
-    write_u16(out + 12, reply->port);
+    net_wire_store_u16(out + 12, reply->port);
     out[14] = reply->kind;
-    write_u32(out + 15, reply->offers);
+    net_wire_store_u32(out + 15, reply->offers);
     uint8_t flags = reply->signed_build ? FLAG_SIGNED : static_cast<uint8_t>(0);
     if (v3)
     {
@@ -156,7 +132,7 @@ bool net_discovery_read_reply(const uint8_t* data, size_t size, NetDiscoveryRepl
         {
             return false;
         }
-        read.port = read_u16(data + 12);
+        read.port = net_wire_load_u16(data + 12);
         if (!read_reply_name(data, size, NET_DISCOVERY_V1_REPLY_HEADER_SIZE, &read))
         {
             return false;
@@ -170,9 +146,9 @@ bool net_discovery_read_reply(const uint8_t* data, size_t size, NetDiscoveryRepl
         {
             return false;
         }
-        read.port = read_u16(data + 12);
+        read.port = net_wire_load_u16(data + 12);
         read.kind = data[14];
-        read.offers = read_u32(data + 15);
+        read.offers = net_wire_load_u32(data + 15);
         read.signed_build = (data[19] & FLAG_SIGNED) != 0;
         read.key_id_known = (data[19] & FLAG_KEY_ID) != 0;
         std::memcpy(read.key_id, data + 20, NET_DISCOVERY_KEY_ID_SIZE);
@@ -187,9 +163,9 @@ bool net_discovery_read_reply(const uint8_t* data, size_t size, NetDiscoveryRepl
     {
         return false;
     }
-    read.port = read_u16(data + 12);
+    read.port = net_wire_load_u16(data + 12);
     read.kind = data[14];
-    read.offers = read_u32(data + 15);
+    read.offers = net_wire_load_u32(data + 15);
     read.signed_build = data[19] == 1;
     if (!read_reply_name(data, size, NET_DISCOVERY_REPLY_HEADER_SIZE, &read))
     {

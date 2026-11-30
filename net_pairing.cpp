@@ -4,6 +4,7 @@
 
 #include "monocypher.h"
 #include "net_random.h"
+#include "net_wire.h"
 
 static constexpr uint8_t CI_LABEL[15] = {'m', 'u', 'l', 't', 'i', 't', 'a', 'p', '-', 'p', 'a', 'i', 'r', ' ', '3'};
 static constexpr uint8_t CONFIRM_HOST[18] = {'m', 'u', 'l', 't', 'i', 't', 'a', 'p', ' ',
@@ -24,8 +25,7 @@ bool net_pair_code_generate(char* code)
         {
             return false;
         }
-        value = static_cast<uint32_t>(bytes[0]) | (static_cast<uint32_t>(bytes[1]) << 8) |
-                (static_cast<uint32_t>(bytes[2]) << 16) | (static_cast<uint32_t>(bytes[3]) << 24);
+        value = net_wire_load_u32(bytes);
     } while (value >= 4000000000u);
     value %= 1000000000u;
     for (int32_t i = static_cast<int32_t>(NET_PAIR_CODE_DIGITS) - 1; i >= 0; i--)
@@ -125,31 +125,6 @@ void net_device_info_set_name(NetDeviceInfo* info, const char* name)
     info->name[length] = '\0';
 }
 
-static void put_u16(uint8_t* out, uint16_t value)
-{
-    out[0] = static_cast<uint8_t>(value & 0xFF);
-    out[1] = static_cast<uint8_t>(value >> 8);
-}
-
-static uint16_t get_u16(const uint8_t* data)
-{
-    return static_cast<uint16_t>(data[0] | (data[1] << 8));
-}
-
-static void put_u32(uint8_t* out, uint32_t value)
-{
-    for (uint32_t i = 0; i < 4; i++)
-    {
-        out[i] = static_cast<uint8_t>((value >> (8 * i)) & 0xFF);
-    }
-}
-
-static uint32_t get_u32(const uint8_t* data)
-{
-    return static_cast<uint32_t>(data[0]) | (static_cast<uint32_t>(data[1]) << 8) |
-           (static_cast<uint32_t>(data[2]) << 16) | (static_cast<uint32_t>(data[3]) << 24);
-}
-
 static size_t info_size(const NetDeviceInfo* info)
 {
     return 1 + name_length(info->name) + 1 + 4 + 4 + 2 + info->record_size + 2 + info->signature_size;
@@ -160,15 +135,15 @@ static size_t write_info(uint8_t* out, const NetDeviceInfo* info)
     size_t at = write_name(out, info->name);
     out[at] = static_cast<uint8_t>(info->kind);
     at += 1;
-    put_u32(out + at, info->offers);
+    net_wire_store_u32(out + at, info->offers);
     at += 4;
-    put_u32(out + at, info->uses);
+    net_wire_store_u32(out + at, info->uses);
     at += 4;
-    put_u16(out + at, info->record_size);
+    net_wire_store_u16(out + at, info->record_size);
     at += 2;
     std::memcpy(out + at, info->record, info->record_size);
     at += info->record_size;
-    put_u16(out + at, info->signature_size);
+    net_wire_store_u16(out + at, info->signature_size);
     at += 2;
     std::memcpy(out + at, info->signature, info->signature_size);
     at += info->signature_size;
@@ -199,15 +174,15 @@ static bool read_info(const uint8_t* data, size_t size, NetDeviceInfo* info)
     }
     info->kind = static_cast<NetAppKind>(data[at]);
     at += 1;
-    info->offers = get_u32(data + at);
+    info->offers = net_wire_load_u32(data + at);
     at += 4;
-    info->uses = get_u32(data + at);
+    info->uses = net_wire_load_u32(data + at);
     at += 4;
     if ((info->offers & ~NET_CAPS_ALL) != 0 || (info->uses & ~NET_CAPS_ALL) != 0)
     {
         return false;
     }
-    info->record_size = get_u16(data + at);
+    info->record_size = net_wire_load_u16(data + at);
     at += 2;
     if (info->record_size > NET_BUILD_RECORD_MAX || size < at + info->record_size + 2)
     {
@@ -215,7 +190,7 @@ static bool read_info(const uint8_t* data, size_t size, NetDeviceInfo* info)
     }
     std::memcpy(info->record, data + at, info->record_size);
     at += info->record_size;
-    info->signature_size = get_u16(data + at);
+    info->signature_size = net_wire_load_u16(data + at);
     at += 2;
     if (info->signature_size > NET_BUILD_SIGNATURE_MAX || size != at + info->signature_size)
     {
@@ -275,7 +250,7 @@ size_t net_message_write_welcome(uint8_t* out, size_t capacity, NetCaps caps, co
         return 0;
     }
     out[0] = static_cast<uint8_t>(NetMessage::welcome);
-    put_u32(out + 1, caps);
+    net_wire_store_u32(out + 1, caps);
     return 5 + write_info(out + 5, host);
 }
 
@@ -285,7 +260,7 @@ bool net_message_read_welcome(const uint8_t* data, size_t size, NetCaps* caps, N
     {
         return false;
     }
-    uint32_t value = get_u32(data + 1);
+    uint32_t value = net_wire_load_u32(data + 1);
     if ((value & ~NET_CAPS_ALL) != 0)
     {
         return false;
@@ -429,7 +404,7 @@ size_t net_message_write_grant(uint8_t* out, size_t capacity, NetCaps caps)
         return 0;
     }
     out[0] = static_cast<uint8_t>(NetMessage::grant);
-    put_u32(out + 1, caps);
+    net_wire_store_u32(out + 1, caps);
     return 5;
 }
 
@@ -439,7 +414,7 @@ bool net_message_read_grant(const uint8_t* data, size_t size, NetCaps* caps)
     {
         return false;
     }
-    uint32_t value = get_u32(data + 1);
+    uint32_t value = net_wire_load_u32(data + 1);
     if ((value & ~NET_CAPS_ALL) != 0)
     {
         return false;

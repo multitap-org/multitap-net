@@ -12,6 +12,7 @@
 #include "host_log.h"
 #include "net_memory.h"
 #include "net_rtc.h"
+#include "net_wire.h"
 
 // ENet's own global setup is process-wide; we count our users of it.
 static uint32_t g_init_count = 0;
@@ -414,20 +415,6 @@ constexpr size_t  HOST_FRAME_SIZE = 16;
 constexpr uint8_t HOST_FRAME_PING = 2;
 constexpr uint8_t HOST_FRAME_PONG = 3;
 
-static void put_u32(uint8_t* out, uint32_t value)
-{
-    out[0] = static_cast<uint8_t>(value);
-    out[1] = static_cast<uint8_t>(value >> 8);
-    out[2] = static_cast<uint8_t>(value >> 16);
-    out[3] = static_cast<uint8_t>(value >> 24);
-}
-
-static uint32_t get_u32(const uint8_t* in)
-{
-    return static_cast<uint32_t>(in[0]) | (static_cast<uint32_t>(in[1]) << 8) | (static_cast<uint32_t>(in[2]) << 16) |
-           (static_cast<uint32_t>(in[3]) << 24);
-}
-
 static uint32_t clock_ms(double now)
 {
     return static_cast<uint32_t>(static_cast<uint64_t>(now * 1000.0) & 0xFFFFFFFFu);
@@ -436,8 +423,8 @@ static uint32_t clock_ms(double now)
 static void send_host_frame(NetHost* host, uint32_t index, uint8_t type, uint32_t seq, uint32_t time_ms)
 {
     uint8_t frame[HOST_FRAME_SIZE] = {'M', 'T', 'H', type};
-    put_u32(&frame[8], seq);
-    put_u32(&frame[12], time_ms);
+    net_wire_store_u32(&frame[8], seq);
+    net_wire_store_u32(&frame[12], time_ms);
     net_rtc_send(host->rtc, index, NetChannel::input, frame, sizeof(frame));
 }
 
@@ -450,8 +437,8 @@ static bool take_host_frame(NetHost* host, uint32_t slot, const uint8_t* data, s
         return false;
     }
     NetHostSlot* peer = &host->slots[slot];
-    uint32_t seq = get_u32(&data[8]);
-    uint32_t time_ms = get_u32(&data[12]);
+    uint32_t seq = net_wire_load_u32(&data[8]);
+    uint32_t time_ms = net_wire_load_u32(&data[12]);
     if (data[3] == HOST_FRAME_BYE)
     {
         host->rtc_byes_received++;
