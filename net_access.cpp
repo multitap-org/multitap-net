@@ -866,6 +866,94 @@ static bool on_authorized_control(NetAccess* access, uint32_t index, const NetSe
     return false;   // the caller reports it as a message
 }
 
+// on_message for a guest: every path returns.
+static bool on_guest_message(NetAccess* access, uint32_t index, const NetSessionEvent* session_event,
+                             NetAccessEvent* event)
+{
+    NetAccessPeer* peer = &access->peers[index];
+    if (peer->guest_leaving ||
+        !guest_may_send(access, session_event->channel, session_event->data, session_event->size))
+    {
+        access->dropped_by_access++;
+        return false;
+    }
+    event->type = NetAccessEventType::message;
+    event->caps = NET_CAP_STREAM;
+    event->guest = true;
+    event->guest_level = access->guest_level;
+    event->peer = index;
+    event->device = -1;
+    event->address = session_event->address;
+    event->channel = session_event->channel;
+    event->data = session_event->data;
+    event->size = session_event->size;
+    return true;
+}
+
+// on_message for a paired device that is authorized: every path returns.
+static bool on_authorized_message(NetAccess* access, uint32_t index, const NetSessionEvent* session_event,
+                                  NetAccessEvent* event)
+{
+    NetAccessPeer* peer = &access->peers[index];
+    // Every channel is gated here, by what a client legitimately sends on
+    // it (review 2026-11-29, access A1): a paired device must not reach,
+    // through a channel nobody checked, what its capabilities don't cover.
+    //   input:   pad and speed-test packets (types below NET_MESSAGE_FIRST_APP,
+    //            told apart from application messages by that first byte),
+    //            GAMEPAD. An application message here (share requests ...)
+    //            belongs on control: dropped.
+    //   stream:  host -> client only; a client never sends on it: dropped.
+    //   files:   share chunks only: a SHARE type (net_message_required_cap
+    //            says SHARE for it), so only a device with SHARE.
+    //   control: below.
+    if (session_event->channel == NetChannel::input)
+    {
+        if ((effective_caps(access, peer) & NET_CAP_GAMEPAD) == 0 ||
+            net_message_type(session_event->data, session_event->size) >= NET_MESSAGE_FIRST_APP)
+        {
+            access->dropped_by_access++;
+            return false;
+        }
+    }
+    else if (session_event->channel == NetChannel::stream)
+    {
+        access->dropped_by_access++;
+        return false;
+    }
+    else if (session_event->channel == NetChannel::files)
+    {
+        uint8_t type = net_message_type(session_event->data, session_event->size);
+        if (type < NET_MESSAGE_FIRST_SHARE || !net_caps_allow(effective_caps(access, peer), type))
+        {
+            access->dropped_by_access++;
+            return false;
+        }
+    }
+    if (session_event->channel == NetChannel::control)
+    {
+        uint8_t type = net_message_type(session_event->data, session_event->size);
+        if (on_authorized_control(access, index, session_event, event))
+        {
+            return true;
+        }
+        if (type < NET_MESSAGE_FIRST_APP || !net_caps_allow(effective_caps(access, peer), type) ||
+            peer->state != NetAccessPeerState::authorized)
+        {
+            return false;
+        }
+    }
+    event->type = NetAccessEventType::message;
+    event->caps = effective_caps(access, peer);
+    event->peer = index;
+    event->device = peer->device;
+    std::memcpy(event->key, peer->key, NET_KEY_SIZE);
+    event->address = session_event->address;
+    event->channel = session_event->channel;
+    event->data = session_event->data;
+    event->size = session_event->size;
+    return true;
+}
+
 static bool on_message(NetAccess* access, const NetSessionEvent* session_event, NetAccessEvent* event)
 {
     uint32_t index = session_event->peer;
@@ -877,83 +965,11 @@ static bool on_message(NetAccess* access, const NetSessionEvent* session_event, 
     bool filled = false;
     if (peer->state == NetAccessPeerState::authorized)
     {
-        // Every channel is gated here, by what a client legitimately sends on
-        // it (review 2026-11-29, access A1): a paired device must not reach,
-        // through a channel nobody checked, what its capabilities don't cover.
-        //   input:   pad and speed-test packets (types below NET_MESSAGE_FIRST_APP,
-        //            told apart from application messages by that first byte),
-        //            GAMEPAD. An application message here (share requests ...)
-        //            belongs on control: dropped.
-        //   stream:  host -> client only; a client never sends on it: dropped.
-        //   files:   share chunks only: a SHARE type (net_message_required_cap
-        //            says SHARE for it), so only a device with SHARE.
-        //   control: below.
-        if (session_event->channel == NetChannel::input)
-        {
-            if ((effective_caps(access, peer) & NET_CAP_GAMEPAD) == 0 ||
-                net_message_type(session_event->data, session_event->size) >= NET_MESSAGE_FIRST_APP)
-            {
-                access->dropped_by_access++;
-                return false;
-            }
-        }
-        else if (session_event->channel == NetChannel::stream)
-        {
-            access->dropped_by_access++;
-            return false;
-        }
-        else if (session_event->channel == NetChannel::files)
-        {
-            uint8_t type = net_message_type(session_event->data, session_event->size);
-            if (type < NET_MESSAGE_FIRST_SHARE || !net_caps_allow(effective_caps(access, peer), type))
-            {
-                access->dropped_by_access++;
-                return false;
-            }
-        }
-        if (session_event->channel == NetChannel::control)
-        {
-            uint8_t type = net_message_type(session_event->data, session_event->size);
-            if (on_authorized_control(access, index, session_event, event))
-            {
-                return true;
-            }
-            if (type < NET_MESSAGE_FIRST_APP || !net_caps_allow(effective_caps(access, peer), type) ||
-                peer->state != NetAccessPeerState::authorized)
-            {
-                return false;
-            }
-        }
-        event->type = NetAccessEventType::message;
-        event->caps = effective_caps(access, peer);
-        event->peer = index;
-        event->device = peer->device;
-        std::memcpy(event->key, peer->key, NET_KEY_SIZE);
-        event->address = session_event->address;
-        event->channel = session_event->channel;
-        event->data = session_event->data;
-        event->size = session_event->size;
-        return true;
+        return on_authorized_message(access, index, session_event, event);
     }
     if (peer->state == NetAccessPeerState::guest)
     {
-        if (peer->guest_leaving ||
-            !guest_may_send(access, session_event->channel, session_event->data, session_event->size))
-        {
-            access->dropped_by_access++;
-            return false;
-        }
-        event->type = NetAccessEventType::message;
-        event->caps = NET_CAP_STREAM;
-        event->guest = true;
-        event->guest_level = access->guest_level;
-        event->peer = index;
-        event->device = -1;
-        event->address = session_event->address;
-        event->channel = session_event->channel;
-        event->data = session_event->data;
-        event->size = session_event->size;
-        return true;
+        return on_guest_message(access, index, session_event, event);
     }
     if (session_event->channel != NetChannel::control)
     {
