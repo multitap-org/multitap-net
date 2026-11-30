@@ -174,6 +174,9 @@ struct NetHost
 bool net_init();
 void net_shutdown();
 
+// Seconds on a steady clock (for network timers).
+double net_seconds();
+
 // `port` 0 = any free port (tests). `name` is cut to NET_DISCOVERY_MAX_NAME bytes.
 bool net_host_create_listener(NetHost* host, uint16_t port, const char* name);
 bool net_host_create_client(NetHost* host);

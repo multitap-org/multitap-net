@@ -1,17 +1,10 @@
 #include "net_session.h"
 
-#include <chrono>
 #include <cstdio>
 #include <cstring>
 
 #include "host_log.h"
 #include "monocypher.h"
-
-double net_seconds()
-{
-    std::chrono::steady_clock::duration since = std::chrono::steady_clock::now().time_since_epoch();
-    return std::chrono::duration<double>(since).count();
-}
 
 static void buffers_create(NetSession* session)
 {

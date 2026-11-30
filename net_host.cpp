@@ -392,7 +392,7 @@ static bool take_beacon(NetHost* host, NetEvent* event)
 }
 
 // Seconds on a steady clock (net_rtc's connect timeout).
-static double net_host_clock()
+double net_seconds()
 {
     std::chrono::steady_clock::duration since = std::chrono::steady_clock::now().time_since_epoch();
     return std::chrono::duration<double>(since).count();
@@ -526,7 +526,7 @@ static bool poll_rtc(NetHost* host, NetEvent* event)
     {
         return false;
     }
-    double now = net_host_clock();
+    double now = net_seconds();
     tend_rtc_peers(host, now);
     NetRtcEvent rtc_event;
     while (net_rtc_poll(host->rtc, &rtc_event, now))
@@ -889,7 +889,7 @@ void net_host_disconnect(NetHost* host, uint32_t peer)
         NetHostSlot* slot = &host->slots[peer];
         if (slot->closing_at < 0.0)
         {
-            double now = net_host_clock();
+            double now = net_seconds();
             send_host_frame(host, slot->index, HOST_FRAME_BYE, 0, clock_ms(now));
             send_host_frame(host, slot->index, HOST_FRAME_BYE, 0, clock_ms(now));
             slot->closing_at = now + NET_HOST_BYE_SECONDS;
