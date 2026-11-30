@@ -1,8 +1,43 @@
+// One peer's encrypted link: finishing, failing and wiping it, the Noise
+// handshake on the control channel, then opening and sealing the payloads
+// of every channel.
+
 #include "net_link.h"
 
 #include <cstring>
 
 #include "net_wire.h"
+
+// --- finishing, failing and wiping a link -----------------------------------
+
+// The handshake just finished: keep what the session needs, then split.
+static void link_ready(NetLink* link)
+{
+    std::memcpy(link->remote_key, link->noise.rs, NET_KEY_SIZE);
+    std::memcpy(link->handshake_hash, link->noise.h, NET_HASH_SIZE);
+    net_noise_split(&link->noise, &link->send, &link->receive);
+    net_noise_wipe(&link->noise);
+    link->state = NetLinkState::ready;
+}
+
+void net_link_wipe(NetLink* link)
+{
+    net_noise_wipe(&link->noise);
+    net_cipher_wipe(&link->send);
+    net_cipher_wipe(&link->receive);
+    link->state = NetLinkState::failed;
+}
+
+static NetLinkReceive link_fail(NetLink* link)
+{
+    link->state = NetLinkState::failed;
+    net_noise_wipe(&link->noise);
+    net_cipher_wipe(&link->send);
+    net_cipher_wipe(&link->receive);
+    return NetLinkReceive::failed;
+}
+
+// --- the handshake ----------------------------------------------------------
 
 void net_link_init(NetLink* link, NetNoiseRole role, const NetKeypair* identity)
 {
@@ -15,25 +50,6 @@ void net_link_init(NetLink* link, NetNoiseRole role, const NetKeypair* identity)
         prologue[i] = static_cast<uint8_t>(NET_LINK_PROLOGUE[i]);
     }
     net_noise_init(&link->noise, role, identity, prologue, prologue_size);
-}
-
-static NetLinkReceive link_fail(NetLink* link)
-{
-    link->state = NetLinkState::failed;
-    net_noise_wipe(&link->noise);
-    net_cipher_wipe(&link->send);
-    net_cipher_wipe(&link->receive);
-    return NetLinkReceive::failed;
-}
-
-// The handshake just finished: keep what the session needs, then split.
-static void link_ready(NetLink* link)
-{
-    std::memcpy(link->remote_key, link->noise.rs, NET_KEY_SIZE);
-    std::memcpy(link->handshake_hash, link->noise.h, NET_HASH_SIZE);
-    net_noise_split(&link->noise, &link->send, &link->receive);
-    net_noise_wipe(&link->noise);
-    link->state = NetLinkState::ready;
 }
 
 bool net_link_start(NetLink* link, uint8_t* out, size_t capacity, size_t* out_size)
@@ -90,6 +106,8 @@ NetLinkReceive net_link_receive_control(NetLink* link, const uint8_t* data, size
     }
     return NetLinkReceive::handshake;
 }
+
+// --- payloads: opening and sealing ------------------------------------------
 
 bool net_link_open_unreliable(NetLink* link, NetChannel channel, const uint8_t* data, size_t size, uint8_t* payload,
                               size_t capacity, size_t* payload_size)
@@ -152,12 +170,4 @@ bool net_link_seal(NetLink* link, NetChannel channel, const uint8_t* data, size_
     net_cipher_encrypt_at(&link->send, nonce, nullptr, 0, data, size, out + NET_LINK_INPUT_HEADER_SIZE);
     *out_size = NET_LINK_INPUT_HEADER_SIZE + size + NET_MAC_SIZE;
     return true;
-}
-
-void net_link_wipe(NetLink* link)
-{
-    net_noise_wipe(&link->noise);
-    net_cipher_wipe(&link->send);
-    net_cipher_wipe(&link->receive);
-    link->state = NetLinkState::failed;
 }
