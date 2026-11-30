@@ -1,3 +1,7 @@
+// Signaling through the beacon's WebSocket: the beacon's names, the socket, the
+// host's rooms, the client's starts, the sealed blobs that go out and come in,
+// then the update that drives it and the status.
+
 #include "net_signal.h"
 
 #include <cstring>
@@ -7,6 +11,8 @@
 #include "host_log.h"
 #include "net_beacon.h"
 #include "net_random.h"
+
+// --- beacon names -----------------------------------------------------------
 
 // Who sealed a blob, in its associated data: a blob can't be sent back to
 // the side that made it.
@@ -56,6 +62,8 @@ std::string net_signal_stun(const char* beacon)
     return "stun:" + name + ":55430";
 }
 
+// --- the socket -------------------------------------------------------------
+
 static void close_socket(NetSignal* signal)
 {
     net_rtc_socket_close(signal->socket);
@@ -68,14 +76,45 @@ static void close_socket(NetSignal* signal)
     }
 }
 
-void net_signal_stop(NetSignal* signal)
+static bool send_message(NetSignal* signal, const BeaconSignalingMessage* message)
 {
-    close_socket(signal);
-    signal->url.clear();
-    signal->rooms.clear();
-    signal->failure = NetSignalFailure::none;
-    signal->patient = false;
+    uint32_t size = beacon_signaling_encode(message, signal->out, sizeof(signal->out));
+    return size > 0 && net_rtc_socket_send(signal->socket, signal->out, size);
 }
+
+static void join_all(NetSignal* signal)
+{
+    for (size_t i = 0; i < signal->rooms.size(); i++)
+    {
+        BeaconSignalingMessage join;
+        join.type = BeaconSignalingType::JOIN;
+        join.room = signal->rooms[i].room;
+        bool host = signal->role == NetSignalRole::host;
+        if (signal->rooms[i].guest)
+        {
+            join.role = host ? BeaconRole::GUEST_HOST : BeaconRole::GUEST;
+        }
+        else
+        {
+            join.role = host ? BeaconRole::HOST : BeaconRole::CLIENT;
+        }
+        send_message(signal, &join);
+    }
+}
+
+static NetSignalRoom* room_of(NetSignal* signal, const BeaconId* id)
+{
+    for (size_t i = 0; i < signal->rooms.size(); i++)
+    {
+        if (beacon_id_equal(&signal->rooms[i].room, id))
+        {
+            return &signal->rooms[i];
+        }
+    }
+    return nullptr;
+}
+
+// --- host rooms -------------------------------------------------------------
 
 void net_signal_host_start(NetSignal* signal, const char* url)
 {
@@ -102,8 +141,6 @@ static void keep_peer(const NetSignal* signal, NetSignalRoom* room)
         }
     }
 }
-
-static bool send_message(NetSignal* signal, const BeaconSignalingMessage* message);
 
 void net_signal_host_set_guest_room(NetSignal* signal, const BeaconId* room, const uint8_t* key)
 {
@@ -186,6 +223,17 @@ void net_signal_host_set_rooms(NetSignal* signal, const NetKeypair* own, const u
     signal->next_join = 0.0;   // joined again at the next update (new rooms at once)
 }
 
+// --- client -----------------------------------------------------------------
+
+void net_signal_stop(NetSignal* signal)
+{
+    close_socket(signal);
+    signal->url.clear();
+    signal->rooms.clear();
+    signal->failure = NetSignalFailure::none;
+    signal->patient = false;
+}
+
 bool net_signal_client_start(NetSignal* signal, const char* url, const NetKeypair* own, const uint8_t* host_key,
                              double now)
 {
@@ -237,43 +285,12 @@ bool net_signal_client_start_guest(NetSignal* signal, const char* url, const Bea
     return signal->socket != nullptr;
 }
 
-static bool send_message(NetSignal* signal, const BeaconSignalingMessage* message)
+uint32_t net_signal_client_peer(const NetSignal* signal)
 {
-    uint32_t size = beacon_signaling_encode(message, signal->out, sizeof(signal->out));
-    return size > 0 && net_rtc_socket_send(signal->socket, signal->out, size);
+    return signal->rooms.empty() ? NET_NO_PEER : signal->rooms[0].peer;
 }
 
-static void join_all(NetSignal* signal)
-{
-    for (size_t i = 0; i < signal->rooms.size(); i++)
-    {
-        BeaconSignalingMessage join;
-        join.type = BeaconSignalingType::JOIN;
-        join.room = signal->rooms[i].room;
-        bool host = signal->role == NetSignalRole::host;
-        if (signal->rooms[i].guest)
-        {
-            join.role = host ? BeaconRole::GUEST_HOST : BeaconRole::GUEST;
-        }
-        else
-        {
-            join.role = host ? BeaconRole::HOST : BeaconRole::CLIENT;
-        }
-        send_message(signal, &join);
-    }
-}
-
-static NetSignalRoom* room_of(NetSignal* signal, const BeaconId* id)
-{
-    for (size_t i = 0; i < signal->rooms.size(); i++)
-    {
-        if (beacon_id_equal(&signal->rooms[i].room, id))
-        {
-            return &signal->rooms[i];
-        }
-    }
-    return nullptr;
-}
+// --- outgoing ---------------------------------------------------------------
 
 // Seals `size` bytes of `blob` for the other side of `room` and sends it
 // (on a host's guest room: to guest `guest`).
@@ -343,6 +360,8 @@ void net_signal_peer_gone(NetSignal* signal, uint32_t peer)
         }
     }
 }
+
+// --- incoming ---------------------------------------------------------------
 
 // An offer starts a new connection on the host (a client that came back
 // offers again: the old peer, if any, times out on its own).
@@ -487,6 +506,8 @@ static void on_message(NetSignal* signal, NetSession* session, const uint8_t* da
     }
 }
 
+// --- update and status ------------------------------------------------------
+
 void net_signal_update(NetSignal* signal, NetSession* session, double now)
 {
     if (signal->url.empty())
@@ -583,11 +604,6 @@ bool net_signal_rooms_joined(const NetSignal* signal)
         }
     }
     return true;
-}
-
-uint32_t net_signal_client_peer(const NetSignal* signal)
-{
-    return signal->rooms.empty() ? NET_NO_PEER : signal->rooms[0].peer;
 }
 
 bool net_signal_guest_room_joined(const NetSignal* signal)
