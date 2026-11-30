@@ -493,9 +493,7 @@ bool net_share_host_handle(NetShareHost* share, NetAccess* access, const NetAcce
     {
         peer_drop_jobs(share, event->peer);
     }
-    if (event->type != NetAccessEventType::message || event->size == 0 ||
-        event->data[0] < static_cast<uint8_t>(NetShareMessage::list_request) ||
-        event->data[0] > static_cast<uint8_t>(NetShareMessage::cancel))
+    if (event->type != NetAccessEventType::message || event->size == 0 || !net_share_is_message(event->data[0]))
     {
         return false;
     }
