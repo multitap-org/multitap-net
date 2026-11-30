@@ -707,13 +707,3 @@ void net_share_host_peer_closed(NetShareHost* share, uint32_t peer)
         net_share_engine_cancel(&copy->engine);
     }
 }
-
-void net_share_host_progress(NetShareHost* share, uint32_t peer, NetShareProgress* progress)
-{
-    *progress = {};
-    NetShareHostCopy* copy = copy_of(share, peer);
-    if (copy != nullptr)
-    {
-        net_share_engine_progress(&copy->engine, progress);
-    }
-}

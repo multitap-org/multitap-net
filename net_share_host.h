@@ -165,7 +165,3 @@ void net_share_host_pump(NetShareHost* share, NetAccess* access, bool streaming)
 // The peer left: its copy stops (a put keeps its part file to resume) and
 // its waiting requests are dropped; the worker's result for them is thrown away.
 void net_share_host_peer_closed(NetShareHost* share, uint32_t peer);
-
-// For the frontend (SETTINGS > NETWORK could show it): the copy running for
-// `peer` (progress->id 0 when none).
-void net_share_host_progress(NetShareHost* share, uint32_t peer, NetShareProgress* progress);

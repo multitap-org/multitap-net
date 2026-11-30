@@ -217,6 +217,20 @@ static bool copy_taken_by(const NetShareHost* host, uint32_t peer)
     return false;
 }
 
+// The progress of the copy running for `peer` (progress->id 0 when none).
+static void copy_progress(NetShareHost* host, uint32_t peer, NetShareProgress* progress)
+{
+    *progress = {};
+    for (uint32_t i = 0; i < NET_SHARE_HOST_MAX_COPIES; i++)
+    {
+        if (host->copies[i].peer == peer && peer != NET_NO_PEER)
+        {
+            net_share_engine_progress(&host->copies[i].engine, progress);
+            return;
+        }
+    }
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2)
@@ -661,7 +675,7 @@ int main(int argc, char** argv)
     put_event.channel = NetChannel::control;   // chunks belong on files
     net_share_host_handle(&share_host, &share_access, &put_event);
     NetShareProgress share_progress;
-    net_share_host_progress(&share_host, 4, &share_progress);
+    copy_progress(&share_host, 4, &share_progress);
     check(share_progress.done == 0, "a chunk on the wrong channel isn't written");
     // The device loses SHARE (this NetAccess has no authorized peer: caps 0):
     // the next pump cancels its copy, and the engine's thread ends it soon
@@ -669,7 +683,7 @@ int main(int argc, char** argv)
     for (uint32_t round = 0; round < 100; round++)
     {
         net_share_host_pump(&share_host, &share_access, false);
-        net_share_host_progress(&share_host, 4, &share_progress);
+        copy_progress(&share_host, 4, &share_progress);
         if (share_progress.id == 0)
         {
             break;
