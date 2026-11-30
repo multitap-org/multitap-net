@@ -1,3 +1,7 @@
+// Pairing's messages and what goes into them: the labels, the 9-digit codes,
+// CPace's inputs, device names and device info, the capability each message
+// type needs, then every message's writer and reader.
+
 #include "net_pairing.h"
 
 #include <cstring>
@@ -6,11 +10,15 @@
 #include "net_random.h"
 #include "net_wire.h"
 
+// --- labels -----------------------------------------------------------------
+
 static constexpr uint8_t CI_LABEL[15] = {'m', 'u', 'l', 't', 'i', 't', 'a', 'p', '-', 'p', 'a', 'i', 'r', ' ', '3'};
 static constexpr uint8_t CONFIRM_HOST[18] = {'m', 'u', 'l', 't', 'i', 't', 'a', 'p', ' ',
                                              'p', 'a', 'i', 'r', ' ', 'h', 'o', 's', 't'};
 static constexpr uint8_t CONFIRM_CLIENT[20] = {'m', 'u', 'l', 't', 'i', 't', 'a', 'p', ' ', 'p',
                                                'a', 'i', 'r', ' ', 'c', 'l', 'i', 'e', 'n', 't'};
+
+// --- codes ------------------------------------------------------------------
 
 bool net_pair_code_generate(char* code)
 {
@@ -61,6 +69,8 @@ void net_pair_code_bytes(const char* code, uint8_t* prs)
     }
 }
 
+// --- CPace inputs -----------------------------------------------------------
+
 void net_pair_ci(const uint8_t* client_key, const uint8_t* host_key, uint8_t* ci)
 {
     // Fixed sizes, so plain concatenation is unambiguous.
@@ -83,12 +93,7 @@ void net_pair_confirm(const uint8_t* isk, bool from_host, uint8_t* confirm)
     }
 }
 
-uint8_t net_message_type(const uint8_t* data, size_t size)
-{
-    return size > 0 ? data[0] : 0;
-}
-
-// --- names: length byte + UTF-8, cut at a character boundary ---------------
+// --- names: length byte + UTF-8, cut at a character boundary ----------------
 
 static size_t name_length(const char* name)
 {
@@ -123,6 +128,8 @@ void net_device_info_set_name(NetDeviceInfo* info, const char* name)
     std::memcpy(info->name, cleaned.c_str(), length);
     info->name[length] = '\0';
 }
+
+// --- device info ------------------------------------------------------------
 
 static size_t info_size(const NetDeviceInfo* info)
 {
@@ -204,7 +211,7 @@ bool net_pair_build_signed(NetVerifyBuildFn verify, void* user, const NetDeviceI
     return verify != nullptr && info->record_size > 0 && verify(user, info);
 }
 
-// --- messages ---------------------------------------------------------------
+// --- capabilities by message type -------------------------------------------
 
 NetCaps net_message_required_cap(uint8_t type)
 {
@@ -230,6 +237,23 @@ NetCaps net_message_required_cap(uint8_t type)
 bool net_caps_allow(NetCaps have, uint8_t type)
 {
     return (have & net_message_required_cap(type)) != 0;
+}
+
+// --- messages ---------------------------------------------------------------
+
+uint8_t net_message_type(const uint8_t* data, size_t size)
+{
+    return size > 0 ? data[0] : 0;
+}
+
+static size_t write_type_only(uint8_t* out, size_t capacity, NetMessage type)
+{
+    if (capacity < 1)
+    {
+        return 0;
+    }
+    out[0] = static_cast<uint8_t>(type);
+    return 1;
 }
 
 size_t net_message_write_hello(uint8_t* out, size_t capacity, const NetDeviceInfo* info)
@@ -292,16 +316,6 @@ bool net_message_read_pairing_needed(const uint8_t* data, size_t size, bool* ope
     }
     *open = data[1] == 1;
     return read_info(data + 2, size - 2, host);
-}
-
-static size_t write_type_only(uint8_t* out, size_t capacity, NetMessage type)
-{
-    if (capacity < 1)
-    {
-        return 0;
-    }
-    out[0] = static_cast<uint8_t>(type);
-    return 1;
 }
 
 size_t net_message_write_pair_ask(uint8_t* out, size_t capacity)
