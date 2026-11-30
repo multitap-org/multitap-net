@@ -102,6 +102,10 @@ void net_share_client_cancel(NetShareClient* client);
 // A message from the host: true if it was piccolo-share's.
 bool net_share_client_handle(NetShareClient* client, const uint8_t* data, size_t size);
 
+// The channel a share message of this type goes on: chunks on files, every
+// other message on control (the host's side uses this too).
+NetChannel net_share_channel(uint8_t type);
+
 // The next message to send (0 = nothing now) and its channel. Chunks only
 // with `may_send` (little in flight, nobody streaming). Call until 0.
 size_t net_share_client_take(NetShareClient* client, bool may_send, uint8_t* out, size_t capacity,

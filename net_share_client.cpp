@@ -303,6 +303,11 @@ bool net_share_client_handle(NetShareClient* client, const uint8_t* data, size_t
     return true;
 }
 
+NetChannel net_share_channel(uint8_t type)
+{
+    return type == static_cast<uint8_t>(NetShareMessage::chunk) ? NetChannel::files : NetChannel::control;
+}
+
 size_t net_share_client_take(NetShareClient* client, bool may_send, uint8_t* out, size_t capacity,
                              NetChannel* channel)
 {
@@ -342,10 +347,7 @@ size_t net_share_client_take(NetShareClient* client, bool may_send, uint8_t* out
     size_t size = net_share_engine_take(&client->engine, may_send, out, capacity);
     if (size > 0)
     {
-        if (out[0] == static_cast<uint8_t>(NetShareMessage::chunk))
-        {
-            *channel = NetChannel::files;
-        }
+        *channel = net_share_channel(out[0]);
         return size;
     }
     NetShareProgress progress;
