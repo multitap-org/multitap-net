@@ -378,6 +378,34 @@ static bool unseal(NetSignal* signal, const NetSignalRoom* room, uint8_t from, c
     return crypto_aead_unlock(signal->plain, sealed + 24, room->key, sealed, &from, 1, sealed + 40, *plain_size) == 0;
 }
 
+// An offer whose nonce we took before is a replay: true. Otherwise the nonce
+// is remembered (the oldest of NET_SIGNAL_SEEN_OFFERS goes).
+static bool offer_replayed(NetSignal* signal, const uint8_t* nonce)
+{
+    for (uint32_t i = 0; i < signal->seen_count; i++)
+    {
+        if (std::memcmp(signal->seen_offers[i], nonce, 24) == 0)
+        {
+            return true;
+        }
+    }
+    std::memcpy(signal->seen_offers[signal->seen_next], nonce, 24);
+    signal->seen_next = (signal->seen_next + 1) % NET_SIGNAL_SEEN_OFFERS;
+    signal->seen_count = signal->seen_count < NET_SIGNAL_SEEN_OFFERS ? signal->seen_count + 1 : signal->seen_count;
+    return false;
+}
+
+// A new offer for a room (or guest) whose last peer never came up: that
+// attempt is over (closed) and the new one takes its place. A peer that came
+// up stays until it closes or times out (a client that came back).
+static void replace_waiting_peer(NetSession* session, uint32_t peer)
+{
+    if (peer < NET_MAX_PEERS && !session->peers[peer].secured_reported)
+    {
+        net_session_close(session, peer);
+    }
+}
+
 // A guest's blob in the host's guest room: an offer starts its peer.
 static void on_guest_signal(NetSignal* signal, NetSession* session, NetSignalRoom* room, uint32_t guest,
                             const uint8_t* sealed, size_t size)
@@ -393,6 +421,16 @@ static void on_guest_signal(NetSignal* signal, NetSession* session, NetSignalRoo
     }
     if (is_offer(signal->plain, plain_size))
     {
+        if (offer_replayed(signal, sealed))
+        {
+            host_log(LogLevel::warning, "Network: a guest's WebRTC offer came again (replayed): dropped");
+            return;
+        }
+        if (room->guest_peers[guest] != NET_NO_PEER)
+        {
+            replace_waiting_peer(session, room->guest_peers[guest]);
+            room->guest_peers[guest] = NET_NO_PEER;
+        }
         uint32_t peer = NET_NO_PEER;
         if (!net_session_rtc_accept(session, &peer))
         {
@@ -417,6 +455,16 @@ static void on_signal(NetSignal* signal, NetSession* session, NetSignalRoom* roo
     }
     if (signal->role == NetSignalRole::host && is_offer(signal->plain, plain_size))
     {
+        if (offer_replayed(signal, sealed))
+        {
+            host_log(LogLevel::warning, "Network: a WebRTC offer came again (replayed): dropped");
+            return;
+        }
+        if (room->peer != NET_NO_PEER)
+        {
+            replace_waiting_peer(session, room->peer);
+            room->peer = NET_NO_PEER;
+        }
         uint32_t peer = NET_NO_PEER;
         if (!net_session_rtc_accept(session, &peer))
         {
@@ -431,7 +479,7 @@ static void on_signal(NetSignal* signal, NetSession* session, NetSignalRoom* roo
     }
 }
 
-static void on_message(NetSignal* signal, NetSession* session, const uint8_t* data, size_t size)
+void net_signal_receive(NetSignal* signal, NetSession* session, const uint8_t* data, size_t size)
 {
     BeaconSignalingMessage message;
     if (!beacon_signaling_decode(data, size, &message))
@@ -551,7 +599,7 @@ void net_signal_update(NetSignal* signal, NetSession* session, double now)
         }
         else if (event == NetRtcSocketEvent::message)
         {
-            on_message(signal, session, data, size);
+            net_signal_receive(signal, session, data, size);
         }
         else
         {

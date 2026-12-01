@@ -320,7 +320,7 @@ if(MULTITAP_BUILD_TESTS)
     # channels connect, Noise runs on them; then host_offline and unreachable.
     if(MULTITAP_HAVE_RTC AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         multitap_net_add_test(multitap_net_signal tests/net_signal_test.cpp "net signal: all checks passed"
-                              ARGS $<TARGET_FILE:beacon> "${CMAKE_CURRENT_BINARY_DIR}/net_signal_test")
+                              LINK multitap_dep_monocypher ARGS $<TARGET_FILE:beacon> "${CMAKE_CURRENT_BINARY_DIR}/net_signal_test")
         add_dependencies(multitap_net_signal_test beacon)
     endif()
 
