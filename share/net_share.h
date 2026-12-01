@@ -37,6 +37,12 @@
 //   receiver        result          id u32 | status u8               (ok: checked and in place)
 //   either          cancel          id u32
 //
+// While the host holds a get back on purpose (it plays remotely, so its
+// chunks wait), it repeats that get's get_ready (ok) every NET_SHARE_HOLD_PING
+// seconds (net_share_host.h): the device knows the copy is held, not stuck,
+// and doesn't time it out. A device ignores a get_ready for a copy that runs
+// otherwise.
+//
 // The file manager (Andrés, 2026-12-01: TOOLS > FILE MANAGER) changes the
 // host's shared folders in place, with the same permission:
 //

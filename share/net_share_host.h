@@ -47,6 +47,14 @@ constexpr uint32_t NET_SHARE_HOST_MAX_COPIES = 4;         // devices copying at 
 // engine of one that went quiet.
 constexpr double NET_SHARE_HOST_IDLE_GRACE = 10.0;   // seconds
 
+// A get the host holds back on purpose (it plays remotely: `streaming` in
+// net_share_host_pump, so its chunks wait) is not idle on either side: the
+// host counts the hold as moving (net_share_engine_hold) and repeats the
+// copy's get_ready this often, which tells the device it's held (older
+// devices ignore a get_ready for a copy that runs). Well under
+// NET_SHARE_IDLE_TIMEOUT.
+constexpr double NET_SHARE_HOLD_PING = 15.0;   // seconds
+
 // Requests a peer may have waiting for the worker (queued, running, or done and
 // not yet sent), and all peers together. Over either, the request is answered
 // at once with `busy` (list_result / get_ready / put_ready: the device asks
@@ -61,6 +69,7 @@ struct NetShareHostCopy
     NetShareEngine engine;
     uint32_t       peer = NET_NO_PEER;   // whose copy runs on it, or whose get / put the worker is preparing
     bool           pending = false;      // taken for that get / put, its job not answered yet (the engine is idle)
+    double         held_ping = -1.0;     // net_seconds() of the last NET_SHARE_HOLD_PING (-1: not held)
 };
 
 enum class NetShareJobKind : uint8_t

@@ -193,8 +193,19 @@ static void handle_get_ready(NetShareClient* client, const uint8_t* data, size_t
     NetShareStatus status = NetShareStatus::failed;
     uint64_t file_size = 0;
     uint64_t mtime = 0;
-    if (!net_share_read_get_ready(data, size, &id, &status, &file_size, &mtime) ||
-        client->step != NetShareClientStep::asked || client->current.to_remote || id != client->current.id)
+    if (!net_share_read_get_ready(data, size, &id, &status, &file_size, &mtime) || client->current.to_remote ||
+        id != client->current.id)
+    {
+        return;
+    }
+    if (client->step == NetShareClientStep::copying)
+    {
+        // Again for the copy that runs: the host holds it back on purpose
+        // (it plays remotely; NET_SHARE_HOLD_PING): not idle.
+        net_share_engine_hold(&client->engine);
+        return;
+    }
+    if (client->step != NetShareClientStep::asked)
     {
         return;
     }

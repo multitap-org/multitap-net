@@ -1065,6 +1065,83 @@ static void test_client_disconnect_busy(Fixture* fixture)
     delete share_client;
 }
 
+// A get the host holds back while it plays remotely (copy-timeout-remote):
+// not idle on either side. The host counts the hold as moving and repeats
+// the get_ready (NET_SHARE_HOLD_PING); the device takes that repeat as "held,
+// not stuck" and its count starts again. A copy nobody holds still times out.
+static void test_held_copy(Fixture* fixture)
+{
+    // The host: streaming, its get's engine moves on every pump and the
+    // device is told (once per NET_SHARE_HOLD_PING).
+    NetShareHost held_host;
+    NetAccess held_access;
+    net_share_host_start(&held_host);
+    net_share_host_set_folders(&held_host, &fixture->paths);
+    fake_peer(&held_access, 0, 40);
+    check(request_get(&held_host, &held_access, 0, 40, 3, "roms/gba/Metroid Fusion.gba"), "held: a get is the share's");
+    NetShareProgress progress;
+    std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    do
+    {
+        net_share_host_pump(&held_host, &held_access, true);
+        copy_progress(&held_host, 0, &progress);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while (progress.role != NetShareRole::sender && std::chrono::steady_clock::now() < deadline);
+    check(progress.role == NetShareRole::sender && !progress.finished, "held: the get runs while the host streams");
+    NetShareHostCopy* copy = nullptr;
+    for (uint32_t i = 0; i < NET_SHARE_HOST_MAX_COPIES; i++)
+    {
+        copy = held_host.copies[i].peer == 0 ? &held_host.copies[i] : copy;
+    }
+    uint64_t activity_before = 0;
+    double ping = -1.0;
+    if (copy != nullptr)
+    {
+        {
+            std::lock_guard<std::mutex> guard(copy->engine.lock);
+            activity_before = copy->engine.activity;
+        }
+        ping = copy->held_ping;
+        net_share_host_pump(&held_host, &held_access, true);
+        std::lock_guard<std::mutex> guard(copy->engine.lock);
+        check(copy->engine.activity > activity_before, "held: each pump while streaming counts as moving");
+    }
+    check(copy != nullptr && ping >= 0.0 && copy->held_ping == ping,
+          "held: the device was told, and not again before NET_SHARE_HOLD_PING");
+    copy_progress(&held_host, 0, &progress);
+    check(!progress.finished, "held: nothing sent, nothing ended");
+    net_share_host_stop(&held_host);
+
+    // The device: the repeated get_ready restarts its count, so a hold longer
+    // than NET_SHARE_IDLE_TIMEOUT doesn't end the copy; once the repeats stop,
+    // it ends past the limit. (Its own take isn't called: the times are made up.)
+    NetShareClient* share_client = new NetShareClient();
+    net_share_client_start(share_client, &fixture->folders);
+    uint8_t wire[NET_LINK_MAX_PAYLOAD];
+    NetChannel wire_channel = NetChannel::control;
+    uint32_t id = net_share_client_copy(share_client, false, "roms/gba/Held.gba", "roms/held.gba", 10, 0, 0);
+    net_share_client_take(share_client, true, wire, sizeof(wire), &wire_channel);
+    size_t ready = net_share_write_get_ready(wire, sizeof(wire), id, NetShareStatus::ok, 10, 0);
+    net_share_client_handle(share_client, wire, ready);
+    check(share_client->step == NetShareClientStep::copying, "held device: copying");
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));   // its worker opens the part file
+    NetShareEngine* engine = &share_client->engine;
+    double now = 1000.0;
+    check(!net_share_engine_check_idle(engine, now, NET_SHARE_IDLE_TIMEOUT), "held device: the count starts");
+    for (int i = 0; i < 4; i++)   // four holds of most of the limit: well past it in all
+    {
+        now += NET_SHARE_IDLE_TIMEOUT - 1.0;
+        net_share_client_handle(share_client, wire, ready);   // the host's repeat
+        check(!net_share_engine_check_idle(engine, now, NET_SHARE_IDLE_TIMEOUT), "held device: still running");
+    }
+    check(share_client->step == NetShareClientStep::copying, "held device: the repeat starts nothing new");
+    check(net_share_engine_check_idle(engine, now + NET_SHARE_IDLE_TIMEOUT, NET_SHARE_IDLE_TIMEOUT),
+          "held device: no repeat for the limit: timed out");
+    net_share_client_disconnected(share_client);
+    net_share_client_stop(share_client);
+    delete share_client;
+}
+
 // The file manager (2026-12-01): rename, delete, new folder, on disk, through
 // the host's worker and through the client's queue. In roms/fm, a folder of
 // its own.
@@ -1243,6 +1320,7 @@ int main(int argc, char** argv)
     test_client_listed_size(&fixture);
     test_client_list_cap(&fixture);
     test_client_disconnect_busy(&fixture);
+    test_held_copy(&fixture);
     test_host_gate(&fixture);
     test_worker(&fixture);
     test_stop_in_worker(&fixture);

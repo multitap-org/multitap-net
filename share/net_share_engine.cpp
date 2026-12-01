@@ -586,6 +586,12 @@ bool net_share_engine_check_idle(NetShareEngine* engine, double now, double limi
     return true;
 }
 
+void net_share_engine_hold(NetShareEngine* engine)
+{
+    std::lock_guard<std::mutex> guard(engine->lock);
+    engine->activity++;
+}
+
 void net_share_engine_cancel(NetShareEngine* engine)
 {
     {

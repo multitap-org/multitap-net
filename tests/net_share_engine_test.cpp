@@ -8,7 +8,7 @@
 // fails the sender; chunks out of order are refused; empty files copy; a
 // copy where nothing moves for the idle limit ends `timed_out` on the side
 // that counts it, which then cancels the other (and anything moving restarts
-// the count).
+// the count, and so does a hold: net_share_engine_hold).
 //
 // Usage: multitap_net_share_engine_test <scratch folder>
 // Exit code 0 = all checks passed. Each failure is printed.
@@ -487,6 +487,33 @@ int main(int argc, char** argv)
         NetShareProgress a;
         net_share_engine_progress(&sender, &a);
         check(a.finished && a.status == NetShareStatus::timed_out, "the sender's copy ends timed_out");
+        net_share_engine_cancel(&receiver);
+        clear_both(&sender, &receiver);
+        net_share_discard_put(part.c_str());
+    }
+
+    // Held back on purpose (net_share_engine_hold, copy-timeout-remote): a
+    // hold restarts the count, so a hold past the limit doesn't end it; once
+    // the holds stop, it ends.
+    {
+        std::string source = local + "/hold.bin";
+        make_file(&source, 100000, 8);
+        Wire wire;
+        Run run;
+        check(begin_copy(&folders, &sender, &receiver, 12, &source, 100000, "games/hold.bin", 0, &target, &part,
+                         &offset),
+              "held copy begins");
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));   // the sender's worker reads ahead
+        double now = 500.0;
+        check(!net_share_engine_check_idle(&sender, now, NET_SHARE_IDLE_TIMEOUT), "hold: the count starts");
+        for (int i = 0; i < 3; i++)
+        {
+            now += NET_SHARE_IDLE_TIMEOUT - 1.0;
+            net_share_engine_hold(&sender);
+            check(!net_share_engine_check_idle(&sender, now, NET_SHARE_IDLE_TIMEOUT), "hold: not idle");
+        }
+        check(net_share_engine_check_idle(&sender, now + NET_SHARE_IDLE_TIMEOUT, NET_SHARE_IDLE_TIMEOUT),
+              "hold: no hold for the limit: timed out");
         net_share_engine_cancel(&receiver);
         clear_both(&sender, &receiver);
         net_share_discard_put(part.c_str());
