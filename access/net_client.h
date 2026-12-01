@@ -102,6 +102,14 @@ struct NetClientEvent
     NetGuestBye    guest_bye = NetGuestBye::none;
 };
 
+// net_client_unpair_when_reachable's connection.
+enum class NetClientUnpair : uint8_t
+{
+    none,
+    connecting,   // to the host being forgotten, to tell it
+    closing,      // told (or the address answered as another device): its close is FORGET's too
+};
+
 struct NetClient
 {
     NetSession     session;
@@ -156,6 +164,9 @@ struct NetClient
     NetKeypair     home_identity;        // ours, put back when the guest connection ends
     NetGuestLevel  guest_level = NetGuestLevel::watch;
     NetGuestBye    guest_bye = NetGuestBye::none;   // what the host said before closing
+    // FORGET of a host that isn't connected but answers (net_client_unpair_when_reachable).
+    NetClientUnpair unpair_phase = NetClientUnpair::none;
+    uint8_t        unpair_key[NET_KEY_SIZE] = {};
 };
 
 // `info`: this device (its name is what the host shows). `trust_path`: the
@@ -214,3 +225,18 @@ size_t net_client_pending(const NetClient* client);
 // connected to it now it's told (it forgets us too) and the connection
 // closes; if not, it's only forgotten here. False if there's no such host.
 bool net_client_unpair(NetClient* client, uint32_t device);
+
+// FORGET that tells the host whenever it can (review n15; piccoletto's rule,
+// docs/pairing.md: a one-sided forget leaves the other list wrong, and pairing
+// again then fails with unknown_host). Connected to it now: told at once
+// (net_client_unpair). Not connected, the client idle and `address` given
+// (where it answers now: a LAN discovery reply, null if none): we connect
+// there as a paired device, tell it, and forget it; if it can't be told (no
+// answer, refused, another device at that address) it's forgotten here only.
+// Otherwise only here. That connection's events never reach the caller (its
+// end shows as the list without the host: trust_generation moves on); while it
+// runs the client is busy (net_client_unpairing; net_client_connect fails).
+// False if there's no such host.
+bool net_client_unpair_when_reachable(NetClient* client, uint32_t device, const NetAddress* address);
+// net_client_unpair_when_reachable's connection is running.
+bool net_client_unpairing(const NetClient* client);

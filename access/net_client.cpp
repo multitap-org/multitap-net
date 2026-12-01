@@ -605,7 +605,8 @@ static void on_closed(NetClient* client, NetClientEvent* event)
     }
 }
 
-bool net_client_poll(NetClient* client, NetClientEvent* event)
+// One event of the connection (net_client_poll filters FORGET's own).
+static bool poll_event(NetClient* client, NetClientEvent* event)
 {
     *event = {};
     net_client_refresh_trust(client);
@@ -702,6 +703,98 @@ bool net_client_poll(NetClient* client, NetClientEvent* event)
         }
     }
     return false;
+}
+
+// --- FORGET when the host can be told --------------------------------------
+
+// Our copy without the device with `key` (saved), if it is still there.
+static void forget_key(NetClient* client, const uint8_t* key)
+{
+    edit_begin(client);
+    int32_t found = net_trust_find(&client->trust, key);
+    if (found >= 0)
+    {
+        net_trust_remove(&client->trust, static_cast<uint32_t>(found));
+    }
+    edit_end(client);
+    remap_device(client);
+}
+
+// An event of net_client_unpair_when_reachable's connection: it ends FORGET
+// and never reaches the frontend (true: swallowed).
+static bool unpair_step(NetClient* client, const NetClientEvent* event)
+{
+    if (client->unpair_phase == NetClientUnpair::connecting && event->type == NetClientEventType::ready)
+    {
+        bool same = event->device >= 0 &&
+                    crypto_verify32(client->trust.devices[static_cast<size_t>(event->device)].key, client->unpair_key) == 0;
+        if (same)
+        {
+            net_client_unpair(client, static_cast<uint32_t>(event->device));   // told; it closes
+            host_log(LogLevel::info, "Network: unpaired on both sides");
+        }
+        else
+        {
+            // The address answers as another paired device now (it changed
+            // hands): that one is told nothing; the one forgotten goes here only.
+            net_client_close(client);
+            forget_key(client, client->unpair_key);
+            host_log(LogLevel::info, "Network: another device answered there; forgotten here only");
+        }
+        client->unpair_phase = NetClientUnpair::closing;
+        return true;
+    }
+    if (event->type == NetClientEventType::refused || event->type == NetClientEventType::closed)
+    {
+        if (client->unpair_phase == NetClientUnpair::connecting)
+        {
+            // It couldn't be told (gone, or it forgot us already): only here.
+            forget_key(client, client->unpair_key);
+            host_log(LogLevel::info, "Network: couldn't tell the host; forgotten here only");
+        }
+        client->unpair_phase = NetClientUnpair::none;
+        crypto_wipe(client->unpair_key, sizeof(client->unpair_key));
+        return true;
+    }
+    return true;   // anything else of that connection (caps, messages) is no one's
+}
+
+bool net_client_poll(NetClient* client, NetClientEvent* event)
+{
+    while (poll_event(client, event))
+    {
+        if (client->unpair_phase == NetClientUnpair::none || !unpair_step(client, event))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool net_client_unpair_when_reachable(NetClient* client, uint32_t device, const NetAddress* address)
+{
+    if (device >= client->trust.devices.size())
+    {
+        return false;
+    }
+    bool connected = client->state == NetClientState::ready && client->device == static_cast<int32_t>(device);
+    if (connected || client->state != NetClientState::idle || address == nullptr || address->port == 0)
+    {
+        return net_client_unpair(client, device);   // told now if connected, else only here
+    }
+    std::memcpy(client->unpair_key, client->trust.devices[device].key, NET_KEY_SIZE);
+    if (!net_client_connect(client, *address, false))
+    {
+        crypto_wipe(client->unpair_key, sizeof(client->unpair_key));
+        return net_client_unpair(client, device);
+    }
+    client->unpair_phase = NetClientUnpair::connecting;
+    return true;
+}
+
+bool net_client_unpairing(const NetClient* client)
+{
+    return client->unpair_phase != NetClientUnpair::none;
 }
 
 // --- the connection ---------------------------------------------------------

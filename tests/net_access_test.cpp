@@ -1265,6 +1265,83 @@ static void test_kind_tables()
           "a set's label in bit order, '-' for none");
 }
 
+// FORGET tells a host that isn't connected but answers (review n15): the
+// client connects, tells it and forgets it, and none of that connection's
+// events reach the caller; a host that doesn't answer is forgotten here only.
+static void test_unpair_when_reachable(const char* folder)
+{
+    std::string host_trust = std::string(folder) + "/reach_host_devices.cfg";
+    std::string client_trust = std::string(folder) + "/reach_client_devices.cfg";
+    std::remove(host_trust.c_str());
+    std::remove(client_trust.c_str());
+    NetKeypair host_key;
+    NetKeypair client_key;
+    net_keypair_generate(&host_key);
+    net_keypair_generate(&client_key);
+    NetTrust trust;
+    net_trust_add(&trust, client_key.public_key, "REACH CLIENT");
+    trust.devices[0].grants = NET_CAP_GAMEPAD;
+    check(net_trust_save(&trust, host_trust.c_str()), "reach: host list written");
+    trust.devices.clear();
+    net_trust_add(&trust, host_key.public_key, "REACH HOST");
+    uint8_t other_key[NET_KEY_SIZE] = {9};
+    net_trust_add(&trust, other_key, "OFF");
+    check(net_trust_save(&trust, client_trust.c_str()), "reach: client list written");
+
+    NetDeviceInfo host_info = make_info("REACH HOST", NetAppKind::piccolo, NET_CAPS_ALL, NET_CAPS_ALL);
+    NetDeviceInfo client_info = make_info("REACH CLIENT", NetAppKind::piccoletto, 0, NET_CAP_GAMEPAD);
+    NetAccess* host = new NetAccess();
+    NetClient* client = new NetClient();
+    check(net_access_create(host, 0, &host_info, &host_key, host_trust.c_str()), "reach: host created");
+    check(net_client_create(client, &client_key, &client_info, client_trust.c_str()), "reach: client created");
+    NetAddress address;
+    net_address_from_text("127.0.0.1", net_host_port(&host->session.host), &address);
+
+    check(net_client_unpair_when_reachable(client, 0, &address) && net_client_unpairing(client),
+          "reach: FORGET connects to tell the host");
+    check(!net_client_connect(client, address, false), "reach: the client is busy meanwhile");
+    uint32_t caller_events = 0;
+    for (int i = 0; i < 300 && (net_client_unpairing(client) || !host->trust.devices.empty()); i++)
+    {
+        NetAccessEvent host_event;
+        while (net_access_poll(host, &host_event))
+        {
+        }
+        NetClientEvent event;
+        while (net_client_poll(client, &event))
+        {
+            caller_events++;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    check(!net_client_unpairing(client) && client->state == NetClientState::idle, "reach: done, the client idle");
+    check(host->trust.devices.empty(), "reach: the host was told and forgot us");
+    check(client->trust.devices.size() == 1 && client->trust.devices[0].name == "OFF", "reach: forgotten here too");
+    check(caller_events == 0, "reach: none of FORGET's events reached the caller");
+
+    // A host that doesn't answer (nothing listens there): only here.
+    NetAddress nobody;
+    net_address_from_text("127.0.0.1", 9, &nobody);
+    check(net_client_unpair_when_reachable(client, 0, &nobody), "reach: FORGET of a host that doesn't answer");
+    for (int i = 0; i < 1000 && net_client_unpairing(client); i++)
+    {
+        NetClientEvent event;
+        while (net_client_poll(client, &event))
+        {
+            caller_events++;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    check(!net_client_unpairing(client) && client->trust.devices.empty() && caller_events == 0,
+          "reach: no answer: forgotten here only, silently");
+    check(net_client_unpair_when_reachable(client, 0, nullptr) == false, "reach: no such host");
+
+    net_client_destroy(client);
+    net_access_destroy(host);
+    delete client;
+    delete host;
+}
+
 int main(int argc, char** argv)
 {
     test_caps();
@@ -1285,6 +1362,7 @@ int main(int argc, char** argv)
         test_pairing(argv[1]);
         test_waiting_limits(argv[1]);
         test_link_unpaired(argv[1]);
+        test_unpair_when_reachable(argv[1]);
     }
     else
     {
