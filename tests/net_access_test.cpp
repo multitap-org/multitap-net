@@ -667,6 +667,8 @@ static void test_pairing(const char* folder)
     check(!loop->client_got && loop->client_code_needed == 1 &&
               std::strcmp(loop->client_code_event.host.name, "Living room") == 0,
           "the client is asked for the code, with the host's name to show");
+    check(std::memcmp(loop->client_code_event.host_key, host_key.public_key, NET_KEY_SIZE) == 0,
+          "code_needed carries the host's key");
     check(loop->host_request.caps == (NET_CAP_GAMEPAD | NET_CAP_STREAM),
           "default ticks: what it uses and we offer, without SETTINGS for an unsigned build");
     check(!loop->host_request.signed_build, "an unsigned build is reported unsigned");
@@ -692,6 +694,7 @@ static void test_pairing(const char* folder)
     check(std::strcmp(result.host.name, "Living room") == 0 && result.host.kind == NetAppKind::piccolo &&
               result.host.offers == NET_CAPS_ALL,
           "the client knows the host's name, kind and offers");
+    check(std::memcmp(result.host_key, host_key.public_key, NET_KEY_SIZE) == 0, "ready carries the host's key");
     pump_for(loop, 100);
     check(loop->host_paired, "host reported the new device");
     NetTrustedDevice* record = host_record(loop, 0);

@@ -96,6 +96,10 @@ struct NetClientEvent
     NetCaps        caps = 0;         // what the host lets us use (to show; it enforces)
     NetDeviceInfo  host;             // ready / code_needed: what the host said about itself
     bool           host_signed = false;
+    // ready / code_needed: the host's device key (from the handshake), so a
+    // frontend holds the host by its key, as the paired list does (names
+    // repeat). Zero for every other event.
+    uint8_t        host_key[NET_KEY_SIZE] = {};
     NetChannel     channel = NetChannel::control;
     const uint8_t* data = nullptr;   // message: valid until the next poll
     size_t         size = 0;

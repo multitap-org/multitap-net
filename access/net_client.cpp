@@ -819,6 +819,10 @@ bool net_client_poll(NetClient* client, NetClientEvent* event)
     {
         if (client->unpair_phase == NetClientUnpair::none || !unpair_step(client, event))
         {
+            if (event->type == NetClientEventType::ready || event->type == NetClientEventType::code_needed)
+            {
+                std::memcpy(event->host_key, client->host_key, NET_KEY_SIZE);
+            }
             return true;
         }
     }
