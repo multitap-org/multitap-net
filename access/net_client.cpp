@@ -79,8 +79,30 @@ void net_client_set_verify_build(NetClient* client, NetVerifyBuildFn verify, voi
     client->verify_user = user;
 }
 
+// A name set while connected (net_client_set_name) is taken before the next
+// connection: the hello already carried the old one, and CPace's associated
+// data must stay the name the host saw.
+static void take_next_name(NetClient* client)
+{
+    if (!client->has_next_name || client->state != NetClientState::idle)
+    {
+        return;
+    }
+    std::memcpy(client->info.name, client->next_name.name, sizeof(client->info.name));
+    client->name = client->info.name;
+    client->has_next_name = false;
+}
+
+void net_client_set_name(NetClient* client, const char* name)
+{
+    net_device_info_set_name(&client->next_name, name);
+    client->has_next_name = true;
+    take_next_name(client);
+}
+
 void net_client_forget_secrets(NetClient* client)
 {
+    take_next_name(client);   // (called as each connection starts)
     crypto_wipe(client->isk, sizeof(client->isk));
     crypto_wipe(client->code, sizeof(client->code));
     net_cpace_wipe(&client->cpace);

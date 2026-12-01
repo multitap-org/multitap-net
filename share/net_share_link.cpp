@@ -259,6 +259,15 @@ bool net_share_link_started(const NetShareLink* link)
     return link->thread.joinable();
 }
 
+void net_share_link_set_name(NetShareLink* link, const char* name)
+{
+    std::lock_guard<std::mutex> guard(link->lock);
+    if (link->running)
+    {
+        net_client_set_name(&link->client, name);
+    }
+}
+
 void net_share_link_set_folders(NetShareLink* link, const NetShareFolderPaths* paths)
 {
     std::lock_guard<std::mutex> guard(link->lock);

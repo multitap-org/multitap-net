@@ -201,6 +201,10 @@ struct NetClient
     // address, beacon): net_client_connect's address, or a *_named call's beacon.
     NetAddress     direct_address;
     std::string    reach_beacon;
+    // net_client_set_name while a connection runs: its `name`, taken when the
+    // next one starts.
+    NetDeviceInfo  next_name;
+    bool           has_next_name = false;
 };
 
 // `info`: this device (its name is what the host shows). `trust_path`: the
@@ -209,6 +213,10 @@ bool net_client_create(NetClient* client, const NetKeypair* identity, const NetD
                        const char* trust_path);
 void net_client_destroy(NetClient* client);
 void net_client_set_verify_build(NetClient* client, NetVerifyBuildFn verify, void* user);
+// This device's name changed (SETTINGS): the hosts see it from the next
+// connection on (now if none runs; a connection that runs keeps the name its
+// hello carried: pairing binds it). Cut and cleaned as net_device_info_set_name.
+void net_client_set_name(NetClient* client, const char* name);
 
 // Connects to the host at `address`. `pair` false: it must know us (`ready`
 // or `refused` not_paired). `pair` true: if it doesn't know us we ask, and

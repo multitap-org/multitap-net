@@ -119,6 +119,12 @@ void net_share_link_stop(NetShareLink* link);
 // so this needs no lock.
 bool net_share_link_started(const NetShareLink* link);
 
+// This device's name changed (SETTINGS > NETWORK > NAME; review b1: the link
+// kept the name of its first start): the other devices see it from the next
+// connection (net_client_set_name). Nothing while the link is stopped: the
+// next start takes the name from its `info`.
+void net_share_link_set_name(NetShareLink* link, const char* name);
+
 // Our shared folders: where gets land and what puts send.
 void net_share_link_set_folders(NetShareLink* link, const NetShareFolderPaths* paths);
 

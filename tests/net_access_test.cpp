@@ -1248,9 +1248,18 @@ static void test_link_unpaired(const char* folder)
     NetAddress address;
     net_address_from_text("127.0.0.1", net_host_port(&host->session.host), &address);
     NetShareLinkStatus status;
+    net_share_link_set_name(link, "LINK RENAMED");   // SETTINGS after the link started (review b1)
     check(net_share_link_connect(link, address, false), "link: connect asked");
     link_pump_until(host, link, NetShareLinkState::ready, 3000, &status);
     check(status.state == NetShareLinkState::ready, "link: connected to the paired host");
+    link_pump_until(host, link, NetShareLinkState::off, 200, &status);
+    check(host->trust.devices.size() == 1 && host->trust.devices[0].name == "LINK RENAMED",
+          "link: the host sees the name set after the link started");
+    net_share_link_set_name(link, "RENAMED AGAIN");
+    link->lock.lock();
+    check(std::strcmp(link->client.info.name, "LINK RENAMED") == 0,
+          "link: a name set while connected waits for the next connection");
+    link->lock.unlock();
     link->lock.lock();
     check(link->client.trust.devices.size() == 1 &&
               net_address_equal(link->client.trust.devices[0].address, address) &&
