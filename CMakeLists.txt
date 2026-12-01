@@ -48,7 +48,7 @@ if(EXISTS "${MULTITAP_ENET}/host.c")
 elseif(NOT EXISTS "${MULTITAP_ENET}/include/enet.h")
     message(FATAL_ERROR "multitap-net needs deps/enet (zpl-c's ENet, https://github.com/zpl-c/enet, v2.7.0)")
 endif()
-add_library(multitap_dep_enet STATIC "${CMAKE_CURRENT_SOURCE_DIR}/net_enet.c")
+add_library(multitap_dep_enet STATIC "${CMAKE_CURRENT_SOURCE_DIR}/transport/net_enet.c")
 target_include_directories(multitap_dep_enet SYSTEM PUBLIC "${MULTITAP_ENET}/include")
 target_compile_definitions(multitap_dep_enet PRIVATE ENET_IMPLEMENTATION)
 if(WIN32)
@@ -132,7 +132,7 @@ if(NOT EMSCRIPTEN AND EXISTS "${MULTITAP_LIBDATACHANNEL}/CMakeLists.txt")
             # seen by Mbed TLS and by whatever includes its headers.
             foreach(target mbedcrypto mbedx509 mbedtls)
                 target_compile_definitions(${target} PUBLIC
-                    "MBEDTLS_USER_CONFIG_FILE=\"${CMAKE_CURRENT_SOURCE_DIR}/mbedtls_user_config.h\"")
+                    "MBEDTLS_USER_CONFIG_FILE=\"${CMAKE_CURRENT_SOURCE_DIR}/transport/mbedtls_user_config.h\"")
             endforeach()
             # The one target libdatachannel asks for (find_package's name).
             add_library(multitap_mbedtls INTERFACE)
@@ -155,7 +155,7 @@ if(NOT EMSCRIPTEN AND EXISTS "${MULTITAP_LIBDATACHANNEL}/CMakeLists.txt")
         # shared_mutex on an SRWLOCK instead. See libdatachannel_mingw.h.
         if(TARGET datachannel-static AND MINGW)
             target_compile_options(datachannel-static PRIVATE
-                "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/libdatachannel_mingw.h>")
+                "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/transport/libdatachannel_mingw.h>")
         endif()
     endif()
 endif()
@@ -165,7 +165,7 @@ endif()
 set(MULTITAP_HAVE_WEBRTC_JS OFF)
 if(EMSCRIPTEN)
     set(MULTITAP_HAVE_WEBRTC_JS ON)
-    set(MULTITAP_NET_WEBRTC_JS "${CMAKE_CURRENT_SOURCE_DIR}/net_webrtc.js" CACHE INTERNAL "net_webrtc.js (Emscripten)")
+    set(MULTITAP_NET_WEBRTC_JS "${CMAKE_CURRENT_SOURCE_DIR}/transport/net_webrtc.js" CACHE INTERNAL "net_webrtc.js (Emscripten)")
 endif()
 
 # The library: everything links it as `multitap_net`.
@@ -173,46 +173,46 @@ add_library(multitap_net STATIC
     # Transport: the one UDP port, addresses, LAN discovery, ENet's memory,
     # encrypted links and sessions, the beacon and WebRTC signaling (the
     # WebRTC backend and the random source are per platform, below).
-    net_host.cpp
-    net_host_rtc.cpp
-    net_address.cpp
-    net_discovery.cpp
-    net_memory.cpp
-    net_link.cpp
-    net_session.cpp
-    net_beacon.cpp
-    net_signal.cpp
+    transport/net_host.cpp
+    transport/net_host_rtc.cpp
+    transport/net_address.cpp
+    transport/net_discovery.cpp
+    transport/net_memory.cpp
+    transport/net_link.cpp
+    transport/net_session.cpp
+    transport/net_beacon.cpp
+    transport/net_signal.cpp
     # Crypto: Noise XX, CPace.
-    net_noise.cpp
-    net_cpace.cpp
+    crypto/net_noise.cpp
+    crypto/net_cpace.cpp
     # Access: identity and paired devices, pairing, links, the host side
     # (net_access*) and the client side (net_client*).
-    net_trust.cpp
-    net_pairing.cpp
-    net_pair_link.cpp
-    net_guest.cpp
-    net_access.cpp
-    net_access_devices.cpp
-    net_access_pairing.cpp
-    net_access_guest.cpp
-    net_client.cpp
-    net_client_meeting.cpp
-    net_client_guest.cpp
+    access/net_trust.cpp
+    access/net_pairing.cpp
+    access/net_pair_link.cpp
+    access/net_guest.cpp
+    access/net_access.cpp
+    access/net_access_devices.cpp
+    access/net_access_pairing.cpp
+    access/net_access_guest.cpp
+    access/net_client.cpp
+    access/net_client_meeting.cpp
+    access/net_client_guest.cpp
     # Messages: fields, the speed test, browsing and loading games.
-    net_wire.cpp
-    net_speed.cpp
-    net_content.cpp
-    net_content_path.cpp
+    messages/net_wire.cpp
+    messages/net_speed.cpp
+    messages/net_content.cpp
+    messages/net_content_path.cpp
     # SHARE: files between devices.
-    net_share.cpp
-    net_share_folders.cpp
-    net_share_engine.cpp
-    net_share_host.cpp
-    net_share_client.cpp
-    net_share_link.cpp
+    share/net_share.cpp
+    share/net_share_folders.cpp
+    share/net_share_engine.cpp
+    share/net_share_host.cpp
+    share/net_share_client.cpp
+    share/net_share_link.cpp
 )
 if(MULTITAP_HAVE_RTC)
-    target_sources(multitap_net PRIVATE net_rtc_datachannel.cpp)
+    target_sources(multitap_net PRIVATE transport/net_rtc_datachannel.cpp)
     target_link_libraries(multitap_net PRIVATE datachannel-static)
     if(MULTITAP_NET_RTC_MBEDTLS)
         # The signaling socket can't check the beacon's certificate there
@@ -220,19 +220,23 @@ if(MULTITAP_HAVE_RTC)
         target_compile_definitions(multitap_net PRIVATE MULTITAP_NET_RTC_MBEDTLS=1)
     endif()
 elseif(MULTITAP_HAVE_WEBRTC_JS)
-    target_sources(multitap_net PRIVATE net_rtc_emscripten.cpp)
+    target_sources(multitap_net PRIVATE transport/net_rtc_emscripten.cpp)
     target_link_options(multitap_net INTERFACE "--js-library=${MULTITAP_NET_WEBRTC_JS}")
     set_property(TARGET multitap_net APPEND PROPERTY INTERFACE_LINK_DEPENDS "${MULTITAP_NET_WEBRTC_JS}")
 else()
-    target_sources(multitap_net PRIVATE net_rtc_none.cpp)
+    target_sources(multitap_net PRIVATE transport/net_rtc_none.cpp)
 endif()
 if(WIN32)
-    target_sources(multitap_net PRIVATE net_random_windows.cpp)
+    target_sources(multitap_net PRIVATE crypto/net_random_windows.cpp)
     target_link_libraries(multitap_net PRIVATE bcrypt)
 else()
-    target_sources(multitap_net PRIVATE net_random_posix.cpp)
+    target_sources(multitap_net PRIVATE crypto/net_random_posix.cpp)
 endif()
-target_include_directories(multitap_net PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+# Every folder is an include folder: `#include "net_x.h"` by bare name, as before the folders.
+target_include_directories(multitap_net PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
+                           ${CMAKE_CURRENT_SOURCE_DIR}/crypto ${CMAKE_CURRENT_SOURCE_DIR}/transport
+                           ${CMAKE_CURRENT_SOURCE_DIR}/access ${CMAKE_CURRENT_SOURCE_DIR}/messages
+                           ${CMAKE_CURRENT_SOURCE_DIR}/share)
 find_package(Threads REQUIRED)   # the share engine's copy thread, the RTC callbacks' locks
 target_link_libraries(multitap_net PUBLIC host_common Threads::Threads multitap_dep_beacon_wire
                       PRIVATE multitap_dep_enet multitap_dep_monocypher)

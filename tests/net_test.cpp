@@ -8,7 +8,7 @@
 //   - NetSession: handshakes, sending, pending bytes, ENet's reused memory,
 //     peers that never finish a handshake.
 // Broadcast isn't checked here (whether 255.255.255.255 reaches loopback
-// depends on the machine); tools/net_probe.cpp checks it on a real LAN.
+// depends on the machine); tools/net_probe/ checks it on a real LAN.
 // Codes, capabilities, trust files and pairing are in net_access_test.cpp.
 //
 // Exit code 0 = all checks passed. Each failure is printed.
