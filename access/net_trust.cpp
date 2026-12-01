@@ -5,6 +5,7 @@
 #include "net_trust.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <atomic>
 #include <ctime>
@@ -437,6 +438,37 @@ void net_trust_remove(NetTrust* trust, uint32_t index)
 
 static constexpr const char* DEVICE_PREFIX = "device:";
 
+// An IP address as net_address_to_text writes it (digits, hex, '.', ':',
+// '[', ']', '%' and an interface name after it), not a host name.
+static bool address_is_literal(const char* text)
+{
+    bool after_scope = false;
+    bool has_colon_or_dot = false;
+    for (const char* at = text; *at != '\0'; at++)
+    {
+        char c = *at;
+        if (c == '%')
+        {
+            after_scope = true;
+            continue;
+        }
+        if (after_scope)
+        {
+            continue;   // fe80::1%wlan0
+        }
+        bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        if (c == '.' || c == ':')
+        {
+            has_colon_or_dot = true;
+        }
+        else if (!hex && c != '[' && c != ']')
+        {
+            return false;
+        }
+    }
+    return has_colon_or_dot;
+}
+
 // One file's devices, appended to `devices` (no duplicates check: callers do that).
 static bool load_devices(const char* path, std::vector<NetTrustedDevice>* devices)
 {
@@ -499,6 +531,21 @@ static bool load_devices(const char* path, std::vector<NetTrustedDevice>* device
         }
         device.signed_build = signed_build != nullptr && std::strcmp(signed_build, "true") == 0;
         device.paired = paired != nullptr ? paired : "";
+        const char* address = settings_file_get(&file, section, "address");
+        const char* port = settings_file_get(&file, section, "port");
+        if (address != nullptr && port != nullptr)
+        {
+            long number = std::strtol(port, nullptr, 10);
+            NetAddress parsed;
+            // A literal address only: a name here would make loading wait for DNS.
+            if (number > 0 && number <= 65535 && address_is_literal(address) &&
+                net_address_from_text(address, static_cast<uint16_t>(number), &parsed))
+            {
+                device.address = parsed;
+            }
+        }
+        const char* beacon = settings_file_get(&file, section, "beacon");
+        device.beacon = beacon != nullptr ? beacon : "";
         devices->push_back(device);
     }
     return true;
@@ -539,6 +586,27 @@ bool net_trust_save(const NetTrust* trust, const char* path)
         settings_file_set(&file, section.c_str(), "granted", net_caps_name(device->granted).c_str());
         settings_file_set(&file, section.c_str(), "signed", device->signed_build ? "true" : "false");
         settings_file_set(&file, section.c_str(), "paired", device->paired.c_str());
+        if (device->address.port != 0)
+        {
+            // net_address_to_text writes "a.b.c.d:port" or "[ipv6%scope]:port":
+            // the last ':' is the port's in both; the rest reads back with
+            // net_address_from_text (the same keys piccoletto's hosts.cfg had).
+            char address[96];
+            net_address_to_text(device->address, address, sizeof(address));
+            char* colon = std::strrchr(address, ':');
+            if (colon != nullptr)
+            {
+                *colon = '\0';
+            }
+            char port[8];
+            std::snprintf(port, sizeof(port), "%u", static_cast<unsigned>(device->address.port));
+            settings_file_set(&file, section.c_str(), "address", address);
+            settings_file_set(&file, section.c_str(), "port", port);
+        }
+        if (!device->beacon.empty())
+        {
+            settings_file_set(&file, section.c_str(), "beacon", device->beacon.c_str());
+        }
     }
     bool saved = settings_file_save(&file, path, "Paired devices (a device is its key; the name is only shown)");
     trust_generation.fetch_add(1);

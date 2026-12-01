@@ -57,6 +57,7 @@ bool net_client_start_signal(NetClient* client)
 // UDP first (MEET `id` at the beacon), else WebRTC through its signaling.
 bool net_client_start_meeting(NetClient* client, const NetAddress* servers, uint32_t count, const BeaconId* id)
 {
+    client->reach_beacon.clear();   // a *_named call sets it once this started
     client->via_signal = false;
     client->udp_host_offline = false;
     client->peer = NET_NO_PEER;
@@ -159,6 +160,10 @@ static bool named_start(NetClient* client, const NetAddress* servers, uint32_t c
         break;
     }
     crypto_wipe(client->named_code, sizeof(client->named_code));
+    if (started)
+    {
+        client->reach_beacon = client->named_beacon;   // kept in the host's record once it's ready
+    }
     return started;
 }
 

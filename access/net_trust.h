@@ -17,6 +17,14 @@
 //   granted = share           what it lets us use there, as it last said (shown only)
 //   signed = true             its build was signed by Multitap when it last connected
 //   paired = 2026-11-19
+//   address = 192.168.1.10    where we last reached it directly on the LAN (with port;
+//   port = 55420              written only when known)
+//   beacon = beacon.example   the beacon we last reached it through (only when known;
+//                             missing = the app's own beacon setting)
+// address, port and beacon (review n17: piccoletto kept them in its own
+// hosts.cfg, piccolo had none) are only read by builds from 2026-11-30 on;
+// older builds load such a file fine (unknown keys are skipped) but drop the
+// three when they save it.
 // Older lists migrate on load: "access = <level>" (the ladder before
 // 2026-11-25) becomes the set of capabilities that level covered, and
 // "own = true" (before access existed) becomes every capability.
@@ -27,6 +35,7 @@
 #include <string>
 #include <vector>
 
+#include "net_address.h"
 #include "net_noise.h"
 
 constexpr size_t NET_DEVICE_NAME_MAX = 63;   // bytes of UTF-8
@@ -92,6 +101,11 @@ struct NetTrustedDevice
     NetCaps       granted = 0;         // what it said we may use there (last known)
     bool          signed_build = false;   // last known
     std::string   paired;   // "YYYY-MM-DD"
+    // How to reach it again (NetClient fills them when a connection to it is
+    // ready): its last direct LAN address (port 0 = never reached directly)
+    // and the beacon it was last reached through ("" = never: use the app's).
+    NetAddress    address;
+    std::string   beacon;
 };
 
 struct NetTrust

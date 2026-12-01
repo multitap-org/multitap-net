@@ -530,6 +530,55 @@ static void test_open_identity(const char* folder)
           "open identity: and renamed .old");
 }
 
+// The paired list's per-device address and beacon (review n17): written only
+// when known, read back; a file without them (older builds) reads as before;
+// a host name in `address` is not looked up.
+static void test_trust_reach(const char* folder)
+{
+    std::string path = std::string(folder) + "/reach_devices.cfg";
+    NetTrust trust;
+    uint8_t a[NET_KEY_SIZE] = {0xa};
+    uint8_t b[NET_KEY_SIZE] = {0xb};
+    uint8_t c[NET_KEY_SIZE] = {0xc};
+    net_trust_add(&trust, a, "A");
+    net_trust_add(&trust, b, "B");
+    net_trust_add(&trust, c, "C");
+    net_address_from_text("192.168.1.10", 55420, &trust.devices[0].address);
+    trust.devices[0].beacon = "beacon.example.org:55430";
+    net_address_from_text("2001:db8::5", 55421, &trust.devices[1].address);
+    check(net_trust_save(&trust, path.c_str()), "reach: saved");
+    NetTrust back;
+    check(net_trust_load(&back, path.c_str()) && back.devices.size() == 3, "reach: read back");
+    check(net_address_equal(back.devices[0].address, trust.devices[0].address) &&
+              back.devices[0].beacon == "beacon.example.org:55430",
+          "reach: an IPv4 address and a beacon");
+    check(net_address_equal(back.devices[1].address, trust.devices[1].address) && back.devices[1].beacon.empty(),
+          "reach: an IPv6 address, no beacon");
+    check(back.devices[2].address.port == 0 && back.devices[2].beacon.empty(), "reach: neither");
+    std::string text;
+    uint8_t* bytes = nullptr;
+    size_t byte_count = 0;
+    if (host_fs_read_file(path.c_str(), &bytes, &byte_count))
+    {
+        text.assign(reinterpret_cast<const char*>(bytes), byte_count);
+        delete[] bytes;
+    }
+    size_t c_section = text.find("[device:0c");
+    check(c_section != std::string::npos && text.find("address", c_section) == std::string::npos &&
+              text.find("beacon", c_section) == std::string::npos,
+          "reach: nothing written for a device with neither");
+
+    const char* old_text = "[device:0101010101010101010101010101010101010101010101010101010101010101]\nname = OLD\n"
+                           "grants = gamepad\n"
+                           "[device:0202020202020202020202020202020202020202020202020202020202020202]\nname = NAME\n"
+                           "address = example.invalid\nport = 55420\n";
+    host_fs_write_file(path.c_str(), old_text, std::strlen(old_text));
+    check(net_trust_load(&back, path.c_str()) && back.devices.size() == 2 && back.devices[0].address.port == 0 &&
+              back.devices[0].grants == NET_CAP_GAMEPAD,
+          "reach: an older file reads as before");
+    check(back.devices[1].address.port == 0, "reach: a name in address is not looked up");
+}
+
 static void test_pairing(const char* folder)
 {
     std::string host_trust = std::string(folder) + "/host_devices.cfg";
@@ -1202,6 +1251,16 @@ static void test_link_unpaired(const char* folder)
     check(net_share_link_connect(link, address, false), "link: connect asked");
     link_pump_until(host, link, NetShareLinkState::ready, 3000, &status);
     check(status.state == NetShareLinkState::ready, "link: connected to the paired host");
+    link->lock.lock();
+    check(link->client.trust.devices.size() == 1 &&
+              net_address_equal(link->client.trust.devices[0].address, address) &&
+              link->client.trust.devices[0].beacon.empty(),
+          "link: the host's record keeps the address it was reached at (n17)");
+    link->lock.unlock();
+    NetTrust on_disk;
+    check(net_trust_load(&on_disk, client_trust.c_str()) && on_disk.devices.size() == 1 &&
+              net_address_equal(on_disk.devices[0].address, address),
+          "link: and so does the file");
 
     net_access_remove_device(host, 0);
     link_pump_until(host, link, NetShareLinkState::idle, 3000, &status);
@@ -1427,6 +1486,7 @@ int main(int argc, char** argv)
         test_trust_files(argv[1]);
         test_unreadable_trust(argv[1]);
         test_open_identity(argv[1]);
+        test_trust_reach(argv[1]);
         test_pairing(argv[1]);
         test_waiting_limits(argv[1]);
         test_link_unpaired(argv[1]);

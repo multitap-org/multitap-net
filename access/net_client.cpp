@@ -210,6 +210,8 @@ bool net_client_connect(NetClient* client, NetAddress address, bool pair)
     {
         return false;
     }
+    client->direct_address = address;   // kept in the host's record once it's ready
+    client->reach_beacon.clear();
     client->state = NetClientState::connecting;
     client->via_beacon = false;
     client->expect_key = false;
@@ -321,9 +323,15 @@ static void store_host(NetClient* client)
     {
         return;
     }
+    // How we reached it this time (review n17): directly, its address; through
+    // a beacon by name, that beacon. The other one is kept as it was.
+    bool direct = !client->via_beacon && client->direct_address.port != 0;
+    bool named = client->via_beacon && !client->reach_beacon.empty();
     const NetTrustedDevice* known = &client->trust.devices[static_cast<size_t>(client->device)];
     if (known->name == client->host.name && known->kind == client->host.kind &&
-        known->signed_build == client->host_signed && known->granted == client->caps)
+        known->signed_build == client->host_signed && known->granted == client->caps &&
+        (!direct || net_address_equal(known->address, client->direct_address)) &&
+        (!named || known->beacon == client->reach_beacon))
     {
         return;
     }
@@ -335,6 +343,14 @@ static void store_host(NetClient* client)
         record->kind = client->host.kind;
         record->signed_build = client->host_signed;
         record->granted = client->caps;
+        if (direct)
+        {
+            record->address = client->direct_address;
+        }
+        if (named)
+        {
+            record->beacon = client->reach_beacon;
+        }
     }
     edit_end(client);
 }

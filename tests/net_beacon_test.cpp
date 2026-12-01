@@ -238,6 +238,8 @@ static void test_end_to_end(const std::string& dir)
     check(net_client_connect_beacon_named(world.client, beacon_text, 0), "a named connect again");
     check(pump_until(&world, &world.client_ready, 8000), "client ready through the beacon, by its name");
     check(!world.client_refused, "no refusal by name");
+    check(world.client->trust.devices.size() == 1 && world.client->trust.devices[0].beacon == beacon_text,
+          "the host's record keeps the beacon it was reached through (n17)");
     net_client_destroy(world.client);
     delete world.client;
 

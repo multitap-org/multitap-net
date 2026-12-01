@@ -197,6 +197,10 @@ struct NetClient
     uint32_t       named_device = 0;
     char           named_code[NET_PAIR_CODE_DIGITS + 1] = {};
     NetGuestLink   named_guest;
+    // How this connection reached the host, for its record (net_trust.h:
+    // address, beacon): net_client_connect's address, or a *_named call's beacon.
+    NetAddress     direct_address;
+    std::string    reach_beacon;
 };
 
 // `info`: this device (its name is what the host shows). `trust_path`: the
