@@ -1326,8 +1326,11 @@ static void test_part_sweep(Fixture* fixture)
     std::string deep_part = deep + "/.Deep.gba.piccolo-part";
     std::string young_part = root_path + "/.Young.gba.piccolo-part";
     std::string busy_part = root_path + "/.Busy.gba.piccolo-part";
+    // The upper-case one has a name of its own: on a file system that ignores
+    // case (Windows, macOS) ".Old.gba.PICCOLO-PART" is the old part file
+    // itself, renamed by writing it.
     const char* user_names[] = {"Old.gba.piccolo-part", ".Old.gba.piccolo-part.bak", ".piccolo-part",
-                                ".Old.gba.piccolo-part2", ".Old.gba.PICCOLO-PART"};
+                                ".Old.gba.piccolo-part2", ".User.gba.PICCOLO-PART"};
     std::vector<std::string> user_files;
     for (size_t i = 0; i < sizeof(user_names) / sizeof(user_names[0]); i++)
     {
