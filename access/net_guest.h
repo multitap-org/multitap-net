@@ -76,7 +76,7 @@ enum class NetGuestLevel : uint8_t
 enum class NetGuestBye : uint8_t
 {
     none = 0,
-    kicked = 1,
+    kicked = 1,     // KICK, or BAN (net_access_ban_guest): also what a banned guest gets coming back
     ended = 2,      // the session ended (END, the game closed, piccolo quit)
 };
 
