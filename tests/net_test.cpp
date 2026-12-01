@@ -1,9 +1,10 @@
 // Checks the network's transport:
 //   - discovery packets (net_discovery): round trips, malformed packets
-//     refused;
+//     refused; how many replies a host sends (per address, in total, a new
+//     second);
 //   - net_host over loopback: a listener on a free port answers a client's
 //     discovery request with its name (a long UTF-8 name cut cleanly) and port, ignores garbage on the same
-//     socket, accepts an ENet connection and gets a message on each channel;
+//     socket, answers a burst from one address only up to the limit, accepts an ENet connection and gets a message on each channel;
 //   - IPv6 (and IPv4 peers on the dual-stack socket);
 //   - NetSession: handshakes, sending, pending bytes, ENet's reused memory,
 //     peers that never finish a handshake.
@@ -227,6 +228,64 @@ static bool pump_until(Loopback* loop, const bool* flag)
     return *flag;
 }
 
+// The reply limit (net_discovery_rate_allow), on its own clock.
+static void test_discovery_rate()
+{
+    NetDiscoveryRate rate;
+    NetAddress one;
+    one.ip[10] = 0xFF;
+    one.ip[11] = 0xFF;
+    one.ip[12] = 192;
+    one.ip[13] = 168;
+    one.ip[15] = 20;
+    one.port = 40000;
+
+    // A LAN scan: a few devices, each with two apps, every 3 s, for a minute.
+    bool all = true;
+    for (int scan = 0; scan < 20; scan++)
+    {
+        for (uint8_t device = 1; device <= 6; device++)
+        {
+            for (uint16_t app = 0; app < 2; app++)
+            {
+                NetAddress from = one;
+                from.ip[15] = device;
+                from.port = static_cast<uint16_t>(40000 + app);
+                all = net_discovery_rate_allow(&rate, from, 100.0 + scan * 3.0 + device * 0.01) && all;
+            }
+        }
+    }
+    check(all && rate.dropped == 0, "discovery rate: a normal LAN scan is never cut");
+
+    // One address, any port: up to the limit in a second, then dropped.
+    NetDiscoveryRate burst;
+    uint32_t allowed = 0;
+    for (uint32_t i = 0; i < 3 * NET_DISCOVERY_REPLIES_PER_ADDRESS; i++)
+    {
+        NetAddress from = one;
+        from.port = static_cast<uint16_t>(40000 + i);
+        allowed += net_discovery_rate_allow(&burst, from, 10.0 + i * 0.001) ? 1u : 0u;
+    }
+    check(allowed == NET_DISCOVERY_REPLIES_PER_ADDRESS, "discovery rate: one address is cut at its limit");
+    NetAddress other = one;
+    other.ip[15] = 21;
+    check(net_discovery_rate_allow(&burst, other, 10.5), "discovery rate: another address still answered");
+    check(net_discovery_rate_allow(&burst, one, 11.0), "discovery rate: the next second answers again");
+
+    // Many addresses (spoofed): the total is cut.
+    NetDiscoveryRate many;
+    allowed = 0;
+    for (uint32_t i = 0; i < 4 * NET_DISCOVERY_REPLIES_PER_SECOND; i++)
+    {
+        NetAddress from = one;
+        from.ip[14] = static_cast<uint8_t>(i >> 8);
+        from.ip[15] = static_cast<uint8_t>(i);
+        allowed += net_discovery_rate_allow(&many, from, 20.0 + i * 0.0001) ? 1u : 0u;
+    }
+    check(allowed == NET_DISCOVERY_REPLIES_PER_SECOND, "discovery rate: the total is cut at its limit");
+    check(many.dropped == 3 * NET_DISCOVERY_REPLIES_PER_SECOND, "discovery rate: the rest counted as dropped");
+}
+
 static void test_loopback()
 {
     // 62 ASCII bytes, then "é" (2 bytes) and more: a cut at 63 bytes would
@@ -281,6 +340,20 @@ static void test_loopback()
     check(std::strcmp(loop.reply.name, cut_name) == 0, "reply carries the name, cut before the UTF-8 sequence");
     check(loop.reply.port == port, "reply carries the port");
     check(loop.listener.discovery_requests_answered == 1, "listener answered once");
+
+    // A burst from one address: answered only up to the limit.
+    for (uint32_t i = 0; i < 3 * NET_DISCOVERY_REPLIES_PER_ADDRESS; i++)
+    {
+        net_host_discover_at(&loop.client, address);
+    }
+    for (int i = 0; i < 50; i++)
+    {
+        pump(&loop);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    check(loop.listener.discovery_requests_answered <= NET_DISCOVERY_REPLIES_PER_ADDRESS + 1 &&
+              loop.listener.discovery_rate.dropped > 0,
+          "a burst from one address is answered only up to the limit");
 
     uint32_t peer = NET_NO_PEER;
     check(net_host_connect(&loop.client, address, &peer), "connect started");
@@ -688,6 +761,7 @@ static void test_address_limits()
 
 int main()
 {
+    test_discovery_rate();
     test_discovery_packets();
     if (!net_init())
     {

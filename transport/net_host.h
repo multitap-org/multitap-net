@@ -152,6 +152,7 @@ struct NetHost
     NetAddress  discovered_from[NET_MAX_DISCOVERED];
     uint32_t    discovered_count = 0;
     uint32_t    discovery_requests_answered = 0;
+    NetDiscoveryRate discovery_rate;   // listener: replies per address and per second (net_discovery.h)
     BeaconMessage beacon_queue[NET_MAX_BEACON_QUEUED];
     NetAddress  beacon_from[NET_MAX_BEACON_QUEUED];
     uint32_t    beacon_count = 0;
