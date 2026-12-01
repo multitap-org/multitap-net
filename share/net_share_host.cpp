@@ -42,6 +42,13 @@ static void job_run(NetShareHost* share, NetShareJob* job)
             job->status = NetShareStatus::refused;   // more than the file has: not a part of it
         }
     }
+    else if (job->kind == NetShareJobKind::op)
+    {
+        job->reply.assign(NET_LINK_MAX_PAYLOAD, 0);
+        size_t size = net_share_answer_op(folders, job->request.data(), job->request.size(), &job->busy,
+                                          job->reply.data(), job->reply.size());
+        job->reply.resize(size);
+    }
     else if (job->kind == NetShareJobKind::put)
     {
         job->status = net_share_begin_put(folders, job->path.c_str(), job->file_size, job->mtime, job->flags,
@@ -421,6 +428,53 @@ static void handle_put(NetShareHost* share, NetAccess* access, const NetAccessEv
     }
 }
 
+// The host paths the copies are reading or writing now (each device's: a
+// rename or delete of them is `busy`). A copy whose get / put the worker
+// still prepares has no path yet: its put's target doesn't exist, and a get
+// of a file renamed meanwhile is `not_found` there.
+static void copies_busy(NetShareHost* share, std::vector<std::string>* busy)
+{
+    busy->clear();
+    for (uint32_t i = 0; i < NET_SHARE_HOST_MAX_COPIES; i++)
+    {
+        NetShareEngine* engine = &share->copies[i].engine;
+        std::lock_guard<std::mutex> guard(engine->lock);
+        if (engine->role != NetShareRole::none && !engine->finished)
+        {
+            busy->push_back(engine->path);
+            if (!engine->target.empty())
+            {
+                busy->push_back(engine->target);
+            }
+        }
+    }
+}
+
+// A rename, delete or folder request: the worker does it and answers.
+static void handle_op(NetShareHost* share, NetAccess* access, const NetAccessEvent* event)
+{
+    uint32_t id = 0;
+    std::string path;
+    std::string to;
+    bool read = net_share_read_rename_request(event->data, event->size, &id, &path, &to) ||
+                net_share_read_delete_request(event->data, event->size, &id, &path) ||
+                net_share_read_folder_request(event->data, event->size, &id, &path);
+    if (!read)
+    {
+        return;
+    }
+    NetShareJob job;
+    job_make(share, event, NetShareJobKind::op, id, &job);
+    job.request.assign(event->data, event->data + event->size);
+    copies_busy(share, &job.busy);
+    if (!job_queue(share, &job))
+    {
+        host_log(LogLevel::info, "Network: share: too many requests waiting from one device or in all: answered busy");
+        answer_send(share, access, event,
+                    net_share_write_op_result(share->out.data(), share->out.size(), id, NetShareStatus::busy));
+    }
+}
+
 // What arrives for a copy: to the one its peer runs.
 static void handle_copy(NetShareHost* share, NetAccess* access, const NetAccessEvent* event)
 {
@@ -498,6 +552,13 @@ bool net_share_host_handle(NetShareHost* share, NetAccess* access, const NetAcce
     case NetShareMessage::put_request:
         handle_put(share, access, event);
         break;
+    case NetShareMessage::rename_request:
+    case NetShareMessage::delete_request:
+    case NetShareMessage::folder_request:
+        handle_op(share, access, event);
+        break;
+    case NetShareMessage::op_result:
+        break;   // the host's own answer: a device never sends it
     default:
         handle_copy(share, access, event);
         break;

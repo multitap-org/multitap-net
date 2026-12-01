@@ -230,8 +230,10 @@ static NetShareStatus split_checked(const NetShareFolders* folders, const char* 
     return NetShareStatus::ok;
 }
 
-// An existing path inside the shared folders: its canonical host path.
-static NetShareStatus resolve_existing(const NetShareFolders* folders, const char* path, std::string* real_path)
+// An existing path inside the shared folders: its canonical host path, and
+// (when `disk_path` isn't null) the path as named, links not followed.
+static NetShareStatus resolve_existing(const NetShareFolders* folders, const char* path, std::string* real_path,
+                                       std::string* disk_path)
 {
     std::vector<std::string> parts;
     const NetShareRoot* root = nullptr;
@@ -270,6 +272,10 @@ static NetShareStatus resolve_existing(const NetShareFolders* folders, const cha
         return NetShareStatus::not_found;   // as if it weren't there
     }
     *real_path = canonical;
+    if (disk_path != nullptr)
+    {
+        *disk_path = disk;
+    }
     return NetShareStatus::ok;
 }
 
@@ -317,7 +323,7 @@ NetShareStatus net_share_list(const NetShareFolders* folders, const char* path, 
         return NetShareStatus::ok;   // game folders in the settings' order, then the fixed ones
     }
     std::string real_path;
-    NetShareStatus status = resolve_existing(folders, path, &real_path);
+    NetShareStatus status = resolve_existing(folders, path, &real_path, nullptr);
     if (status != NetShareStatus::ok)
     {
         return status;
@@ -403,7 +409,7 @@ NetShareStatus net_share_resolve_get(const NetShareFolders* folders, const char*
                                      uint64_t* file_size, uint64_t* mtime)
 {
     std::string found;
-    NetShareStatus status = resolve_existing(folders, path, &found);
+    NetShareStatus status = resolve_existing(folders, path, &found, nullptr);
     if (status != NetShareStatus::ok)
     {
         return status;
@@ -650,4 +656,221 @@ bool net_share_finish_put(const char* part, const char* target, uint64_t mtime)
 void net_share_discard_put(const char* part)
 {
     host_fs_remove_file(part);
+}
+
+// --- The file manager: rename, delete, make a folder -------------------------
+
+// Is `path` (canonical) one of the `busy` files, or a folder holding one?
+static bool path_busy(const std::vector<std::string>* busy, const std::string* path)
+{
+    for (size_t i = 0; i < busy->size(); i++)
+    {
+        const std::string* file = &(*busy)[i];
+        bool inside = file->size() > path->size() && file->compare(0, path->size(), *path) == 0 &&
+                      (*file)[path->size()] == '/';
+        if (*file == *path || inside)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// An existing file or folder the file manager may change: inside a root and
+// not the root itself, not a link (a link is renamed or deleted as the user's
+// link, not as what it points at: neither is offered), not in use.
+static NetShareStatus resolve_change(const NetShareFolders* folders, const char* path,
+                                     const std::vector<std::string>* busy, std::string* disk_path)
+{
+    std::vector<std::string> parts;
+    const NetShareRoot* root = nullptr;
+    NetShareStatus status = split_checked(folders, path, &parts, &root);
+    if (status != NetShareStatus::ok)
+    {
+        return status;
+    }
+    if (parts.size() < 2)
+    {
+        return NetShareStatus::refused;   // a shared folder is SETTINGS' to change
+    }
+    std::string real;
+    std::string disk;
+    status = resolve_existing(folders, path, &real, &disk);
+    if (status != NetShareStatus::ok)
+    {
+        return status;
+    }
+    if (host_fs_is_symlink(disk.c_str()))
+    {
+        return NetShareStatus::refused;
+    }
+    if (path_busy(busy, &real) || path_busy(busy, &disk))
+    {
+        return NetShareStatus::busy;
+    }
+    *disk_path = disk;
+    return NetShareStatus::ok;
+}
+
+// A name that doesn't exist yet (rename's target, a new folder): a put's rules
+// for the name (safe, not hidden, nothing this device keeps), its folder there
+// already and inside the root, nothing by that name there.
+static NetShareStatus resolve_new(const NetShareFolders* folders, const char* path,
+                                  const std::vector<std::string>* busy, std::string* disk_path)
+{
+    std::vector<std::string> parts;
+    const NetShareRoot* root = nullptr;
+    NetShareStatus status = put_parts(folders, path, &parts, &root);
+    if (status != NetShareStatus::ok)
+    {
+        return status;
+    }
+    if (refused_file_name(folders, &parts.back()))
+    {
+        host_log(LogLevel::warning, "Network: share: \"%s\" isn't shared (a file of this device)", path);
+        return NetShareStatus::refused;
+    }
+    std::string folder = root->path;
+    for (size_t i = 1; i + 1 < parts.size(); i++)
+    {
+        folder = join(&folder, &parts[i]);
+    }
+    if (!host_fs_is_directory(folder.c_str()))
+    {
+        return NetShareStatus::not_found;
+    }
+    if (!host_fs_is_inside(root->path.c_str(), folder.c_str()))
+    {
+        host_log(LogLevel::warning, "Network: share: refused path \"%s\" (leads out of the shared folders)", path);
+        return NetShareStatus::refused;
+    }
+    std::string target = join(&folder, &parts.back());
+    if (host_fs_exists(target.c_str()) || host_fs_is_symlink(target.c_str()))
+    {
+        return NetShareStatus::exists;
+    }
+    if (path_busy(busy, &target))
+    {
+        return NetShareStatus::busy;   // a put is writing it (its part file is beside it)
+    }
+    *disk_path = target;
+    return NetShareStatus::ok;
+}
+
+NetShareStatus net_share_rename(const NetShareFolders* folders, const char* from, const char* to,
+                                const std::vector<std::string>* busy)
+{
+    std::string from_disk;
+    NetShareStatus status = resolve_change(folders, from, busy, &from_disk);
+    if (status != NetShareStatus::ok)
+    {
+        return status;
+    }
+    std::string to_disk;
+    status = resolve_new(folders, to, busy, &to_disk);
+    if (status != NetShareStatus::ok)
+    {
+        return status;
+    }
+    std::string inside = from_disk + "/";
+    if (to_disk.compare(0, inside.size(), inside) == 0)
+    {
+        return NetShareStatus::refused;   // a folder into itself
+    }
+    // Another disk: the system refuses (failed); the file manager copies then.
+    if (!host_fs_rename(from_disk.c_str(), to_disk.c_str()))
+    {
+        return NetShareStatus::failed;
+    }
+    host_log(LogLevel::info, "Network: share: renamed %s to %s", from, to);
+    return NetShareStatus::ok;
+}
+
+NetShareStatus net_share_delete(const NetShareFolders* folders, const char* path,
+                                const std::vector<std::string>* busy)
+{
+    std::string disk;
+    NetShareStatus status = resolve_change(folders, path, busy, &disk);
+    if (status != NetShareStatus::ok)
+    {
+        return status;
+    }
+    if (host_fs_is_directory(disk.c_str()))
+    {
+        // Only an empty one: hidden files count (a part file is a copy to
+        // resume), so the listing is the disk's, not the device's.
+        std::vector<HostFsEntry> entries;
+        if (!host_fs_list_entries(disk.c_str(), &entries))
+        {
+            return NetShareStatus::failed;
+        }
+        if (!entries.empty())
+        {
+            return NetShareStatus::refused;
+        }
+    }
+    // host_fs_remove_file removes an empty folder too (std::filesystem::remove).
+    if (!host_fs_remove_file(disk.c_str()))
+    {
+        return NetShareStatus::failed;
+    }
+    host_log(LogLevel::info, "Network: share: deleted %s", path);
+    return NetShareStatus::ok;
+}
+
+NetShareStatus net_share_make_folder(const NetShareFolders* folders, const char* path)
+{
+    std::vector<std::string> none;
+    std::string disk;
+    NetShareStatus status = resolve_new(folders, path, &none, &disk);
+    if (status != NetShareStatus::ok)
+    {
+        return status;
+    }
+    if (!host_fs_make_directories(disk.c_str()))
+    {
+        return NetShareStatus::failed;
+    }
+    host_log(LogLevel::info, "Network: share: made folder %s", path);
+    return NetShareStatus::ok;
+}
+
+size_t net_share_answer_op(const NetShareFolders* folders, const uint8_t* request, size_t size,
+                           const std::vector<std::string>* busy, uint8_t* out, size_t capacity)
+{
+    if (size == 0)
+    {
+        return 0;
+    }
+    uint32_t id = 0;
+    std::string path;
+    std::string to;
+    NetShareStatus status = NetShareStatus::ok;
+    switch (static_cast<NetShareMessage>(request[0]))
+    {
+    case NetShareMessage::rename_request:
+        if (!net_share_read_rename_request(request, size, &id, &path, &to))
+        {
+            return 0;
+        }
+        status = net_share_rename(folders, path.c_str(), to.c_str(), busy);
+        break;
+    case NetShareMessage::delete_request:
+        if (!net_share_read_delete_request(request, size, &id, &path))
+        {
+            return 0;
+        }
+        status = net_share_delete(folders, path.c_str(), busy);
+        break;
+    case NetShareMessage::folder_request:
+        if (!net_share_read_folder_request(request, size, &id, &path))
+        {
+            return 0;
+        }
+        status = net_share_make_folder(folders, path.c_str());
+        break;
+    default:
+        return 0;
+    }
+    return net_share_write_op_result(out, capacity, id, status);
 }

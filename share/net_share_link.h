@@ -171,3 +171,8 @@ void     net_share_link_progress(NetShareLink* link, NetShareProgress* progress,
                                  uint32_t* queued);
 // The copies that ended since the last call (moved into `done`).
 void     net_share_link_take_done(NetShareLink* link, std::vector<NetShareClientDone>* done);
+// The file manager's rename / delete / new folder on the host (`to`: rename's
+// new path, else null); 0 when not connected. Their answers since the last
+// call are moved into `done`.
+uint32_t net_share_link_op(NetShareLink* link, NetShareOpKind kind, const char* path, const char* to);
+void     net_share_link_take_ops_done(NetShareLink* link, std::vector<NetShareClientOpDone>* done);

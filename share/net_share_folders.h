@@ -113,3 +113,26 @@ void net_share_discard_put(const char* part);
 
 // The part file next to `target`: "/x/Game.sfc" -> "/x/.Game.sfc.piccolo-part".
 std::string net_share_part_path(const char* target);
+
+// --- The file manager (net_share.h: rename / delete / folder requests) ------
+// Every path is checked as a get's or a put's: the one changed must exist
+// inside a shared folder (not be one, not be a link), the new one follows a
+// put's name rules, its folder must exist and nothing may have its name
+// (`exists`). `busy`: the host paths the copies are reading or writing now
+// (`busy` when the path is one of them or a folder holding one). The same
+// calls serve this piccolo's own file manager, on its own folders.
+
+// A file or folder to another name or folder (`to` names the new one whole).
+// Another disk: `failed` (std::filesystem can't rename across disks).
+NetShareStatus net_share_rename(const NetShareFolders* folders, const char* from, const char* to,
+                                const std::vector<std::string>* busy);
+// A file, or an empty folder (hidden files count: `refused` if any).
+NetShareStatus net_share_delete(const NetShareFolders* folders, const char* path,
+                                const std::vector<std::string>* busy);
+// One new folder in a folder that exists.
+NetShareStatus net_share_make_folder(const NetShareFolders* folders, const char* path);
+
+// The host's whole answer (op_result) to a rename / delete / folder request.
+// Returns its size; 0 if the request isn't one.
+size_t net_share_answer_op(const NetShareFolders* folders, const uint8_t* request, size_t size,
+                           const std::vector<std::string>* busy, uint8_t* out, size_t capacity);

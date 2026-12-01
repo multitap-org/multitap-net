@@ -29,7 +29,7 @@ static void check(bool condition, const char* what)
 static void test_types()
 {
     for (uint32_t type = static_cast<uint32_t>(NetShareMessage::list_request);
-         type <= static_cast<uint32_t>(NetShareMessage::cancel); type++)
+         type <= static_cast<uint32_t>(NetShareMessage::op_result); type++)
     {
         if (net_message_required_cap(static_cast<uint8_t>(type)) != NET_CAP_SHARE)
         {
@@ -265,6 +265,46 @@ static void test_list_pages()
           "screenshots kind round trip");
 }
 
+// The file manager's messages (2026-12-01).
+static void test_file_manager()
+{
+    uint8_t out[NET_LINK_MAX_PAYLOAD];
+    uint32_t id = 0;
+    std::string from;
+    std::string to;
+    NetShareStatus status = NetShareStatus::failed;
+
+    size_t size = net_share_write_rename_request(out, sizeof(out), 9, "roms/a.gba", "roms/b.gba");
+    check(size > 0 && out[0] == 203, "rename_request written");
+    check(net_share_read_rename_request(out, size, &id, &from, &to) && id == 9 && from == "roms/a.gba" &&
+              to == "roms/b.gba",
+          "rename_request read");
+    check(!net_share_read_rename_request(out, size - 1, &id, &from, &to), "rename_request cut refused");
+    check(!net_share_read_delete_request(out, size, &id, &from), "a rename isn't a delete");
+
+    size = net_share_write_delete_request(out, sizeof(out), 10, "SAVES/x.srm");
+    check(size > 0 && out[0] == 204, "delete_request written");
+    check(net_share_read_delete_request(out, size, &id, &from) && id == 10 && from == "SAVES/x.srm",
+          "delete_request read");
+    check(!net_share_read_folder_request(out, size, &id, &from), "a delete isn't a new folder");
+
+    size = net_share_write_folder_request(out, sizeof(out), 11, "roms/new");
+    check(size > 0 && out[0] == 205, "folder_request written");
+    check(net_share_read_folder_request(out, size, &id, &from) && id == 11 && from == "roms/new",
+          "folder_request read");
+    out[size] = 0;
+    check(!net_share_read_folder_request(out, size + 1, &id, &from), "folder_request with a byte more refused");
+
+    size = net_share_write_op_result(out, sizeof(out), 12, NetShareStatus::exists);
+    check(size > 0 && out[0] == 206, "op_result written");
+    check(net_share_read_op_result(out, size, &id, &status) && id == 12 && status == NetShareStatus::exists,
+          "op_result read");
+    out[5] = NET_SHARE_STATUS_COUNT;
+    check(!net_share_read_op_result(out, size, &id, &status), "op_result with an unknown status refused");
+
+    check(net_share_is_message(206) && !net_share_is_message(207), "op_result is the last share message");
+}
+
 int main()
 {
     test_types();
@@ -272,6 +312,7 @@ int main()
     test_answers();
     test_chunks();
     test_list_pages();
+    test_file_manager();
     if (g_failures == 0)
     {
         std::printf("net share: all checks passed\n");

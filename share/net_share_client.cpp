@@ -275,6 +275,57 @@ static void handle_copy(NetShareClient* client, const uint8_t* data, size_t size
     }
 }
 
+// ---------------------------------------------------------------------------
+// The file manager's changes
+// ---------------------------------------------------------------------------
+
+uint32_t net_share_client_op(NetShareClient* client, NetShareOpKind kind, const char* path, const char* to)
+{
+    NetShareClientOp op;
+    op.id = client->next_id++;
+    op.kind = kind;
+    op.path = path;
+    op.to = to != nullptr ? to : "";
+    client->ops.push_back(op);
+    return op.id;
+}
+
+static void handle_op_result(NetShareClient* client, const uint8_t* data, size_t size)
+{
+    uint32_t id = 0;
+    NetShareStatus status = NetShareStatus::failed;
+    if (!net_share_read_op_result(data, size, &id, &status) || client->ops.empty() || !client->ops[0].sent ||
+        client->ops[0].id != id)
+    {
+        return;   // not the one asked (late, or the host broke the protocol)
+    }
+    NetShareClientOpDone done;
+    done.op = client->ops[0];
+    done.status = status;
+    client->ops_done.push_back(done);
+    client->ops.erase(client->ops.begin());
+}
+
+// The next change's request, if none is waiting for its answer.
+static size_t take_op(NetShareClient* client, uint8_t* out, size_t capacity)
+{
+    if (client->ops.empty() || client->ops[0].sent)
+    {
+        return 0;
+    }
+    NetShareClientOp* op = &client->ops[0];
+    op->sent = true;
+    if (op->kind == NetShareOpKind::rename)
+    {
+        return net_share_write_rename_request(out, capacity, op->id, op->path.c_str(), op->to.c_str());
+    }
+    if (op->kind == NetShareOpKind::remove)
+    {
+        return net_share_write_delete_request(out, capacity, op->id, op->path.c_str());
+    }
+    return net_share_write_folder_request(out, capacity, op->id, op->path.c_str());
+}
+
 bool net_share_client_handle(NetShareClient* client, const uint8_t* data, size_t size)
 {
     if (size == 0 || !net_share_is_message(data[0]))
@@ -295,6 +346,9 @@ bool net_share_client_handle(NetShareClient* client, const uint8_t* data, size_t
         break;
     case NetShareMessage::put_ready:
         handle_put_ready(client, data, size);
+        break;
+    case NetShareMessage::op_result:
+        handle_op_result(client, data, size);
         break;
     default:
         handle_copy(client, data, size);
@@ -327,6 +381,11 @@ size_t net_share_client_take(NetShareClient* client, bool may_send, uint8_t* out
         client->list_waiting = true;
         return net_share_write_list_request(out, capacity, client->list_id, client->list_next,
                                             client->list_path.c_str());
+    }
+    size_t op_size = take_op(client, out, capacity);
+    if (op_size > 0)
+    {
+        return op_size;
     }
     begin_next(client);
     if (client->step == NetShareClientStep::asked && client->request_due)
@@ -382,6 +441,14 @@ void net_share_client_progress(NetShareClient* client, NetShareProgress* progres
 void net_share_client_disconnected(NetShareClient* client)
 {
     client->queue.clear();
+    for (size_t i = 0; i < client->ops.size(); i++)
+    {
+        NetShareClientOpDone done;
+        done.op = client->ops[i];
+        done.status = NetShareStatus::failed;
+        client->ops_done.push_back(done);
+    }
+    client->ops.clear();
     client->list_send = false;
     client->list_waiting = false;
     client->list_done = false;

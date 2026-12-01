@@ -9,7 +9,8 @@
 //
 // Disk work (review 2026-11-29, transport A5): the network thread never
 // touches the disk for a request. It checks the capability, channel and guest
-// rule, then queues a job (list, get-begin, put-begin) with a snapshot of the
+// rule, then queues a job (list, get-begin, put-begin; the file manager's
+// rename, delete and new folder) with a snapshot of the
 // shared folders; the host's own worker thread (net_share_host.cpp: one
 // std::thread, a mutex and a condition, the shape of the copy engines')
 // does the canonical / stat / listing / make_directories / free-space calls
@@ -62,6 +63,7 @@ enum class NetShareJobKind : uint8_t
     get,     // resolve a file to send
     put,     // check and prepare where a file goes
     answer,  // nothing to do: a ready answer kept behind earlier jobs of the peer so the order holds
+    op,      // answer a rename / delete / folder request (the file manager)
 };
 
 enum class NetShareJobState : uint8_t
@@ -88,7 +90,8 @@ struct NetShareJob
     uint32_t                  folders_serial = 0;
     std::vector<NetShareRoot> roots;
     std::vector<std::string>  config_refused;
-    std::vector<uint8_t>      request;   // list: the message
+    std::vector<uint8_t>      request;   // list, op: the message
+    std::vector<std::string>  busy;      // op: the host paths the copies were using when it arrived
     uint32_t                  id = 0;
     std::string               path;
     uint64_t                  offset = 0;   // get

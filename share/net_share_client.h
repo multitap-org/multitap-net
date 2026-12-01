@@ -42,6 +42,30 @@ struct NetShareClientDone
     NetShareStatus     status = NetShareStatus::ok;
 };
 
+// The file manager's changes on the host (net_share.h: rename / delete /
+// folder requests), one at a time in the order asked.
+enum class NetShareOpKind : uint8_t
+{
+    rename,        // `path` to `to`
+    remove,        // `path`: a file or an empty folder
+    make_folder,   // `path`
+};
+
+struct NetShareClientOp
+{
+    uint32_t       id = 0;
+    NetShareOpKind kind = NetShareOpKind::rename;
+    std::string    path;   // virtual, in theirs
+    std::string    to;     // rename: the new path
+    bool           sent = false;
+};
+
+struct NetShareClientOpDone
+{
+    NetShareClientOp op;
+    NetShareStatus   status = NetShareStatus::ok;
+};
+
 enum class NetShareClientStep : uint8_t
 {
     idle,
@@ -80,6 +104,10 @@ struct NetShareClient
     uint64_t                        put_mtime = 0;
     bool                            cancel_due = false;
     std::vector<NetShareClientDone> done;   // drained by the frontend
+
+    // The file manager's changes: the first is sent, the rest wait for its answer.
+    std::vector<NetShareClientOp>     ops;
+    std::vector<NetShareClientOpDone> ops_done;   // drained by the frontend
 };
 
 void net_share_client_start(NetShareClient* client, const NetShareFolders* local);
@@ -99,6 +127,10 @@ uint32_t net_share_client_copy(NetShareClient* client, bool to_remote, const cha
 // Stops the copy running and drops the queue.
 void net_share_client_cancel(NetShareClient* client);
 
+// Queues a rename / delete / new folder on the host (its id is given here);
+// its answer lands in `ops_done`.
+uint32_t net_share_client_op(NetShareClient* client, NetShareOpKind kind, const char* path, const char* to);
+
 // A message from the host: true if it was piccolo-share's.
 bool net_share_client_handle(NetShareClient* client, const uint8_t* data, size_t size);
 
@@ -116,5 +148,5 @@ void net_share_client_progress(NetShareClient* client, NetShareProgress* progres
                                uint32_t* queued);
 
 // The connection went away: the copy stops (a get keeps its part file), the
-// queue and the listing are dropped.
+// queue and the listing are dropped; changes not answered end `failed`.
 void net_share_client_disconnected(NetShareClient* client);

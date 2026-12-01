@@ -974,6 +974,158 @@ static void test_link_presence(Fixture* fixture)
     }
 }
 
+// The file manager (2026-12-01): rename, delete, new folder, on disk, through
+// the host's worker and through the client's queue. In roms/fm, a folder of
+// its own.
+static void test_file_manager(Fixture* fixture)
+{
+    const NetShareFolders* folders = &fixture->folders;
+    std::vector<std::string> none;
+    std::string fm = fixture->roms + "/fm";
+
+    // New folder.
+    check(net_share_make_folder(folders, "roms/fm") == NetShareStatus::ok && host_fs_is_directory(fm.c_str()),
+          "new folder made");
+    check(net_share_make_folder(folders, "roms/fm") == NetShareStatus::exists, "a new folder's name taken: exists");
+    check(net_share_make_folder(folders, "roms/nowhere/x") == NetShareStatus::not_found,
+          "a new folder needs its parent there");
+    check(net_share_make_folder(folders, "roms/.hidden-folder") == NetShareStatus::refused, "no hidden new folder");
+    check(net_share_make_folder(folders, "roms/CON") == NetShareStatus::refused, "no device name");
+    check(net_share_make_folder(folders, "roms") == NetShareStatus::refused, "a shared folder isn't made here");
+    check(net_share_make_folder(folders, "nope/x") == NetShareStatus::not_found, "no such shared folder");
+#if !defined(_WIN32)
+    check(net_share_make_folder(folders, "roms/out/x") == NetShareStatus::refused, "not through a link out");
+#endif
+
+    // Rename and move.
+    std::string a = fm + "/a.sav";
+    write_text(&a, "A");
+    check(net_share_rename(folders, "roms/fm/a.sav", "roms/fm/b.sav", &none) == NetShareStatus::ok &&
+              !host_fs_exists(a.c_str()) && host_fs_exists((fm + "/b.sav").c_str()),
+          "renamed");
+    write_text(&a, "A");
+    check(net_share_rename(folders, "roms/fm/a.sav", "roms/fm/b.sav", &none) == NetShareStatus::exists &&
+              host_fs_exists(a.c_str()),
+          "never over a name that exists");
+    check(net_share_rename(folders, "roms/fm/gone.sav", "roms/fm/c.sav", &none) == NetShareStatus::not_found,
+          "renaming what isn't there: not_found");
+    check(net_share_rename(folders, "roms/fm/a.sav", "roms/fm/.a.sav", &none) == NetShareStatus::refused,
+          "not to a hidden name");
+    check(net_share_rename(folders, "roms/fm/a.sav", "roms/fm/net_identity.cfg", &none) == NetShareStatus::refused,
+          "not to a name this device keeps");
+    check(net_share_rename(folders, "roms", "roms/x", &none) == NetShareStatus::refused, "a shared folder stays");
+    check(net_share_rename(folders, "roms/fm", "roms/fm/inner", &none) == NetShareStatus::refused,
+          "a folder not into itself");
+    check(net_share_rename(folders, "roms/fm/a.sav", "SAVES/a.sav", &none) == NetShareStatus::ok &&
+              host_fs_exists((fixture->paths.saves + "/a.sav").c_str()) && !host_fs_exists(a.c_str()),
+          "moved to another shared folder");
+#if !defined(_WIN32)
+    check(net_share_rename(folders, "roms/same", "roms/same2", &none) == NetShareStatus::refused,
+          "a link isn't renamed");
+#endif
+
+    // Busy: a copy uses the file, or a file in the folder.
+    std::string b = fm + "/b.sav";
+    std::vector<std::string> busy;
+    busy.push_back(b);
+    check(net_share_rename(folders, "roms/fm/b.sav", "roms/fm/c.sav", &busy) == NetShareStatus::busy,
+          "a file a copy uses isn't renamed");
+    check(net_share_delete(folders, "roms/fm/b.sav", &busy) == NetShareStatus::busy,
+          "a file a copy uses isn't deleted");
+    check(net_share_rename(folders, "roms/fm", "roms/fm2", &busy) == NetShareStatus::busy,
+          "a folder holding a file in use isn't renamed");
+    std::vector<std::string> busy_target;
+    busy_target.push_back(fm + "/coming.sav");
+    check(net_share_rename(folders, "roms/fm/b.sav", "roms/fm/coming.sav", &busy_target) == NetShareStatus::busy,
+          "not onto a file a put is writing");
+
+    // Delete.
+    check(net_share_delete(folders, "roms/fm", &none) == NetShareStatus::refused, "a folder with files stays");
+    check(net_share_delete(folders, "roms/fm/b.sav", &none) == NetShareStatus::ok && !host_fs_exists(b.c_str()),
+          "a file deleted");
+    std::string part = fm + "/.x.sav.piccolo-part";
+    write_text(&part, "X");
+    check(net_share_delete(folders, "roms/fm", &none) == NetShareStatus::refused,
+          "a folder with only hidden files isn't empty");
+    host_fs_remove_file(part.c_str());
+    check(net_share_delete(folders, "roms/fm/gone.sav", &none) == NetShareStatus::not_found, "deleting nothing");
+    check(net_share_delete(folders, "roms", &none) == NetShareStatus::refused, "a shared folder isn't deleted");
+#if !defined(_WIN32)
+    check(net_share_delete(folders, "roms/gba/secret.txt", &none) == NetShareStatus::refused &&
+              host_fs_exists(fixture->secret.c_str()),
+          "a link isn't deleted (nor what it points at)");
+#endif
+    check(net_share_delete(folders, "roms/fm", &none) == NetShareStatus::ok && !host_fs_exists(fm.c_str()),
+          "an empty folder deleted");
+
+    // The whole answer.
+    uint8_t request[256];
+    uint8_t answer[64];
+    size_t size = net_share_write_folder_request(request, sizeof(request), 31, "roms/fm");
+    size_t answered = net_share_answer_op(folders, request, size, &none, answer, sizeof(answer));
+    uint32_t id = 0;
+    NetShareStatus status = NetShareStatus::failed;
+    check(net_share_read_op_result(answer, answered, &id, &status) && id == 31 && status == NetShareStatus::ok,
+          "op_result answers a folder request");
+    size = net_share_write_list_request(request, sizeof(request), 32, 0, "");
+    check(net_share_answer_op(folders, request, size, &none, answer, sizeof(answer)) == 0,
+          "a list request isn't an op");
+
+    // Through the host: queued for its worker, done there, answered.
+    NetShareHost host;
+    NetAccess access;
+    fake_peer(&access, 2, 0x22);
+    net_share_host_start(&host);
+    net_share_host_set_folders(&host, &fixture->paths);
+    uint32_t before = host.answered;
+    size = net_share_write_folder_request(request, sizeof(request), 33, "roms/fm/by-host");
+    NetAccessEvent event;
+    event_for(&event, 2, 0x22, request, size);
+    check(net_share_host_handle(&host, &access, &event), "a folder request is the share's");
+    check(pump_until_idle(&host, &access), "the worker answered it");
+    check(host.answered == before + 1 && host_fs_is_directory((fm + "/by-host").c_str()),
+          "the host made the folder and answered");
+    event.caps = NET_CAPS_ALL & ~NET_CAP_SHARE;
+    size = net_share_write_delete_request(request, sizeof(request), 34, "roms/fm/by-host");
+    event.data = request;
+    event.size = size;
+    net_share_host_handle(&host, &access, &event);
+    pump_until_idle(&host, &access);
+    check(host_fs_is_directory((fm + "/by-host").c_str()), "without SHARE nothing is deleted");
+    net_share_host_stop(&host);
+
+    // The client: one change at a time, in order; a disconnect ends the rest.
+    NetShareClient client;
+    net_share_client_start(&client, folders);
+    uint32_t first = net_share_client_op(&client, NetShareOpKind::rename, "roms/a", "roms/b");
+    uint32_t second = net_share_client_op(&client, NetShareOpKind::remove, "roms/c", nullptr);
+    uint8_t out[256];
+    NetChannel channel = NetChannel::files;
+    size = net_share_client_take(&client, false, out, sizeof(out), &channel);
+    std::string from;
+    std::string to;
+    check(net_share_read_rename_request(out, size, &id, &from, &to) && id == first && from == "roms/a" &&
+              to == "roms/b" && channel == NetChannel::control,
+          "the client sends the first change");
+    check(net_share_client_take(&client, false, out, sizeof(out), &channel) == 0,
+          "the second waits for the first's answer");
+    size = net_share_write_op_result(answer, sizeof(answer), second, NetShareStatus::ok);
+    net_share_client_handle(&client, answer, size);
+    check(client.ops_done.empty(), "an answer to what wasn't asked is ignored");
+    size = net_share_write_op_result(answer, sizeof(answer), first, NetShareStatus::exists);
+    check(net_share_client_handle(&client, answer, size), "op_result is the share's");
+    check(client.ops_done.size() == 1 && client.ops_done[0].op.id == first &&
+              client.ops_done[0].status == NetShareStatus::exists,
+          "the first's answer is kept");
+    size = net_share_client_take(&client, false, out, sizeof(out), &channel);
+    check(net_share_read_delete_request(out, size, &id, &from) && id == second && from == "roms/c",
+          "then the second is sent");
+    net_share_client_disconnected(&client);
+    check(client.ops.empty() && client.ops_done.size() == 2 && client.ops_done[1].status == NetShareStatus::failed,
+          "a disconnect ends the unanswered one as failed");
+    net_share_client_stop(&client);
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2)
@@ -1001,6 +1153,7 @@ int main(int argc, char** argv)
     test_worker(&fixture);
     test_stop_in_worker(&fixture);
     test_link_presence(&fixture);
+    test_file_manager(&fixture);
 
     if (g_failures == 0)
     {

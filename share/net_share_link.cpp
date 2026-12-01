@@ -571,3 +571,20 @@ void net_share_link_take_done(NetShareLink* link, std::vector<NetShareClientDone
     done->clear();
     done->swap(link->share.done);
 }
+
+uint32_t net_share_link_op(NetShareLink* link, NetShareOpKind kind, const char* path, const char* to)
+{
+    std::lock_guard<std::mutex> guard(link->lock);
+    if (link->state != NetShareLinkState::ready)
+    {
+        return 0;
+    }
+    return net_share_client_op(&link->share, kind, path, to);
+}
+
+void net_share_link_take_ops_done(NetShareLink* link, std::vector<NetShareClientOpDone>* done)
+{
+    std::lock_guard<std::mutex> guard(link->lock);
+    done->clear();
+    done->swap(link->share.ops_done);
+}

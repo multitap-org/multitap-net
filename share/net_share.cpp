@@ -46,7 +46,7 @@ static size_t writer_end(const NetWriter* writer)
 bool net_share_is_message(uint8_t type)
 {
     return type >= static_cast<uint8_t>(NetShareMessage::list_request) &&
-           type <= static_cast<uint8_t>(NetShareMessage::cancel);
+           type <= static_cast<uint8_t>(NetShareMessage::op_result);
 }
 
 // ---------------------------------------------------------------------------
@@ -321,5 +321,76 @@ size_t net_share_write_cancel(uint8_t* out, size_t capacity, uint32_t id)
 bool net_share_read_cancel(const uint8_t* data, size_t size, uint32_t* id)
 {
     NetReader reader = reader_begin(data, size, NetShareMessage::cancel, id);
+    return net_wire_done(&reader);
+}
+
+// ---------------------------------------------------------------------------
+// The file manager: rename, delete, make a folder
+// ---------------------------------------------------------------------------
+
+size_t net_share_write_rename_request(uint8_t* out, size_t capacity, uint32_t id, const char* from, const char* to)
+{
+    NetWriter writer = writer_begin(out, capacity, NetShareMessage::rename_request, id);
+    net_wire_put_text(&writer, from, std::strlen(from));
+    net_wire_put_text(&writer, to, std::strlen(to));
+    return writer_end(&writer);
+}
+
+bool net_share_read_rename_request(const uint8_t* data, size_t size, uint32_t* id, std::string* from,
+                                   std::string* to)
+{
+    NetReader reader = reader_begin(data, size, NetShareMessage::rename_request, id);
+    net_wire_get_text(&reader, from);
+    net_wire_get_text(&reader, to);
+    return net_wire_done(&reader);
+}
+
+// delete_request and folder_request: an id and one path.
+static size_t write_path_request(uint8_t* out, size_t capacity, NetShareMessage type, uint32_t id, const char* path)
+{
+    NetWriter writer = writer_begin(out, capacity, type, id);
+    net_wire_put_text(&writer, path, std::strlen(path));
+    return writer_end(&writer);
+}
+
+static bool read_path_request(const uint8_t* data, size_t size, NetShareMessage type, uint32_t* id,
+                              std::string* path)
+{
+    NetReader reader = reader_begin(data, size, type, id);
+    net_wire_get_text(&reader, path);
+    return net_wire_done(&reader);
+}
+
+size_t net_share_write_delete_request(uint8_t* out, size_t capacity, uint32_t id, const char* path)
+{
+    return write_path_request(out, capacity, NetShareMessage::delete_request, id, path);
+}
+
+bool net_share_read_delete_request(const uint8_t* data, size_t size, uint32_t* id, std::string* path)
+{
+    return read_path_request(data, size, NetShareMessage::delete_request, id, path);
+}
+
+size_t net_share_write_folder_request(uint8_t* out, size_t capacity, uint32_t id, const char* path)
+{
+    return write_path_request(out, capacity, NetShareMessage::folder_request, id, path);
+}
+
+bool net_share_read_folder_request(const uint8_t* data, size_t size, uint32_t* id, std::string* path)
+{
+    return read_path_request(data, size, NetShareMessage::folder_request, id, path);
+}
+
+size_t net_share_write_op_result(uint8_t* out, size_t capacity, uint32_t id, NetShareStatus status)
+{
+    NetWriter writer = writer_begin(out, capacity, NetShareMessage::op_result, id);
+    net_wire_put_u8(&writer, static_cast<uint8_t>(status));
+    return writer_end(&writer);
+}
+
+bool net_share_read_op_result(const uint8_t* data, size_t size, uint32_t* id, NetShareStatus* status)
+{
+    NetReader reader = reader_begin(data, size, NetShareMessage::op_result, id);
+    read_status(&reader, status);
     return net_wire_done(&reader);
 }

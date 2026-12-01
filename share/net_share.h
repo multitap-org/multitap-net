@@ -37,6 +37,19 @@
 //   receiver        result          id u32 | status u8               (ok: checked and in place)
 //   either          cancel          id u32
 //
+// The file manager (Andrés, 2026-12-01: TOOLS > FILE MANAGER) changes the
+// host's shared folders in place, with the same permission:
+//
+//   client -> host  rename_request  id u32 | from path | to path  (a file or folder; to any
+//                                                                 shared folder, never over a name
+//                                                                 that exists: MOVE is this too)
+//   client -> host  delete_request  id u32 | path                 (a file, or an empty folder)
+//   client -> host  folder_request  id u32 | path                 (one new folder; its parent exists)
+//   host -> client  op_result       id u32 | status u8
+//
+// The new names follow a put's rules (no hidden name, nothing the device
+// keeps); a file a copy is reading or writing now is `busy`.
+//
 // `id` is the client's, one per file, echoed by both sides. The hash is the
 // whole file's (from byte 0, the part already there included), computed by
 // the sender as it reads and checked by the receiver once it has it all; a
@@ -61,6 +74,10 @@ enum class NetShareMessage : uint8_t
     end = 200,
     result = 201,
     cancel = 202,
+    rename_request = 203,
+    delete_request = 204,
+    folder_request = 205,
+    op_result = 206,
 };
 
 constexpr size_t   NET_SHARE_HASH_SIZE = 32;      // BLAKE2b-256
@@ -108,7 +125,7 @@ struct NetShareEntry
 };
 
 // Is this first byte of a message one of piccolo-share's (list_request to
-// cancel)?
+// op_result)?
 bool net_share_is_message(uint8_t type);
 
 // --- messages ---------------------------------------------------------------
@@ -164,3 +181,16 @@ bool   net_share_read_result(const uint8_t* data, size_t size, uint32_t* id, Net
 
 size_t net_share_write_cancel(uint8_t* out, size_t capacity, uint32_t id);
 bool   net_share_read_cancel(const uint8_t* data, size_t size, uint32_t* id);
+
+size_t net_share_write_rename_request(uint8_t* out, size_t capacity, uint32_t id, const char* from, const char* to);
+bool   net_share_read_rename_request(const uint8_t* data, size_t size, uint32_t* id, std::string* from,
+                                     std::string* to);
+
+size_t net_share_write_delete_request(uint8_t* out, size_t capacity, uint32_t id, const char* path);
+bool   net_share_read_delete_request(const uint8_t* data, size_t size, uint32_t* id, std::string* path);
+
+size_t net_share_write_folder_request(uint8_t* out, size_t capacity, uint32_t id, const char* path);
+bool   net_share_read_folder_request(const uint8_t* data, size_t size, uint32_t* id, std::string* path);
+
+size_t net_share_write_op_result(uint8_t* out, size_t capacity, uint32_t id, NetShareStatus status);
+bool   net_share_read_op_result(const uint8_t* data, size_t size, uint32_t* id, NetShareStatus* status);
