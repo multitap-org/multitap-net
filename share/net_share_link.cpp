@@ -334,13 +334,24 @@ void net_share_link_set_beacon(NetShareLink* link, const char* server)
 bool net_share_link_connect_paired(NetShareLink* link, uint32_t device)
 {
     std::lock_guard<std::mutex> guard(link->lock);
-    if (!link->running || link->beacon.empty() || device >= link->client.trust.devices.size())
+    if (!link->running || device >= link->client.trust.devices.size())
+    {
+        return false;
+    }
+    // The beacon it was last reached through (net_devices.cfg, review n17: a
+    // device paired through a self-hosted beacon), else the setting.
+    std::string beacon = link->client.trust.devices[device].beacon;
+    if (beacon.empty())
+    {
+        beacon = link->beacon;
+    }
+    if (beacon.empty())
     {
         return false;
     }
     link->connect_device = static_cast<int32_t>(device);
     link->connect_code.clear();
-    connect_through_beacon(link, &link->beacon);
+    connect_through_beacon(link, &beacon);
     return true;
 }
 

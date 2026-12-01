@@ -138,7 +138,9 @@ bool net_share_link_enter_code(NetShareLink* link, const char* code);
 // through its signaling; net_client_connect_beacon): `server` is the
 // frontend's beacon setting ("" = none: the calls below fail).
 void net_share_link_set_beacon(NetShareLink* link, const char* server);
-// To a piccolo we paired with (the index into the status' `paired`).
+// To a piccolo we paired with (the index into the status' `paired`), through
+// the beacon it was last reached through (its record's `beacon`), else the
+// frontend's setting. (Presence asks only the setting's beacon.)
 bool net_share_link_connect_paired(NetShareLink* link, uint32_t device);
 // Pairs across the internet with `code`, typed by our user (the other device
 // shows it: GENERATE PAIRING CODE, waiting in the code's pairing room on the

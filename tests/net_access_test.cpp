@@ -1279,6 +1279,16 @@ static void test_link_unpaired(const char* folder)
     link_pump_until(host, link, NetShareLinkState::off, 300, &status);
     check(status.refusal == NetClientRefusal::not_paired, "link: still not_paired later");
 
+    // A paired device's own beacon (n17): used when the setting is empty.
+    NetTrust beacon_list;
+    net_trust_add(&beacon_list, host_key.public_key, "LINK HOST");
+    beacon_list.devices[0].beacon = "beacon.invalid.";
+    check(net_trust_save(&beacon_list, client_trust.c_str()), "link: a record with its beacon");
+    link_pump_until(host, link, NetShareLinkState::off, 100, &status);
+    check(status.paired.size() == 1, "link: it reloaded the list");
+    check(net_share_link_connect_paired(link, 0), "link: connects through the device's own beacon, none set");
+    net_share_link_disconnect(link);
+
     net_share_link_stop(link);
     net_access_destroy(host);
     delete link;
