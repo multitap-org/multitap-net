@@ -903,6 +903,8 @@ static void test_pairing(const char* folder)
     pump_while(loop, &loop->host_code_expired, true);
     check(loop->host_code_expired && !loop->host.showing, "the shown code expires after 5 minutes");
     check(NET_ACCESS_REQUEST_SECONDS == 300.0, "requests and shown codes wait 5 minutes");
+    check(NET_PAIR_WAIT_SECONDS == 300 && NET_ACCESS_REQUEST_SECONDS == NET_PAIR_WAIT_SECONDS,
+          "every pairing wait is the one constant");
 
     net_client_destroy(&loop->client);
     net_access_destroy(&loop->host);
