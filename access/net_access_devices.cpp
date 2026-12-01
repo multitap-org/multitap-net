@@ -193,12 +193,21 @@ bool net_access_on_authorized_control(NetAccess* access, uint32_t index, const N
     NetCaps granted = 0;
     if (net_message_read_grant(data, size, &granted))
     {
-        net_access_edit_begin(access);
-        if (peer->state == NetAccessPeerState::authorized)
+        // Saved only when it changed (review 2026-11-29, access A8): every
+        // grant is a load and a save under the file lock, and a device could
+        // send them as fast as it likes.
+        bool changed = peer->state == NetAccessPeerState::authorized && peer->device >= 0 &&
+                       static_cast<size_t>(peer->device) < access->trust.devices.size() &&
+                       access->trust.devices[static_cast<size_t>(peer->device)].granted != granted;
+        if (changed)
         {
-            access->trust.devices[static_cast<size_t>(peer->device)].granted = granted;
+            net_access_edit_begin(access);
+            if (peer->state == NetAccessPeerState::authorized)
+            {
+                access->trust.devices[static_cast<size_t>(peer->device)].granted = granted;
+            }
+            net_access_edit_end(access);
         }
-        net_access_edit_end(access);
         if (peer->state != NetAccessPeerState::authorized)
         {
             return false;
