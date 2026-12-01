@@ -194,6 +194,227 @@ void net_pair_try_leave(NetPairTry* t, const NetPairLinkCalls* calls, bool keep_
     try_reset(t);
 }
 
+// --- GENERATE PAIRING CODE and requests ---------------------------------------
+
+// The shown code is gone; its ticks stay for the next one.
+static void offer_clear_shown(NetPairOffer* o)
+{
+    o->shown = false;
+    std::memset(o->shown_code, 0, sizeof(o->shown_code));
+    o->shown_since = 0.0;
+}
+
+static void offer_clear_request(NetPairOffer* o)
+{
+    o->request = false;
+    o->request_fresh = false;
+    o->request_retry = false;
+    o->request_peer = 0;
+    o->request_info = {};
+    o->request_signed = false;
+    std::memset(o->request_code, 0, sizeof(o->request_code));
+    o->request_grants = 0;
+    o->request_since = 0.0;
+}
+
+static uint32_t offer_notice(NetPairOffer* o, NetPairNotice notice, double now)
+{
+    o->notice = notice;
+    o->notice_at = now;
+    return NET_PAIR_NEWS_NOTICE;
+}
+
+bool net_pair_offer_show(NetPairOffer* o, NetAccess* access, double now)
+{
+    if (access == nullptr || o->shown || !net_access_show_code(access, o->shown_grants, o->shown_code))
+    {
+        return false;
+    }
+    o->shown = true;
+    o->shown_since = now;
+    return true;
+}
+
+void net_pair_offer_end_shown(NetPairOffer* o, NetAccess* access)
+{
+    if (access != nullptr && o->shown)
+    {
+        net_access_end_code(access);
+    }
+    offer_clear_shown(o);
+}
+
+void net_pair_offer_set_shown_grants(NetPairOffer* o, NetAccess* access, NetCaps grants)
+{
+    o->shown_grants = grants;
+    if (access != nullptr && o->shown)
+    {
+        net_access_set_shown_grants(access, grants);
+    }
+}
+
+bool net_pair_offer_set_request_grants(NetPairOffer* o, NetAccess* access, uint32_t peer, NetCaps grants)
+{
+    // The request drawn is still the one up.
+    if (!o->request || o->request_peer != peer)
+    {
+        return false;
+    }
+    o->request_grants = grants;
+    if (access != nullptr)
+    {
+        net_access_set_pairing_grants(access, peer, grants);
+    }
+    return true;
+}
+
+void net_pair_offer_refuse(NetPairOffer* o, NetAccess* access)
+{
+    if (access != nullptr && o->request)
+    {
+        net_access_refuse_pairing(access, o->request_peer);
+    }
+    offer_clear_request(o);
+}
+
+void net_pair_offer_end_done(NetPairOffer* o)
+{
+    o->done = false;
+}
+
+void net_pair_offer_network_stopped(NetPairOffer* o)
+{
+    offer_clear_request(o);
+    offer_clear_shown(o);
+}
+
+// A device asks on this network: the request, one at a time (another one asks
+// again on its own once this one is done). Asking again from the same peer
+// (a new code after a wrong one) keeps the ticks.
+static void offer_take_request(NetPairOffer* o, const NetAccessEvent* event, double now)
+{
+    if (o->request && o->request_peer != event->peer)
+    {
+        return;
+    }
+    bool same = o->request;
+    o->request = true;
+    o->request_fresh = true;
+    o->request_retry = event->retry;
+    o->request_peer = event->peer;
+    o->request_info = event->info;
+    o->request_signed = event->signed_build;
+    std::snprintf(o->request_code, sizeof(o->request_code), "%s", event->code);
+    if (!same)
+    {
+        o->request_grants = event->caps;   // the default ticks, until the user changes them
+        o->request_since = now;
+    }
+}
+
+// A device paired: PAIRED WITH, if it was the request's or the shown code's.
+static uint32_t offer_take_paired(NetPairOffer* o, const NetAccessEvent* event, double now)
+{
+    bool from_request = o->request && o->request_peer == event->peer;
+    // Not the request's: the shown code's (it ends once a device paired with it).
+    bool from_shown = !from_request && o->shown;
+    if (!from_request && !from_shown)
+    {
+        return 0;
+    }
+    if (from_request)
+    {
+        offer_clear_request(o);
+    }
+    else
+    {
+        offer_clear_shown(o);
+    }
+    o->done = true;
+    o->done_peer = event->peer;
+    o->done_info = event->info;
+    o->done_signed = event->signed_build;
+    std::memcpy(o->done_key, event->key, NET_KEY_SIZE);
+    o->done_here = event->caps;
+    o->done_there = 0;
+    o->done_there_known = false;
+    o->done_since = now;
+    return NET_PAIR_NEWS_PAIRED;
+}
+
+// The shown code is gone on the NetAccess (its time ran out, or it was
+// guessed at too many times).
+static uint32_t offer_shown_gone(NetPairOffer* o, NetPairNotice notice, double now)
+{
+    if (!o->shown)
+    {
+        return 0;
+    }
+    offer_clear_shown(o);
+    uint32_t news = offer_notice(o, notice, now);
+    if (!o->request && !o->done)
+    {
+        news |= NET_PAIR_NEWS_CODE_GONE;
+    }
+    return news;
+}
+
+uint32_t net_pair_offer_take(NetPairOffer* o, const NetAccessEvent* event, double now)
+{
+    switch (event->type)
+    {
+    case NetAccessEventType::pairing_requested:
+        offer_take_request(o, event, now);
+        return 0;
+    case NetAccessEventType::paired:
+        return offer_take_paired(o, event, now);
+    case NetAccessEventType::granted:
+        // What the device just paired lets us use there.
+        if (o->done && event->peer == o->done_peer)
+        {
+            o->done_there = event->caps;
+            o->done_there_known = true;
+        }
+        return 0;
+    case NetAccessEventType::closed:
+        // A request that went without pairing (it cancelled, left, or was
+        // refused); an authorized device's close isn't one.
+        if (event->device < 0 && o->request && o->request_peer == event->peer)
+        {
+            offer_clear_request(o);
+        }
+        return 0;
+    case NetAccessEventType::pairing_failed:
+        // A device typed too many wrong codes (for the request's code, or the
+        // shown one): it's closed.
+        if (o->request && o->request_peer == event->peer)
+        {
+            offer_clear_request(o);
+        }
+        return offer_notice(o, NetPairNotice::too_many_wrong, now);
+    case NetAccessEventType::request_expired:
+        if (!o->request || o->request_peer != event->peer)
+        {
+            return 0;
+        }
+        host_log(LogLevel::info, "Pair: the request from \"%s\" timed out", o->request_info.name);
+        offer_clear_request(o);
+        return offer_notice(o, NetPairNotice::timed_out, now);
+    case NetAccessEventType::code_expired:
+        return offer_shown_gone(o, NetPairNotice::timed_out, now);
+    case NetAccessEventType::code_ended:
+        return offer_shown_gone(o, NetPairNotice::too_many_wrong, now);
+    case NetAccessEventType::none:
+    case NetAccessEventType::authorized:
+    case NetAccessEventType::message:
+    case NetAccessEventType::unpaired:
+    case NetAccessEventType::guest_joined:
+    case NetAccessEventType::guest_full:
+        break;
+    }
+    return 0;
+}
+
 // --- Notices --------------------------------------------------------------------
 
 static const char* notice_key(NetPairNotice notice, NetClientRefusal refusal)
@@ -249,6 +470,16 @@ const char* net_pair_try_notice_key(const NetPairTry* t)
 const char* net_pair_try_notice_english(const NetPairTry* t)
 {
     return notice_english(t->notice, t->refusal);
+}
+
+const char* net_pair_offer_notice_key(const NetPairOffer* o)
+{
+    return notice_key(o->notice, NetClientRefusal::none);
+}
+
+const char* net_pair_offer_notice_english(const NetPairOffer* o)
+{
+    return notice_english(o->notice, NetClientRefusal::none);
 }
 
 const char* net_pair_wrong_code_key()

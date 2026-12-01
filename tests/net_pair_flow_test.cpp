@@ -2,7 +2,9 @@
 // NetPairTry over a fake connection that records what it is asked (every
 // step, the time-out from the press, each refusal's notice key), then over a
 // real NetAccess + NetClient on loopback (LAN pairing with one wrong code, a
-// device that knew us, a refusal taken within one frame).
+// device that knew us, a refusal taken within one frame). GENERATE PAIRING
+// CODE's NetPairOffer event by event, then against a NetPairTry over the real
+// protocol (a request with ticks, its 5 minutes, the shown code, its 5 minutes).
 //
 // Exit code 0 = all checks passed. Each failure is printed.
 
@@ -392,9 +394,11 @@ static void test_try_expire()
 // request's code (the typer reads it off "the screen").
 struct RealHost
 {
-    NetAccess* access = nullptr;
-    char       code[NET_PAIR_CODE_DIGITS + 1] = {};
-    bool       code_fresh = false;
+    NetAccess*    access = nullptr;
+    char          code[NET_PAIR_CODE_DIGITS + 1] = {};
+    bool          code_fresh = false;
+    NetPairOffer* offer = nullptr;   // the host's showing side, when the test runs one
+    uint32_t      news = 0;          // NET_PAIR_NEWS_* it returned since the test cleared it
 };
 
 static bool client_connect(void* user, NetAddress address)
@@ -428,6 +432,10 @@ static void real_host_poll(RealHost* host)
         {
             std::snprintf(host->code, sizeof(host->code), "%s", event.code);
             host->code_fresh = true;
+        }
+        if (host->offer != nullptr)
+        {
+            host->news |= net_pair_offer_take(host->offer, &event, net_seconds());
         }
     }
 }
@@ -560,12 +568,335 @@ static void test_try_real(const char* folder)
     delete host.access;
 }
 
+// --- GENERATE PAIRING CODE and requests, event by event -----------------------------
+
+static NetAccessEvent access_event(NetAccessEventType type, uint32_t peer)
+{
+    NetAccessEvent event;
+    event.type = type;
+    event.peer = peer;
+    return event;
+}
+
+static NetAccessEvent request_event(uint32_t peer, const char* name, const char* code, NetCaps ticks, bool retry)
+{
+    NetAccessEvent event = access_event(NetAccessEventType::pairing_requested, peer);
+    net_device_info_set_name(&event.info, name);
+    event.info.kind = NetAppKind::piccoletto;
+    event.signed_build = true;
+    std::snprintf(event.code, sizeof(event.code), "%s", code);
+    event.caps = ticks;
+    event.retry = retry;
+    return event;
+}
+
+static NetAccessEvent paired_event(uint32_t peer, const char* name, uint8_t key_byte, NetCaps caps)
+{
+    NetAccessEvent event = access_event(NetAccessEventType::paired, peer);
+    net_device_info_set_name(&event.info, name);
+    std::memset(event.key, key_byte, NET_KEY_SIZE);
+    event.device = 0;
+    event.caps = caps;
+    return event;
+}
+
+// A request: one at a time; the same peer asking again keeps its ticks; it
+// pairs, then says what it lets us use.
+static void test_offer_request()
+{
+    NetPairOffer o;
+    NetAccessEvent event = request_event(2, "ANA", "111111111", NET_CAP_GAMEPAD | NET_CAP_STREAM, false);
+    check(net_pair_offer_take(&o, &event, 10.0) == 0 && o.request && o.request_fresh && o.request_peer == 2 &&
+              std::strcmp(o.request_info.name, "ANA") == 0 && o.request_signed &&
+              std::strcmp(o.request_code, "111111111") == 0 && o.request_grants == (NET_CAP_GAMEPAD | NET_CAP_STREAM) &&
+              o.request_since == 10.0,
+          "request: up, with its code and the default ticks");
+    check(!net_pair_offer_set_request_grants(&o, nullptr, 3, NET_CAP_STREAM) &&
+              o.request_grants == (NET_CAP_GAMEPAD | NET_CAP_STREAM),
+          "request: another peer's ticks: no");
+    check(net_pair_offer_set_request_grants(&o, nullptr, 2, NET_CAP_STREAM) && o.request_grants == NET_CAP_STREAM,
+          "request: the ticks changed");
+    o.request_fresh = false;   // the app raised its window
+
+    event = request_event(5, "BOB", "222222222", NET_CAP_GAMEPAD, false);
+    check(net_pair_offer_take(&o, &event, 11.0) == 0 && o.request_peer == 2 && !o.request_fresh &&
+              std::strcmp(o.request_code, "111111111") == 0,
+          "request: one at a time (another one asks again later)");
+
+    event = request_event(2, "ANA", "333333333", NET_CAP_GAMEPAD | NET_CAP_STREAM, true);
+    check(net_pair_offer_take(&o, &event, 12.0) == 0 && o.request_fresh && o.request_retry &&
+              std::strcmp(o.request_code, "333333333") == 0 && o.request_grants == NET_CAP_STREAM &&
+              o.request_since == 10.0,
+          "request: asked again after a wrong code: the new code, the ticks kept, since when it came");
+
+    event = access_event(NetAccessEventType::closed, 5);
+    net_pair_offer_take(&o, &event, 12.5);
+    check(o.request && o.request_peer == 2, "request: another peer's close: still up");
+
+    event = paired_event(2, "ANA", 9, NET_CAP_STREAM);
+    event.signed_build = true;
+    check(net_pair_offer_take(&o, &event, 13.0) == NET_PAIR_NEWS_PAIRED, "request: paired: PAIRED WITH news");
+    check(!o.request && o.done && o.done_peer == 2 && std::strcmp(o.done_info.name, "ANA") == 0 && o.done_signed &&
+              key_is(o.done_key, 9) && o.done_here == NET_CAP_STREAM && !o.done_there_known && o.done_since == 13.0,
+          "request: PAIRED WITH: who, by key, what it may use here, NOT KNOWN YET there");
+
+    event = access_event(NetAccessEventType::granted, 4);
+    event.caps = NET_CAP_SHARE;
+    net_pair_offer_take(&o, &event, 14.0);
+    check(!o.done_there_known, "granted: another peer's: not ours");
+    event = access_event(NetAccessEventType::granted, 2);
+    event.caps = NET_CAP_SHARE;
+    net_pair_offer_take(&o, &event, 14.0);
+    check(o.done_there_known && o.done_there == NET_CAP_SHARE, "granted: what it lets us use there");
+
+    // A device paired some other way (FILE TRANSFER's own request elsewhere):
+    // not ours, nothing changes.
+    net_pair_offer_end_done(&o);
+    event = paired_event(6, "OTHER", 1, NET_CAP_GAMEPAD);
+    check(net_pair_offer_take(&o, &event, 15.0) == 0 && !o.done, "paired: neither the request's nor the shown code's");
+
+    // A request that goes (cancelled there, left): gone, no notice.
+    event = request_event(7, "CARL", "444444444", NET_CAP_GAMEPAD, false);
+    net_pair_offer_take(&o, &event, 16.0);
+    NetAccessEvent closed = access_event(NetAccessEventType::closed, 7);
+    check(net_pair_offer_take(&o, &closed, 17.0) == 0 && !o.request && o.notice == NetPairNotice::none,
+          "closed: the request is gone, no notice");
+
+    // Refused here (CANCEL): gone.
+    net_pair_offer_take(&o, &event, 18.0);
+    net_pair_offer_refuse(&o, nullptr);
+    check(!o.request && o.request_code[0] == '\0', "refuse: gone");
+}
+
+// The waits the NetAccess times out, and the codes guessed too often.
+static void test_offer_ends()
+{
+    NetPairOffer o;
+    NetAccessEvent event = request_event(3, "ANA", "111111111", NET_CAP_GAMEPAD, false);
+    net_pair_offer_take(&o, &event, 1.0);
+    NetAccessEvent expired = access_event(NetAccessEventType::request_expired, 4);
+    check(net_pair_offer_take(&o, &expired, 2.0) == 0 && o.request, "request_expired: another peer's: nothing");
+    expired.peer = 3;
+    check(net_pair_offer_take(&o, &expired, 301.0) == NET_PAIR_NEWS_NOTICE && !o.request &&
+              o.notice == NetPairNotice::timed_out && o.notice_at == 301.0 &&
+              std::strcmp(net_pair_offer_notice_key(&o), "net_pair_timed_out") == 0 &&
+              std::strcmp(net_pair_offer_notice_english(&o), "PAIRING TIMED OUT") == 0,
+          "request_expired: gone, PAIRING TIMED OUT");
+    NetAccessEvent closed = access_event(NetAccessEventType::closed, 3);
+    check(net_pair_offer_take(&o, &closed, 301.5) == 0 && o.notice == NetPairNotice::timed_out,
+          "request_expired: its closed follows, the notice stays");
+
+    net_pair_offer_take(&o, &event, 302.0);
+    NetAccessEvent failed = access_event(NetAccessEventType::pairing_failed, 3);
+    check(net_pair_offer_take(&o, &failed, 303.0) == NET_PAIR_NEWS_NOTICE && !o.request &&
+              o.notice == NetPairNotice::too_many_wrong &&
+              std::strcmp(net_pair_offer_notice_key(&o), "net_refused_wrong_code") == 0 &&
+              std::strcmp(net_pair_offer_notice_english(&o), "TOO MANY WRONG PAIRING ATTEMPTS") == 0,
+          "pairing_failed: the request gone, TOO MANY WRONG PAIRING ATTEMPTS");
+
+    // The shown code (as if shown: no NetAccess here).
+    o = {};
+    o.shown_grants = NET_CAP_STREAM;
+    o.shown = true;
+    std::snprintf(o.shown_code, sizeof(o.shown_code), "%s", "555555555");
+    NetAccessEvent code_expired = access_event(NetAccessEventType::code_expired, NET_NO_PEER);
+    check(net_pair_offer_take(&o, &code_expired, 400.0) == (NET_PAIR_NEWS_NOTICE | NET_PAIR_NEWS_CODE_GONE) &&
+              !o.shown && o.shown_code[0] == '\0' && o.shown_grants == NET_CAP_STREAM &&
+              o.notice == NetPairNotice::timed_out,
+          "code_expired: gone (the window may close), timed out, its ticks stay");
+    check(net_pair_offer_take(&o, &code_expired, 401.0) == 0 && o.notice_at == 400.0,
+          "code_expired with no code shown: nothing");
+
+    o.shown = true;
+    net_pair_offer_take(&o, &event, 402.0);   // a request up: the window stays
+    NetAccessEvent ended = access_event(NetAccessEventType::code_ended, NET_NO_PEER);
+    check(net_pair_offer_take(&o, &ended, 403.0) == NET_PAIR_NEWS_NOTICE && !o.shown && o.request &&
+              o.notice == NetPairNotice::too_many_wrong,
+          "code_ended: gone, too many wrong; a request up keeps the window");
+
+    // A device typed the shown code: PAIRED WITH from it, the code ends.
+    net_pair_offer_refuse(&o, nullptr);
+    o.shown = true;
+    event = paired_event(8, "DAN", 4, NET_CAP_STREAM);
+    check(net_pair_offer_take(&o, &event, 404.0) == NET_PAIR_NEWS_PAIRED && o.done && o.done_peer == 8 && !o.shown,
+          "paired with the shown code: PAIRED WITH, the code gone");
+
+    // Networking stopped: the request and the code were its; ticks and PAIRED WITH stay.
+    net_pair_offer_take(&o, &event, 405.0);
+    o.shown = true;
+    event = request_event(1, "EVE", "666666666", NET_CAP_GAMEPAD, false);
+    net_pair_offer_take(&o, &event, 406.0);
+    net_pair_offer_network_stopped(&o);
+    check(!o.shown && !o.request && o.done && o.shown_grants == NET_CAP_STREAM, "network stopped");
+    check(!net_pair_offer_show(&o, nullptr, 407.0) && !o.shown, "show with networking off: nothing");
+
+    // Events that aren't pairing's change nothing.
+    NetAccessEvent other = access_event(NetAccessEventType::authorized, 1);
+    check(net_pair_offer_take(&o, &other, 408.0) == 0 && o.done && !o.request && !o.shown &&
+              o.notice == NetPairNotice::too_many_wrong,
+          "authorized: nothing");
+}
+
+// --- Both sides over the real protocol ------------------------------------------------
+
+// Pumps until the try reports `until` and the host's news has `news` (0: no need).
+static void real_pump_both(RealHost* host, NetClient* client, NetPairTry* t, NetPairTryNews until, uint32_t news,
+                           int milliseconds)
+{
+    bool reached = until == NetPairTryNews::none;
+    for (int i = 0; i < milliseconds / 10; i++)
+    {
+        real_host_poll(host);
+        NetClientEvent event;
+        while (net_client_poll(client, &event))
+        {
+            reached = net_pair_try_take(t, &event, net_seconds()) == until || reached;
+        }
+        if (reached && (host->news & news) == news)
+        {
+            return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+}
+
+// A NetPairTry typing what a NetPairOffer shows: a request with ticks, the
+// request's 5 minutes, the shown code, the shown code's 5 minutes.
+static void test_offer_real(const char* folder)
+{
+    std::string host_trust = std::string(folder) + "/offer_host_devices.cfg";
+    std::string client_trust = std::string(folder) + "/offer_client_devices.cfg";
+    std::remove(host_trust.c_str());
+    std::remove(client_trust.c_str());
+    NetKeypair host_key;
+    NetKeypair client_key;
+    net_keypair_generate(&host_key);
+    net_keypair_generate(&client_key);
+    NetDeviceInfo host_info;
+    net_device_info_set_name(&host_info, "OFFER HOST");
+    host_info.offers = NET_CAPS_ALL;
+    host_info.uses = NET_CAPS_ALL;
+    NetDeviceInfo client_info;
+    net_device_info_set_name(&client_info, "OFFER CLIENT");
+    client_info.kind = NetAppKind::piccoletto;
+    client_info.uses = NET_CAP_GAMEPAD | NET_CAP_STREAM;
+    NetPairOffer* offer = new NetPairOffer();
+    RealHost host;
+    host.access = new NetAccess();
+    host.offer = offer;
+    NetClient* client = new NetClient();
+    check(net_access_create(host.access, 0, &host_info, &host_key, host_trust.c_str()), "offer real: host created");
+    check(net_client_create(client, &client_key, &client_info, client_trust.c_str()), "offer real: client created");
+    NetPairLinkCalls calls;
+    calls.user = client;
+    calls.connect = client_connect;
+    calls.pair_beacon = client_pair_beacon;
+    calls.enter_code = client_enter_code;
+    calls.close = client_close;
+    NetFoundDevice found = found_device("OFFER HOST", net_host_port(&host.access->session.host));
+    NetPairTry t;
+
+    // A request: the host's user ticks GAMEPAD only; the typer types its code.
+    check(net_pair_try_start_device(&t, &calls, &found, net_seconds()), "offer real: started");
+    for (int i = 0; i < 300 && !(offer->request && t.code_asked); i++)
+    {
+        real_pump_both(&host, client, &t, NetPairTryNews::none, 0, 10);
+    }
+    check(offer->request && offer->request_fresh && std::strcmp(offer->request_info.name, "OFFER CLIENT") == 0 &&
+              offer->request_grants == (NET_CAP_GAMEPAD | NET_CAP_STREAM) && net_pair_code_valid(offer->request_code),
+          "offer real: the request, its code, the default ticks");
+    check(net_pair_offer_set_request_grants(offer, host.access, offer->request_peer, NET_CAP_GAMEPAD),
+          "offer real: ticks changed");
+    host.news = 0;
+    check(net_pair_try_submit(&t, &calls, offer->request_code), "offer real: the request's code typed");
+    real_pump_both(&host, client, &t, NetPairTryNews::paired, NET_PAIR_NEWS_PAIRED, 3000);
+    check(t.step == NetPairStep::done && t.caps == NET_CAP_GAMEPAD, "offer real: the typer is done, with the ticks");
+    check(offer->done && !offer->request && offer->done_here == NET_CAP_GAMEPAD &&
+              std::memcmp(offer->done_key, client_key.public_key, NET_KEY_SIZE) == 0 && !offer->done_there_known,
+          "offer real: PAIRED WITH, by key, NOT KNOWN YET there");
+    net_client_set_grants(client, 0, NET_CAP_STREAM);   // the typer's DONE ticks
+    for (int i = 0; i < 300 && !offer->done_there_known; i++)
+    {
+        real_pump_both(&host, client, &t, NetPairTryNews::none, 0, 10);
+    }
+    check(offer->done_there_known && offer->done_there == NET_CAP_STREAM, "offer real: granted: known there");
+    net_pair_try_leave(&t, &calls, false);
+    net_pair_offer_end_done(offer);
+    for (int i = 0; i < 300 && client->state != NetClientState::idle; i++)
+    {
+        real_pump_both(&host, client, &t, NetPairTryNews::none, 0, 10);
+    }
+    real_pump_both(&host, client, &t, NetPairTryNews::none, 0, 200);
+
+    // Forgotten on both sides; a request nobody answers for 5 minutes.
+    net_access_remove_device(host.access, 0);
+    net_client_unpair(client, 0);
+    check(net_pair_try_start_device(&t, &calls, &found, net_seconds()), "offer real expire: started");
+    for (int i = 0; i < 300 && !offer->request; i++)
+    {
+        real_pump_both(&host, client, &t, NetPairTryNews::none, 0, 10);
+    }
+    uint32_t peer = offer->request_peer;
+    check(offer->request && peer < NET_MAX_PEERS, "offer real expire: the request is up");
+    if (peer < NET_MAX_PEERS)
+    {
+        host.news = 0;
+        host.access->peers[peer].since -= NET_ACCESS_REQUEST_SECONDS + 1.0;
+        real_pump_both(&host, client, &t, NetPairTryNews::ended, NET_PAIR_NEWS_NOTICE, 3000);
+        check(!offer->request && offer->notice == NetPairNotice::timed_out &&
+                  std::strcmp(net_pair_offer_notice_key(offer), "net_pair_timed_out") == 0,
+              "offer real expire: request_expired: PAIRING TIMED OUT, the request gone");
+        check(t.step == NetPairStep::list && t.notice != NetPairNotice::none,
+              "offer real expire: the typer is closed (the other side's wait was shorter)");
+    }
+    real_pump_both(&host, client, &t, NetPairTryNews::none, 0, 300);
+
+    // GENERATE PAIRING CODE: the typer types the shown code on the LAN.
+    net_pair_offer_set_shown_grants(offer, nullptr, NET_CAP_STREAM | NET_CAP_SHARE);
+    check(net_pair_offer_show(offer, host.access, net_seconds()) && offer->shown && net_pair_code_valid(offer->shown_code),
+          "offer real shown: a code");
+    check(!net_pair_offer_show(offer, host.access, net_seconds()), "offer real shown: not twice");
+    check(net_pair_try_start_device(&t, &calls, &found, net_seconds()), "offer real shown: started");
+    real_pump_both(&host, client, &t, NetPairTryNews::code_asked, 0, 3000);
+    host.news = 0;
+    check(net_pair_try_submit(&t, &calls, offer->shown_code), "offer real shown: the shown code typed");
+    real_pump_both(&host, client, &t, NetPairTryNews::paired, NET_PAIR_NEWS_PAIRED, 3000);
+    check(t.step == NetPairStep::done && offer->done && !offer->shown && !host.access->showing &&
+              offer->done_here == NET_CAP_STREAM,
+          "offer real shown: PAIRED WITH from the shown code (what it uses of the ticks), the code ended");
+    net_pair_try_leave(&t, &calls, false);
+    net_pair_offer_end_done(offer);
+    for (int i = 0; i < 300 && client->state != NetClientState::idle; i++)
+    {
+        real_pump_both(&host, client, &t, NetPairTryNews::none, 0, 10);
+    }
+    real_pump_both(&host, client, &t, NetPairTryNews::none, 0, 200);
+
+    // The shown code's 5 minutes.
+    check(net_pair_offer_show(offer, host.access, net_seconds()), "offer real shown expire: a code");
+    host.news = 0;
+    host.access->shown_since -= NET_ACCESS_REQUEST_SECONDS + 1.0;
+    real_pump_both(&host, client, &t, NetPairTryNews::none, NET_PAIR_NEWS_CODE_GONE, 3000);
+    check(!offer->shown && offer->notice == NetPairNotice::timed_out &&
+              (host.news & NET_PAIR_NEWS_NOTICE) != 0 && !host.access->showing,
+          "offer real shown expire: gone, timed out");
+    net_pair_offer_end_shown(offer, host.access);
+
+    net_client_destroy(client);
+    net_access_destroy(host.access);
+    delete client;
+    delete host.access;
+    delete offer;
+}
+
 int main(int argc, char** argv)
 {
     test_try_lan();
     test_try_internet();
     test_try_refusals();
     test_try_expire();
+    test_offer_request();
+    test_offer_ends();
     if (!net_init())
     {
         std::printf("FAIL net_init\n");
@@ -575,6 +906,7 @@ int main(int argc, char** argv)
     {
         host_fs_make_directories(argv[1]);
         test_try_real(argv[1]);
+        test_offer_real(argv[1]);
     }
     else
     {

@@ -124,6 +124,67 @@ bool net_pair_try_expire(NetPairTry* t, const NetPairLinkCalls* calls, double no
 // `keep_connection` (piccolo: FILE TRANSFER uses it).
 void net_pair_try_leave(NetPairTry* t, const NetPairLinkCalls* calls, bool keep_connection);
 
+// --- GENERATE PAIRING CODE and requests ---------------------------------------
+
+// Bits net_pair_offer_take returns: what the window must act on.
+constexpr uint32_t NET_PAIR_NEWS_PAIRED = 1u << 0;      // a device paired with the request or the shown code: PAIRED WITH
+constexpr uint32_t NET_PAIR_NEWS_CODE_GONE = 1u << 1;   // the shown code ended (expired, or too many guesses) with
+                                                        // no request or PAIRED WITH up: a window on that mode may close
+constexpr uint32_t NET_PAIR_NEWS_NOTICE = 1u << 2;      // a new notice (notice, notice_at)
+
+struct NetPairOffer
+{
+    bool          shown = false;
+    char          shown_code[NET_PAIR_CODE_DIGITS + 1] = {};
+    NetCaps       shown_grants = 0;           // the ticks for whoever types it (kept across codes; the app's default)
+    double        shown_since = 0.0;
+    bool          request = false;            // a device on this network asks (one at a time)
+    bool          request_fresh = false;      // came, or came back with a new code: set here, cleared by the app
+    bool          request_retry = false;      // the last code typed there was wrong
+    uint32_t      request_peer = 0;
+    NetDeviceInfo request_info;
+    bool          request_signed = false;
+    char          request_code[NET_PAIR_CODE_DIGITS + 1] = {};
+    NetCaps       request_grants = 0;         // the ticks (the library's default until the app changes them)
+    double        request_since = 0.0;        // when it came (not when it came back)
+    bool          done = false;               // PAIRED WITH
+    uint32_t      done_peer = 0;
+    NetDeviceInfo done_info;                  // as it said in hello (the app may name it as its list does)
+    bool          done_signed = false;
+    uint8_t       done_key[NET_KEY_SIZE] = {};
+    NetCaps       done_here = 0;              // what it may use here
+    NetCaps       done_there = 0;             // what it lets us use there, once done_there_known
+    bool          done_there_known = false;   // false: NOT KNOWN YET (until its `granted`)
+    double        done_since = 0.0;           // what an app with a short-lived listener waits on (piccoletto)
+    NetPairNotice notice = NetPairNotice::none;
+    double        notice_at = 0.0;
+};
+
+// `access`: the app's NetAccess, under its network lock; nullptr when
+// networking is off (then only the state changes).
+
+// GENERATE PAIRING CODE: a code with `shown_grants`. False if one is shown
+// already, networking is off or the NetAccess couldn't make one.
+bool net_pair_offer_show(NetPairOffer* o, NetAccess* access, double now);
+// The shown code goes (its mode left, the window closed); its ticks stay.
+void net_pair_offer_end_shown(NetPairOffer* o, NetAccess* access);
+// The shown code's ticks changed (told to the NetAccess if one is shown).
+void net_pair_offer_set_shown_grants(NetPairOffer* o, NetAccess* access, NetCaps grants);
+// The ticks of the request from `peer` changed. False if that request isn't
+// the one up any more.
+bool net_pair_offer_set_request_grants(NetPairOffer* o, NetAccess* access, uint32_t peer, NetCaps grants);
+// The request is refused (CANCEL, CLOSE).
+void net_pair_offer_refuse(NetPairOffer* o, NetAccess* access);
+// PAIRED WITH is dismissed.
+void net_pair_offer_end_done(NetPairOffer* o);
+// Networking stopped (off, or the listener restarted): the request and the
+// shown code were that NetAccess's. The ticks and PAIRED WITH stay.
+void net_pair_offer_network_stopped(NetPairOffer* o);
+// One NetAccess event: pairing_requested, paired, granted, closed (a request
+// gone), pairing_failed, code_expired, code_ended, request_expired; the rest
+// are ignored. Returns NET_PAIR_NEWS_* bits.
+uint32_t net_pair_offer_take(NetPairOffer* o, const NetAccessEvent* event, double now);
+
 // --- Notices: stable keys ------------------------------------------------------
 
 // The key of the try's notice ("" for none), which each app's strings table
@@ -132,8 +193,12 @@ void net_pair_try_leave(NetPairTry* t, const NetPairLinkCalls* calls, bool keep_
 // and forgot us: remove it there first), else net_client_refusal_key. A key
 // never changes once shipped.
 const char* net_pair_try_notice_key(const NetPairTry* t);
-// The English words of that key (logs, an app without a table).
+// The showing side's: "net_pair_timed_out", "net_refused_wrong_code" (too
+// many wrong), "net_pair_failed".
+const char* net_pair_offer_notice_key(const NetPairOffer* o);
+// The English words of those keys (logs, an app without a table).
 const char* net_pair_try_notice_english(const NetPairTry* t);
+const char* net_pair_offer_notice_english(const NetPairOffer* o);
 // The line under the boxes while NetPairTry::wrong: "net_pair_wrong_code"
 // (INCORRECT CODE, TYPE THE NEW ONE).
 const char* net_pair_wrong_code_key();
