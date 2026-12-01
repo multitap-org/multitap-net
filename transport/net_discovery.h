@@ -43,6 +43,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "net_address.h"
+
 constexpr uint8_t NET_DISCOVERY_VERSION = 3;           // the newest reply
 constexpr size_t  NET_DISCOVERY_KEY_ID_SIZE = 8;       // the first bytes of the device's public key
 constexpr size_t  NET_DISCOVERY_MAX_NAME = 63;   // bytes of UTF-8
@@ -77,3 +79,40 @@ size_t net_discovery_write_reply(uint8_t* out, size_t capacity, const NetDiscove
 // 2 or 3). The name comes back cleaned (net_name_clean).
 bool net_discovery_read_request(const uint8_t* data, size_t size, uint32_t* nonce);
 bool net_discovery_read_reply(const uint8_t* data, size_t size, NetDiscoveryReply* reply);
+
+// --- how many replies a host sends -------------------------------------------
+// A reply is up to 92 bytes for a 12-byte request, sent to the request's
+// source address, which nothing checks (review 2026-11-29, transport A16: a
+// LAN host spoofing that address gets a small amplification). So a host
+// answers at most NET_DISCOVERY_REPLIES_PER_ADDRESS requests per second from
+// one IP address (any port: one device's apps) and
+// NET_DISCOVERY_REPLIES_PER_SECOND from everyone; past either the request is
+// dropped (the client asks again on its next scan). A device scans every 3 s
+// (NET_DISCOVERY_LIST_ASK_SECONDS) with one request per port, so a LAN of a
+// few devices, each running a couple of apps, sends one or two a second:
+// far below both.
+constexpr uint32_t NET_DISCOVERY_REPLIES_PER_ADDRESS = 8;    // per second, from one IP address
+constexpr uint32_t NET_DISCOVERY_REPLIES_PER_SECOND = 64;    // per second, from everyone
+constexpr uint32_t NET_DISCOVERY_RATE_ADDRESSES = 32;        // addresses counted in one second
+
+struct NetDiscoveryRateAddress
+{
+    uint8_t  ip[16] = {};
+    uint16_t scope = 0;
+    uint32_t count = 0;
+};
+
+// The counts for the current second (from `since`, net_seconds()). With
+// NET_DISCOVERY_RATE_ADDRESSES taken, a new address counts only against the
+// total.
+struct NetDiscoveryRate
+{
+    double                  since = -1.0;   // -1: no request yet
+    uint32_t                total = 0;
+    uint32_t                address_count = 0;
+    NetDiscoveryRateAddress addresses[NET_DISCOVERY_RATE_ADDRESSES];
+    uint32_t                dropped = 0;    // requests not answered, ever (tests, the log)
+};
+
+// May a request from `from` at `now` (net_seconds()) be answered? True counts it.
+bool net_discovery_rate_allow(NetDiscoveryRate* rate, NetAddress from, double now);

@@ -174,3 +174,50 @@ bool net_discovery_read_reply(const uint8_t* data, size_t size, NetDiscoveryRepl
     *reply = read;
     return true;
 }
+
+// ---------------------------------------------------------------------------
+// How many replies a host sends
+// ---------------------------------------------------------------------------
+
+bool net_discovery_rate_allow(NetDiscoveryRate* rate, NetAddress from, double now)
+{
+    if (rate->since < 0.0 || now - rate->since >= 1.0 || now < rate->since)
+    {
+        rate->since = now;
+        rate->total = 0;
+        rate->address_count = 0;
+    }
+    if (rate->total >= NET_DISCOVERY_REPLIES_PER_SECOND)
+    {
+        rate->dropped++;
+        return false;
+    }
+    NetDiscoveryRateAddress* entry = nullptr;
+    for (uint32_t i = 0; i < rate->address_count; i++)
+    {
+        NetDiscoveryRateAddress* candidate = &rate->addresses[i];
+        if (candidate->scope == from.scope && std::memcmp(candidate->ip, from.ip, sizeof(from.ip)) == 0)
+        {
+            entry = candidate;
+            break;
+        }
+    }
+    if (entry == nullptr && rate->address_count < NET_DISCOVERY_RATE_ADDRESSES)
+    {
+        entry = &rate->addresses[rate->address_count++];
+        std::memcpy(entry->ip, from.ip, sizeof(from.ip));
+        entry->scope = from.scope;
+        entry->count = 0;
+    }
+    if (entry != nullptr)
+    {
+        if (entry->count >= NET_DISCOVERY_REPLIES_PER_ADDRESS)
+        {
+            rate->dropped++;
+            return false;
+        }
+        entry->count++;
+    }
+    rate->total++;
+    return true;
+}

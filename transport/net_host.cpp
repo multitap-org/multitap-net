@@ -82,7 +82,15 @@ static int ENET_CALLBACK intercept(ENetHost* enet, void* event)
     uint32_t nonce = 0;
     if (net_discovery_read_request(data, size, &nonce))
     {
-        if (host->listener)
+        if (host->listener && !net_discovery_rate_allow(&host->discovery_rate,
+                                                        net_address_from_enet(&enet->receivedAddress), net_seconds()))
+        {
+            if (host->discovery_rate.dropped == 1)
+            {
+                host_log(LogLevel::info, "Network: too many discovery requests, some go unanswered (logged once)");
+            }
+        }
+        else if (host->listener)
         {
             NetDiscoveryReply reply;
             reply.nonce = nonce;
