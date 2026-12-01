@@ -135,6 +135,14 @@ static void finish_current(NetShareClient* client, NetShareStatus status)
 // The next copy in the queue, checked on our side before anything is asked.
 static void begin_next(NetShareClient* client)
 {
+    if (client->engine_draining)
+    {
+        if (!net_share_engine_clear(&client->engine))
+        {
+            return;   // the cancelled copy's worker hasn't let go yet: the queue waits
+        }
+        client->engine_draining = false;
+    }
     while (client->step == NetShareClientStep::idle && !client->queue.empty())
     {
         client->current = client->queue.front();
@@ -388,13 +396,13 @@ void net_share_client_disconnected(NetShareClient* client)
     client->cancel_due = false;
     if (client->step == NetShareClientStep::copying)
     {
+        // The worker closes the file once it sees the cancel. Not waited for
+        // here (review 2026-11-29, share A8): this runs under the link's lock
+        // on the frontend's thread, and a worker stuck in a slow disk held the
+        // UI for up to 5 s, then left the engine taken for good. The next copy
+        // waits for the engine instead (begin_next).
         net_share_engine_cancel(&client->engine);
-        // The worker closes the file: short, but wait for it so the next
-        // connection starts clean.
-        for (int i = 0; i < 5000 && !net_share_engine_clear(&client->engine); i++)
-        {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
+        client->engine_draining = true;
     }
     if (client->step != NetShareClientStep::idle)
     {

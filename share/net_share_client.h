@@ -79,6 +79,7 @@ struct NetShareClient
     uint64_t                        put_size = 0;
     uint64_t                        put_mtime = 0;
     bool                            cancel_due = false;
+    bool                            engine_draining = false;   // a copy cancelled by a disconnect: the engine is cleared before the next
     std::vector<NetShareClientDone> done;   // drained by the frontend
 };
 

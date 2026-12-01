@@ -1014,6 +1014,57 @@ static void test_put_same_target(Fixture* fixture)
     delete host;
 }
 
+// A disconnect while the copy's worker is stuck in the disk (review
+// 2026-11-29, share A8): it returns at once (it runs under the link's lock,
+// on the UI thread), and the next copy starts once the worker let go (the
+// engine isn't left taken for good).
+static void test_client_disconnect_busy(Fixture* fixture)
+{
+    NetShareClient* share_client = new NetShareClient();
+    net_share_client_start(share_client, &fixture->folders);
+    uint8_t wire[NET_LINK_MAX_PAYLOAD];
+    NetChannel wire_channel = NetChannel::control;
+    uint32_t id = net_share_client_copy(share_client, false, "roms/gba/Busy.gba", "roms/x.gba", 10, 0, 0);
+    net_share_client_take(share_client, true, wire, sizeof(wire), &wire_channel);
+    size_t ready = net_share_write_get_ready(wire, sizeof(wire), id, NetShareStatus::ok, 10, 0);
+    net_share_client_handle(share_client, wire, ready);
+    check(share_client->step == NetShareClientStep::copying, "busy disconnect: copying");
+    // The worker stuck in a slow disk, as the engine sees it: its copy ended
+    // (cancelled here), and it still reads as busy.
+    net_share_engine_cancel(&share_client->engine);
+    bool worker_idle = false;
+    for (int i = 0; i < 200 && !worker_idle; i++)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        std::lock_guard<std::mutex> guard(share_client->engine.lock);
+        worker_idle = share_client->engine.finished && !share_client->engine.worker_busy;
+    }
+    check(worker_idle, "busy disconnect: the copy's worker is done");
+    {
+        std::lock_guard<std::mutex> guard(share_client->engine.lock);
+        share_client->engine.worker_busy = true;
+    }
+    std::chrono::steady_clock::time_point before = std::chrono::steady_clock::now();
+    net_share_client_disconnected(share_client);
+    double waited = std::chrono::duration<double>(std::chrono::steady_clock::now() - before).count();
+    check(waited < 0.5, "busy disconnect: returns at once, the worker not waited for");
+    check(share_client->step == NetShareClientStep::idle, "busy disconnect: the copy is over for the frontend");
+    uint32_t next = net_share_client_copy(share_client, false, "roms/gba/Next.gba", "roms/y.gba", 10, 0, 0);
+    check(net_share_client_take(share_client, true, wire, sizeof(wire), &wire_channel) == 0,
+          "busy disconnect: the next copy waits while the engine is held");
+    {
+        std::lock_guard<std::mutex> guard(share_client->engine.lock);
+        share_client->engine.worker_busy = false;   // the disk came back
+    }
+    size_t asked = net_share_client_take(share_client, true, wire, sizeof(wire), &wire_channel);
+    check(asked > 0 && wire[0] == static_cast<uint8_t>(NetShareMessage::get_request) &&
+              share_client->current.id == next,
+          "busy disconnect: then it starts (the engine was cleared)");
+    net_share_client_disconnected(share_client);
+    net_share_client_stop(share_client);
+    delete share_client;
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2)
@@ -1037,6 +1088,7 @@ int main(int argc, char** argv)
     test_settings_inside_games(&fixture);
     test_client_listed_size(&fixture);
     test_client_list_cap(&fixture);
+    test_client_disconnect_busy(&fixture);
     test_host_gate(&fixture);
     test_worker(&fixture);
     test_stop_in_worker(&fixture);
