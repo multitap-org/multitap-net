@@ -1564,13 +1564,13 @@ int main(int argc, char** argv)
     test_caps();
     test_refusal_keys();
     test_kind_tables();
-    test_discovery_list();
     if (!net_init())
     {
         std::printf("FAIL net_init\n");
         return 1;
     }
     test_pair_codes();
+    test_discovery_list();   // after net_init: Windows reads addresses through Winsock
     if (argc > 1)
     {
         host_fs_make_directories(argv[1]);
