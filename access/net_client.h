@@ -132,6 +132,14 @@ enum class NetClientUnpair : uint8_t
     closing,      // told (or the address answered as another device): its close is FORGET's too
 };
 
+// How the last FORGET ended (net_client_unpair, net_client_unpair_when_reachable).
+enum class NetClientForget : uint8_t
+{
+    none,        // no FORGET yet (or one still running)
+    told,        // the host was told: it forgot us too
+    here_only,   // it couldn't be told (not reachable, refused, another device answered): only our list
+};
+
 struct NetClient
 {
     NetSession     session;
@@ -190,6 +198,10 @@ struct NetClient
     NetGuestBye    guest_bye = NetGuestBye::none;   // what the host said before closing
     // FORGET of a host that isn't connected but answers (net_client_unpair_when_reachable).
     NetClientUnpair unpair_phase = NetClientUnpair::none;
+    // The last FORGET's end, and how many have ended (an app shows "REMOVE
+    // THIS DEVICE ON IT TOO" when one ends here_only).
+    NetClientForget forget_result = NetClientForget::none;
+    uint32_t       forget_count = 0;
     uint8_t        unpair_key[NET_KEY_SIZE] = {};
     // The *_named calls: state `meeting` while `lookup` runs for them.
     NetClientLookup lookup;
@@ -296,5 +308,6 @@ bool net_client_unpair(NetClient* client, uint32_t device);
 // runs the client is busy (net_client_unpairing; net_client_connect fails).
 // False if there's no such host.
 bool net_client_unpair_when_reachable(NetClient* client, uint32_t device, const NetAddress* address);
+// Its end: forget_result and forget_count (told, or here only).
 // net_client_unpair_when_reachable's connection is running.
 bool net_client_unpairing(const NetClient* client);

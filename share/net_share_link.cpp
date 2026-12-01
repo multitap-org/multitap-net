@@ -433,6 +433,8 @@ void net_share_link_status(NetShareLink* link, NetShareLinkStatus* status)
     }
     status->paired_devices = link->client.trust.devices;
     status->trust_readable = link->client.trust_readable;
+    status->forget_result = link->client.forget_result;
+    status->forget_count = link->client.forget_count;
 }
 
 // --- Paired hosts -----------------------------------------------------------

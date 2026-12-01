@@ -1424,6 +1424,7 @@ static void test_unpair_when_reachable(const char* folder)
     }
     check(!net_client_unpairing(client) && client->state == NetClientState::idle, "reach: done, the client idle");
     check(host->trust.devices.empty(), "reach: the host was told and forgot us");
+    check(client->forget_result == NetClientForget::told && client->forget_count == 1, "reach: the result says told");
     check(client->trust.devices.size() == 1 && client->trust.devices[0].name == "OFF", "reach: forgotten here too");
     check(caller_events == 0, "reach: none of FORGET's events reached the caller");
 
@@ -1442,6 +1443,8 @@ static void test_unpair_when_reachable(const char* folder)
     }
     check(!net_client_unpairing(client) && client->trust.devices.empty() && caller_events == 0,
           "reach: no answer: forgotten here only, silently");
+    check(client->forget_result == NetClientForget::here_only && client->forget_count == 2,
+          "reach: the result says only here when it doesn't answer");
     check(net_client_unpair_when_reachable(client, 0, nullptr) == false, "reach: no such host");
 
     // Through the link: the host's LAN address comes from the discovery
@@ -1482,6 +1485,8 @@ static void test_unpair_when_reachable(const char* folder)
     check(host->trust.devices.empty(), "reach: the link told the host, found by key in the LAN list");
     NetShareLinkStatus link_status;
     net_share_link_status(link, &link_status);
+    check(link_status.forget_result == NetClientForget::told && link_status.forget_count == 1,
+          "reach: the link's status says told");
     check(link_status.paired.empty() && link_status.refusal == NetClientRefusal::none,
           "reach: forgotten here too, and the link shows no failure");
     net_share_link_stop(link);

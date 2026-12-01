@@ -765,6 +765,13 @@ static void forget_key(NetClient* client, const uint8_t* key)
     remap_device(client);
 }
 
+// A FORGET ended (told the host, or only here).
+static void forget_ended(NetClient* client, NetClientForget result)
+{
+    client->forget_result = result;
+    client->forget_count++;
+}
+
 // An event of net_client_unpair_when_reachable's connection: it ends FORGET
 // and never reaches the frontend (true: swallowed).
 static bool unpair_step(NetClient* client, const NetClientEvent* event)
@@ -785,6 +792,7 @@ static bool unpair_step(NetClient* client, const NetClientEvent* event)
             net_client_close(client);
             forget_key(client, client->unpair_key);
             host_log(LogLevel::info, "Network: another device answered there; forgotten here only");
+            forget_ended(client, NetClientForget::here_only);
         }
         client->unpair_phase = NetClientUnpair::closing;
         return true;
@@ -796,6 +804,7 @@ static bool unpair_step(NetClient* client, const NetClientEvent* event)
             // It couldn't be told (gone, or it forgot us already): only here.
             forget_key(client, client->unpair_key);
             host_log(LogLevel::info, "Network: couldn't tell the host; forgotten here only");
+            forget_ended(client, NetClientForget::here_only);
         }
         client->unpair_phase = NetClientUnpair::none;
         crypto_wipe(client->unpair_key, sizeof(client->unpair_key));
@@ -828,6 +837,7 @@ bool net_client_unpair_when_reachable(NetClient* client, uint32_t device, const 
         return net_client_unpair(client, device);   // told now if connected, else only here
     }
     std::memcpy(client->unpair_key, client->trust.devices[device].key, NET_KEY_SIZE);
+    client->forget_result = NetClientForget::none;   // running: its end is set when it ends
     if (!net_client_connect(client, *address, false))
     {
         crypto_wipe(client->unpair_key, sizeof(client->unpair_key));
@@ -884,7 +894,8 @@ bool net_client_unpair(NetClient* client, uint32_t device)
     }
     uint8_t key[NET_KEY_SIZE];
     std::memcpy(key, client->trust.devices[device].key, NET_KEY_SIZE);
-    if (client->state == NetClientState::ready && client->device == static_cast<int32_t>(device))
+    bool told = client->state == NetClientState::ready && client->device == static_cast<int32_t>(device);
+    if (told)
     {
         // Told first: the close waits for what's queued (disconnect_later).
         uint8_t unpair[1];
@@ -901,6 +912,7 @@ bool net_client_unpair(NetClient* client, uint32_t device)
     }
     edit_end(client);
     remap_device(client);
+    forget_ended(client, told ? NetClientForget::told : NetClientForget::here_only);
     return true;
 }
 
