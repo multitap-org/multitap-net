@@ -1,5 +1,6 @@
 #include "net_speed.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -79,6 +80,12 @@ bool net_speed_read_report(const uint8_t* data, size_t size, NetSpeedReport* rep
     // Our own text, written with "%.6f" ('.' whatever the locale of the
     // writer; strtod reads it the same unless this program changed its own).
     report->seconds = std::strtod(seconds.c_str(), nullptr);
+    // strtod also reads "nan" and "inf" (review 2026-11-29, transport A18):
+    // the other side's text, shown as a speed.
+    if (!std::isfinite(report->seconds) || report->seconds < 0.0)
+    {
+        return false;
+    }
     return true;
 }
 

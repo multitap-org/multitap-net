@@ -48,6 +48,13 @@ int main()
     check(net_speed_read_report(out, size, &read) && read.id == 7 && read.direction == NetSpeedDirection::up &&
               read.packets == 1234 && read.bytes == report.bytes && std::fabs(read.seconds - 0.987654) < 1e-6,
           "report read");
+    // The other side's "nan" or "inf" isn't a time (review 2026-11-29, transport A18).
+    report.seconds = std::nan("");
+    size = net_speed_write_report(out, sizeof(out), &report);
+    check(!net_speed_read_report(out, size, &read), "a report of nan seconds is refused");
+    report.seconds = HUGE_VAL;
+    size = net_speed_write_report(out, sizeof(out), &report);
+    check(!net_speed_read_report(out, size, &read), "and of inf seconds");
 
     NetSpeedResult result;
     result.direction = NetSpeedDirection::up;
