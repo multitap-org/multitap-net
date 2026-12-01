@@ -443,6 +443,20 @@ bool net_share_link_forget_host(NetShareLink* link, uint32_t device)
     return link->running && net_client_unpair(&link->client, device);
 }
 
+bool net_share_link_forget_host_reachable(NetShareLink* link, uint32_t device)
+{
+    std::lock_guard<std::mutex> guard(link->lock);
+    if (!link->running || device >= link->client.trust.devices.size())
+    {
+        return false;
+    }
+    // Where it answers on the LAN now, by its key (never by its last address
+    // or its name): net_discovery_list.h.
+    int32_t found = net_discovery_list_find_key(&link->lan, link->client.trust.devices[device].key);
+    const NetAddress* address = found >= 0 ? &link->lan.found[found].address : nullptr;
+    return net_client_unpair_when_reachable(&link->client, device, address);
+}
+
 // --- The share client's calls -----------------------------------------------
 
 void net_share_link_list(NetShareLink* link, const char* path)

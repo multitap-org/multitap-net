@@ -152,6 +152,10 @@ bool net_share_link_set_grants(NetShareLink* link, uint32_t device, NetCaps gran
 // Forgets the host at `device` (the status' `paired` index): net_client_unpair
 // (told if we're connected to it now, else only here). Saved at once.
 bool net_share_link_forget_host(NetShareLink* link, uint32_t device);
+// The same, telling the host whenever it can (review n15): connected, told
+// now; answering on the LAN (the discovery list, by key), the link connects
+// there to tell it (net_client_unpair_when_reachable); else only here.
+bool net_share_link_forget_host_reachable(NetShareLink* link, uint32_t device);
 
 void net_share_link_status(NetShareLink* link, NetShareLinkStatus* status);
 

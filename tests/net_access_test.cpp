@@ -1405,6 +1405,49 @@ static void test_unpair_when_reachable(const char* folder)
           "reach: no answer: forgotten here only, silently");
     check(net_client_unpair_when_reachable(client, 0, nullptr) == false, "reach: no such host");
 
+    // Through the link: the host's LAN address comes from the discovery
+    // list, by its key (here put in by hand: the host listens on no default port).
+    trust.devices.clear();
+    net_trust_add(&trust, client_key.public_key, "REACH CLIENT");
+    check(net_trust_save(&trust, host_trust.c_str()), "reach: host list written again");
+    trust.devices.clear();
+    net_trust_add(&trust, host_key.public_key, "REACH HOST");
+    check(net_trust_save(&trust, client_trust.c_str()), "reach: client list written again");
+    NetShareLink* link = new NetShareLink();
+    check(net_share_link_start(link, &client_key, &client_info, client_trust.c_str()), "reach: link started");
+    link->lock.lock();
+    link->lan.count = 1;
+    link->lan.found[0] = NetFoundDevice{};
+    link->lan.found[0].address = address;
+    std::memcpy(link->lan.found[0].key_id, host_key.public_key, NET_DISCOVERY_KEY_ID_SIZE);
+    link->lan.found[0].key_id_known = true;
+    link->lan.found[0].seen_at = 1e12;   // never expires in this test
+    link->lock.unlock();
+    for (int i = 0; i < 50 && host->trust.devices.size() != 1; i++)
+    {
+        NetAccessEvent host_event;
+        while (net_access_poll(host, &host_event))
+        {
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    check(net_share_link_forget_host_reachable(link, 0), "reach: the link's FORGET");
+    for (int i = 0; i < 300 && !host->trust.devices.empty(); i++)
+    {
+        NetAccessEvent host_event;
+        while (net_access_poll(host, &host_event))
+        {
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    check(host->trust.devices.empty(), "reach: the link told the host, found by key in the LAN list");
+    NetShareLinkStatus link_status;
+    net_share_link_status(link, &link_status);
+    check(link_status.paired.empty() && link_status.refusal == NetClientRefusal::none,
+          "reach: forgotten here too, and the link shows no failure");
+    net_share_link_stop(link);
+    delete link;
+
     net_client_destroy(client);
     net_access_destroy(host);
     delete client;
