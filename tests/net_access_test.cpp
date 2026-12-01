@@ -11,6 +11,11 @@
 #include <string>
 #include <thread>
 
+#if !defined(_WIN32)
+#include <sys/stat.h>   // chmod
+#include <unistd.h>     // geteuid
+#endif
+
 #include "net_access.h"
 #include "net_client.h"
 #include "net_discovery_list.h"
@@ -1759,6 +1764,65 @@ static void test_discovery_list()
     delete list;
 }
 
+// Files without read permission (save-permission): a paired list or a key in
+// a folder that can't be entered, or a key file chmod'ed 0, is unreadable,
+// never "nobody paired yet" or "no key yet"; nothing is written over it.
+// POSIX only, and not as root (root reads anything).
+#if !defined(_WIN32)
+static void test_permission_trust(const char* folder)
+{
+    if (geteuid() == 0)
+    {
+        std::printf("note: running as root, the permission checks are skipped\n");
+        return;
+    }
+    std::string closed = std::string(folder) + "/closed_trust";
+    host_fs_make_directories(closed.c_str());
+    chmod(closed.c_str(), 0700);   // an earlier run that failed may have left it closed
+    std::string devices = closed + "/net_devices.cfg";
+    std::string identity_path = closed + "/net_identity.cfg";
+    std::remove(identity_path.c_str());
+    NetTrust saved;
+    uint8_t key[NET_KEY_SIZE] = {9};
+    net_trust_add(&saved, key, "Bea");
+    check(net_trust_save(&saved, devices.c_str()), "permission: a paired list saved");
+    NetKeypair made;
+    check(net_identity_open_file(identity_path.c_str(), &made) == NetIdentityLoad::created,
+          "permission: a missing key is made");
+    NetKeypair loaded;
+    check(net_identity_open_file(identity_path.c_str(), &loaded) == NetIdentityLoad::loaded &&
+              std::memcmp(made.public_key, loaded.public_key, NET_KEY_SIZE) == 0,
+          "permission: and read back");
+
+    chmod(closed.c_str(), 0);
+    NetTrust list;
+    net_trust_add(&list, key, "Bea");
+    check(!net_trust_load(&list, devices.c_str()) && list.devices.size() == 1,
+          "permission: a list in a folder that can't be entered is unreadable, not empty; list kept");
+    NetDeviceInfo info = make_info("Closed", NetAppKind::piccolo, NET_CAPS_ALL, NET_CAP_SHARE);
+    NetAccess* access = new NetAccess();
+    check(net_access_create(access, 0, &info, &made, devices.c_str()), "permission: host created");
+    check(!access->trust_readable, "permission: the host knows its list is unreadable");
+    net_access_destroy(access);
+    delete access;
+    NetKeypair other;
+    check(net_identity_open_file(identity_path.c_str(), &other) == NetIdentityLoad::unreadable,
+          "permission: a key in a folder that can't be entered is unreadable, not missing");
+    check(!net_identity_load_or_create(identity_path.c_str(), &other), "permission: and no new key is made");
+    chmod(closed.c_str(), 0700);
+
+    chmod(identity_path.c_str(), 0);
+    check(net_identity_open_file(identity_path.c_str(), &other) == NetIdentityLoad::unreadable,
+          "permission: a key file without read permission is unreadable");
+    chmod(identity_path.c_str(), 0600);
+    check(net_identity_open_file(identity_path.c_str(), &loaded) == NetIdentityLoad::loaded &&
+              std::memcmp(made.public_key, loaded.public_key, NET_KEY_SIZE) == 0,
+          "permission: the key was never written over");
+    NetTrust back;
+    check(net_trust_load(&back, devices.c_str()) && back.devices.size() == 1, "permission: the list was kept");
+}
+#endif
+
 int main(int argc, char** argv)
 {
     test_caps();
@@ -1777,6 +1841,9 @@ int main(int argc, char** argv)
         test_trust_files(argv[1]);
         test_unreadable_trust(argv[1]);
         test_open_identity(argv[1]);
+#if !defined(_WIN32)
+        test_permission_trust(argv[1]);
+#endif
         test_trust_reach(argv[1]);
         test_pairing(argv[1]);
         test_waiting_limits(argv[1]);
