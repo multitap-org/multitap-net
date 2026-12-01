@@ -30,6 +30,7 @@ constexpr uint32_t NET_SHARE_LINK_FOUND_MAX = NET_DISCOVERY_LIST_MAX;
 constexpr double   NET_SHARE_LINK_DISCOVERY_SECONDS = NET_DISCOVERY_LIST_ASK_SECONDS;   // how often the LAN is asked
 constexpr double   NET_SHARE_LINK_FOUND_SECONDS = NET_DISCOVERY_LIST_GONE_SECONDS;      // a piccolo not heard from for this long is gone
 constexpr double   NET_SHARE_LINK_PRESENCE_SECONDS = 20.0;   // how often the paired hosts are asked if they are online
+constexpr uint32_t NET_SHARE_LINK_EVENTS_MAX = 16;   // net_share_link_take_events' queue (a pairing try makes a handful)
 
 using NetShareLinkFound = NetFoundDevice;
 
@@ -111,6 +112,11 @@ struct NetShareLink
 
     NetShareLinkState state = NetShareLinkState::off;
     NetClientRefusal  refusal = NetClientRefusal::none;
+
+    // The current connection's code_needed, ready, refused and closed, for
+    // net_share_link_take_events (at most NET_SHARE_LINK_EVENTS_MAX: the
+    // oldest goes first; cleared by each connect).
+    std::vector<NetClientEvent> events;
 };
 
 // `info`: this device. `devices_path`: the paired devices (net_trust.h, shared
@@ -150,6 +156,16 @@ bool net_share_link_connect_paired(NetShareLink* link, uint32_t device);
 // beacon). False if the code isn't 9 digits.
 bool net_share_link_pair_beacon(NetShareLink* link, const char* code);
 void net_share_link_disconnect(NetShareLink* link);
+// The connection's events that pairing follows, since the last call (moved
+// into `events`, in order): code_needed, ready, refused and closed, with the
+// host, its key and the refusal as the client gave them (`data` is never
+// set). So a frontend learns how a try ended from the event, not by polling
+// `state` (a refusal within one frame was missed that way: review u33). Only
+// the connection asked for by the last connect (net_share_link_connect,
+// _connect_paired, _pair_beacon): each connect clears what's left, and the
+// end of a connection we closed ourselves (a new connect, disconnect) is not
+// in it. A connect the thread can't start gives `refused` (connection).
+void net_share_link_take_events(NetShareLink* link, std::vector<NetClientEvent>* events);
 // What the device at `device` (the status' `paired` index) may use here: the
 // DONE screen's ticks right after pairing, or later (net_client_set_grants:
 // saved, and told if we're connected to it).

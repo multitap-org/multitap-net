@@ -26,12 +26,40 @@ static void discover(NetShareLink* link, double now)
 
 // --- The connection ---------------------------------------------------------
 
+// With the lock held: keeps `event` for net_share_link_take_events, the
+// oldest dropped once the queue is full (the last events say how it ended).
+static void keep_event(NetShareLink* link, const NetClientEvent* event)
+{
+    if (link->events.size() >= NET_SHARE_LINK_EVENTS_MAX)
+    {
+        link->events.erase(link->events.begin());
+    }
+    link->events.push_back(*event);
+    link->events.back().data = nullptr;
+    link->events.back().size = 0;
+}
+
+// With the lock held: is `event` one net_share_link_take_events hands over?
+// Pairing's four, of the connection asked for: while we close one (a new
+// connect, disconnect) its events are no one's, except the host unpairing us
+// (the news the user needs).
+static bool event_kept(const NetShareLink* link, const NetClientEvent* event)
+{
+    bool pairing = event->type == NetClientEventType::code_needed || event->type == NetClientEventType::ready ||
+                   event->type == NetClientEventType::refused || event->type == NetClientEventType::closed;
+    return pairing && (!link->closing || link->unpaired_by_host);
+}
+
 // With the lock held: the connection's events, then what the copies send.
 static void poll_client(NetShareLink* link)
 {
     NetClientEvent event;
     while (net_client_poll(&link->client, &event))
     {
+        if (event_kept(link, &event))
+        {
+            keep_event(link, &event);
+        }
         switch (event.type)
         {
         case NetClientEventType::ready:
@@ -114,6 +142,14 @@ static void poll_client(NetShareLink* link)
         }
         link->state = started ? NetShareLinkState::connecting : NetShareLinkState::idle;
         link->refusal = started ? NetClientRefusal::none : NetClientRefusal::connection;
+        if (!started)
+        {
+            // No connection will end with an event of its own: the try ends here.
+            NetClientEvent failed;
+            failed.type = NetClientEventType::refused;
+            failed.refusal = NetClientRefusal::connection;
+            keep_event(link, &failed);
+        }
     }
     if (link->state != NetShareLinkState::ready)
     {
@@ -302,6 +338,7 @@ bool net_share_link_connect(NetShareLink* link, NetAddress address, bool pair)
     // Started by the thread once the client is idle (at its next poll, or
     // once the old connection is gone).
     link->newly_paired = false;
+    link->events.clear();
     link->connect_pending = true;
     link->connect_beacon = false;
     link->connect_device = -1;
@@ -318,6 +355,7 @@ bool net_share_link_connect(NetShareLink* link, NetAddress address, bool pair)
 static void connect_through_beacon(NetShareLink* link, const std::string* beacon)
 {
     close_current(link);
+    link->events.clear();
     link->connect_pending = true;
     link->connect_beacon = true;
     link->connect_beacon_name = *beacon;
@@ -391,6 +429,13 @@ void net_share_link_disconnect(NetShareLink* link)
     net_share_client_disconnected(&link->share);
     link->state = link->running ? NetShareLinkState::idle : NetShareLinkState::off;
     link->refusal = NetClientRefusal::none;
+}
+
+void net_share_link_take_events(NetShareLink* link, std::vector<NetClientEvent>* events)
+{
+    std::lock_guard<std::mutex> guard(link->lock);
+    events->clear();
+    events->swap(link->events);
 }
 
 // --- Status -----------------------------------------------------------------
