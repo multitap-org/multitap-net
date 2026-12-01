@@ -199,6 +199,7 @@ add_library(multitap_net STATIC
     access/net_client_meeting.cpp
     access/net_client_guest.cpp
     access/net_discovery_list.cpp
+    access/net_pair_flow.cpp
     # Messages: fields, the speed test, browsing and loading games.
     messages/net_wire.cpp
     messages/net_speed.cpp
@@ -332,6 +333,11 @@ if(MULTITAP_BUILD_TESTS)
     multitap_net_add_test(multitap_net_share_folders tests/net_share_folders_test.cpp
                           "net share folders: all checks passed"
                           ARGS "${CMAKE_CURRENT_BINARY_DIR}/net_share_folders_test")
+
+    # Pairing's steps (net_pair_flow.h): a fake connection for every step, then
+    # the real NetAccess + NetClient over loopback.
+    multitap_net_add_test(multitap_net_pair_flow tests/net_pair_flow_test.cpp "net pair flow: all checks passed"
+                          ARGS "${CMAKE_CURRENT_BINARY_DIR}/net_pair_flow_test")
 
     # Guest links: the derivations, the link's forms, the messages, the card.
     multitap_net_add_test(multitap_net_guest tests/net_guest_test.cpp "net guest: all checks passed")

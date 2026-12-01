@@ -1,0 +1,140 @@
+#pragma once
+
+// Pairing's steps as both apps show them, with no GUI (review u33: piccolo and
+// piccoletto each wrote them, and worked out what happened in their own way).
+// Two sides, each a plain struct the app's window or screen reads:
+//
+// NetPairTry, PAIR A DEVICE (this side types the code the other one shows):
+//   list      nothing running (the pick is the app's), or the last try's notice
+//   typing    waiting for the code: LAN, once the device showed it
+//             (code_needed); ENTER A CODE (across the internet), at once
+//   checking  the typed code is out, waiting for the answer
+//   done      paired (or it knew us already): who, by key, and what it lets us use
+// It reaches its connection through NetPairLinkCalls (FILE TRANSFER's
+// NetShareLink in piccolo, NetClientService's client in piccoletto) and learns
+// what happened only from that connection's NetClientEvents (never from a
+// polled state: a refusal within one frame is never lost).
+//
+// NetPairOffer, GENERATE PAIRING CODE and a device's request (this side shows
+// the code): the shown code, the one request at a time, PAIRED WITH. It runs
+// on the app's NetAccess and its events; the NetAccess times both waits out
+// (code_expired, request_expired), so it has no timer of its own.
+//
+// Both say why a step went back to its start with a notice, whose stable key
+// (net_pair_try_notice_key, net_pair_offer_notice_key) each app's strings
+// table gives words to, as net_client_refusal_key. The machine owns no
+// drawing, strings, threads, locks or connections. Clocks are seconds
+// (net_seconds() or any steady clock the app has), passed in as `now`.
+
+#include <cstdint>
+
+#include "net_access.h"
+#include "net_client.h"
+#include "net_discovery_list.h"
+
+// --- PAIR A DEVICE ------------------------------------------------------------
+
+enum class NetPairStep : uint8_t
+{
+    list,       // nothing running (a pick, or the last try's notice)
+    typing,     // waiting for the code to be typed (LAN: once the device showed it: code_asked)
+    checking,   // the typed code is out, waiting for the answer
+    done,       // paired: `host`, `host_key`, `newly_paired`, `caps`
+};
+
+// Why the last step went back to its start (the app's card or error line).
+enum class NetPairNotice : uint8_t
+{
+    none,
+    timed_out,        // a waiting step passed NET_PAIR_WAIT_SECONDS
+    failed,           // ended with no reason given
+    refused,          // ended on the other side's answer (NetPairTry::refusal)
+    too_many_wrong,   // showing side: a device ran out of tries, or the shown code was ended
+};
+
+// What net_pair_try_take found that the window must answer.
+enum class NetPairTryNews : uint8_t
+{
+    none,
+    code_asked,   // LAN: the device shows its code now (the boxes take the keyboard)
+    code_wrong,   // checking went back to typing: the boxes are emptied, a new code is shown there
+    paired,       // done
+    ended,        // back to the list with a notice (the window's picks go too)
+};
+
+// What the typing side asks of its connection. Each returns false if it
+// couldn't start; locking is the callee's (piccoletto takes
+// net_client_service_lock inside). The beacon to pair through is the app's
+// setting, so pair_beacon's callee sets it.
+struct NetPairLinkCalls
+{
+    void* user = nullptr;
+    bool (*connect)(void* user, NetAddress address) = nullptr;        // LAN, asking to pair
+    bool (*pair_beacon)(void* user, const char* code) = nullptr;      // ENTER A CODE: through the beacon, with the code
+    bool (*enter_code)(void* user, const char* code) = nullptr;       // after code_needed
+    void (*close)(void* user) = nullptr;                              // CANCEL, time-out, a paired connection let go
+};
+
+struct NetPairTry
+{
+    NetPairStep      step = NetPairStep::list;
+    bool             internet = false;             // ENTER A CODE (no device picked)
+    bool             code_asked = false;           // the other side waits for a code (code_needed): submit enters it
+    bool             wrong = false;                // the last code was wrong: a new one is shown (net_pair_wrong_code_key)
+    bool             connection_started = false;   // connect / pair_beacon returned true for this try
+    double           since = 0.0;                  // typing / checking since the start call's `now` (the press)
+    NetDeviceInfo    host;                         // LAN: from the row, then what it says; internet: once known
+    bool             host_signed = false;          // its build checked out (once it said so: code_needed, ready)
+    uint8_t          host_key[NET_KEY_SIZE] = {};  // once it said (code_needed, ready): who, by key (lists move)
+    bool             newly_paired = false;         // done: false = it knew us already
+    NetCaps          caps = 0;                     // done: what it lets us use (follows `caps` events)
+    NetPairNotice    notice = NetPairNotice::none;
+    NetClientRefusal refusal = NetClientRefusal::none;   // notice refused: why. Both kept until the next start
+    double           notice_at = 0.0;
+};
+
+// PAIR on a device found on this network (`found`: its row): typing, the
+// host's name and kind from the row, `connect`. The device pops its code up
+// (code_needed: code_asked). A connect that can't start ends the try at once
+// (refused, `connection`) and returns false. False also if a try runs (leave it first).
+bool net_pair_try_start_device(NetPairTry* t, const NetPairLinkCalls* calls, const NetFoundDevice* found,
+                               double now);
+// PAIR on ENTER A CODE: typing, across the internet, no connection yet (the
+// code comes first). False if a try runs.
+bool net_pair_try_start_code(NetPairTry* t, double now);
+// PAIR (or Enter) with the code typed: to the device that asked for it
+// (`enter_code`), or, across the internet with no connection yet, through the
+// beacon (`pair_beacon`); then checking. False (nothing changes, the user may
+// press again) when not typing, the code isn't 9 digits, a LAN device hasn't
+// asked yet, or the call couldn't start: a call that fails is not a refusal.
+bool net_pair_try_submit(NetPairTry* t, const NetPairLinkCalls* calls, const char* code);
+// One event of this try's connection, in order: code_needed (who; a retry or
+// one while checking: back to typing, `wrong`), ready (done), refused (the
+// list, notice refused with its refusal) and closed (the list, failed).
+// Ignored unless typing / checking, but `caps` while done (what it lets us
+// use changed). Events of an earlier connection are the feeder's to drop
+// (NetShareLink drops its own closes; piccoletto has stale_event).
+NetPairTryNews net_pair_try_take(NetPairTry* t, const NetClientEvent* event, double now);
+// Every frame: typing / checking for NET_PAIR_WAIT_SECONDS since the press
+// (the start's `now`, so it always ends before the other side's own wait):
+// `close`, the list, notice timed_out. True when it did.
+bool net_pair_try_expire(NetPairTry* t, const NetPairLinkCalls* calls, double now);
+// CANCEL, CLOSE, DONE: back to the list (the notice stays). A connection
+// still waiting for a code is closed; a paired one too, unless
+// `keep_connection` (piccolo: FILE TRANSFER uses it).
+void net_pair_try_leave(NetPairTry* t, const NetPairLinkCalls* calls, bool keep_connection);
+
+// --- Notices: stable keys ------------------------------------------------------
+
+// The key of the try's notice ("" for none), which each app's strings table
+// gives words to: timed_out "net_pair_timed_out", failed "net_pair_failed",
+// refused: "net_pair_remove_first" for unknown_host (it paired with us before
+// and forgot us: remove it there first), else net_client_refusal_key. A key
+// never changes once shipped.
+const char* net_pair_try_notice_key(const NetPairTry* t);
+// The English words of that key (logs, an app without a table).
+const char* net_pair_try_notice_english(const NetPairTry* t);
+// The line under the boxes while NetPairTry::wrong: "net_pair_wrong_code"
+// (INCORRECT CODE, TYPE THE NEW ONE).
+const char* net_pair_wrong_code_key();
+const char* net_pair_wrong_code_english();
