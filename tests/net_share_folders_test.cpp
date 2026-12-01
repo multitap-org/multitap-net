@@ -24,7 +24,7 @@
 #include <vector>
 
 #if !defined(_WIN32)
-#include <unistd.h>   // symlink
+#include <unistd.h>   // symlink, truncate
 #endif
 
 #include "host_fs.h"
@@ -1219,6 +1219,193 @@ static void test_file_manager(Fixture* fixture)
     net_share_client_stop(&client);
 }
 
+// --- Part files left behind (review 2026-11-29, share A9) -------------------
+
+static bool path_in(const std::vector<std::string>* paths, const std::string* path)
+{
+    for (size_t i = 0; i < paths->size(); i++)
+    {
+        if ((*paths)[i] == *path)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The sweep removes old part files only: a young one, a busy one and the
+// user's files with a similar name stay, and links are not followed.
+static void test_part_sweep(Fixture* fixture)
+{
+    std::string root_path = fixture->base + "/sweep";
+    std::string deep = root_path + "/a/b";
+    std::string elsewhere = fixture->base + "/sweep-elsewhere";
+    host_fs_make_directories(deep.c_str());
+    host_fs_make_directories(elsewhere.c_str());
+    uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    uint64_t old = now - NET_SHARE_PART_MAX_AGE - 24 * 60 * 60;
+    uint64_t young = now - NET_SHARE_PART_MAX_AGE + 24 * 60 * 60;
+    std::string old_part = root_path + "/.Old.gba.piccolo-part";
+    std::string deep_part = deep + "/.Deep.gba.piccolo-part";
+    std::string young_part = root_path + "/.Young.gba.piccolo-part";
+    std::string busy_part = root_path + "/.Busy.gba.piccolo-part";
+    const char* user_names[] = {"Old.gba.piccolo-part", ".Old.gba.piccolo-part.bak", ".piccolo-part",
+                                ".Old.gba.piccolo-part2", ".Old.gba.PICCOLO-PART"};
+    std::vector<std::string> user_files;
+    for (size_t i = 0; i < sizeof(user_names) / sizeof(user_names[0]); i++)
+    {
+        user_files.push_back(root_path + "/" + user_names[i]);
+    }
+    std::string user_folder = root_path + "/.Folder.piccolo-part";
+    host_fs_make_directories(user_folder.c_str());
+    std::string out_part = elsewhere + "/.Out.gba.piccolo-part";
+    const std::string* olds[] = {&old_part, &deep_part, &busy_part, &out_part};
+    for (size_t i = 0; i < sizeof(olds) / sizeof(olds[0]); i++)
+    {
+        write_text(olds[i], "PART");
+        host_fs_set_mtime(olds[i]->c_str(), old);
+    }
+    write_text(&young_part, "PART");
+    host_fs_set_mtime(young_part.c_str(), young);
+    for (size_t i = 0; i < user_files.size(); i++)
+    {
+        write_text(&user_files[i], "USER");
+        host_fs_set_mtime(user_files[i].c_str(), old);
+    }
+#if !defined(_WIN32)
+    std::string link = root_path + "/elsewhere";
+    check(symlink(elsewhere.c_str(), link.c_str()) == 0, "sweep: symlink out made");
+#endif
+
+    check(net_share_is_part_name(".Game.sfc.piccolo-part"), "part name: a part file's");
+    check(!net_share_is_part_name(".piccolo-part") && !net_share_is_part_name("Game.piccolo-part") &&
+              !net_share_is_part_name(".Game.piccolo-part.bak"),
+          "part name: the user's similar names are not");
+
+    std::vector<NetShareRoot> roots(1);
+    char canonical[4096] = {};
+    host_fs_canonical(root_path.c_str(), canonical, sizeof(canonical));
+    roots[0].path = canonical;
+    roots[0].name = "SWEEP";
+    std::vector<std::string> busy(1, busy_part);
+    std::vector<std::string> kept;
+    uint32_t removed = net_share_sweep_parts(&roots, now, &busy, &kept);
+    check(removed == 2, "sweep: two old part files removed");
+    check(!host_fs_exists(old_part.c_str()), "sweep: an old part file is removed");
+    check(!host_fs_exists(deep_part.c_str()), "sweep: an old part file deeper down is removed");
+    check(host_fs_exists(young_part.c_str()) && path_in(&kept, &young_part), "sweep: a young part file is kept");
+    check(host_fs_exists(busy_part.c_str()) && path_in(&kept, &busy_part), "sweep: a busy part file is kept");
+    bool users_kept = host_fs_is_directory(user_folder.c_str());
+    for (size_t i = 0; i < user_files.size(); i++)
+    {
+        users_kept = users_kept && host_fs_exists(user_files[i].c_str()) && !path_in(&kept, &user_files[i]);
+    }
+    check(users_kept, "sweep: the user's files with similar names are never touched");
+    check(host_fs_exists(out_part.c_str()), "sweep: a link out of the folder is not followed");
+    check(kept.size() == 2, "sweep: only the part files are kept as parts");
+
+    // The same root twice (overlapping shared folders): each part once.
+    roots.push_back(roots[0]);
+    kept.clear();
+    net_share_sweep_parts(&roots, now, &busy, &kept);
+    check(kept.size() == 2, "sweep: a part seen through two roots counts once");
+}
+
+// The cap on the part files together.
+static void test_parts_cap(Fixture* fixture)
+{
+    std::string folder = fixture->base + "/capped";
+    host_fs_make_directories(folder.c_str());
+    std::string first = folder + "/.First.bin.piccolo-part";
+    std::string second = folder + "/.Second.bin.piccolo-part";
+    std::string gone = folder + "/.Gone.bin.piccolo-part";
+    std::string hundred(100, 'x');
+    write_text(&first, hundred.c_str());
+    std::vector<std::string> parts;
+    parts.push_back(first);
+    parts.push_back(gone);
+    check(net_share_check_parts(&parts, second.c_str(), 50, 120) == NetShareStatus::no_space,
+          "cap: the parts there and the new one's size passing it are refused");
+    check(!path_in(&parts, &gone), "cap: a part file gone is dropped from the list");
+    check(!path_in(&parts, &second), "cap: a refused put's part is not added");
+    check(net_share_check_parts(&parts, second.c_str(), 20, 120) == NetShareStatus::ok && path_in(&parts, &second),
+          "cap: under it, the put begins and its part is counted");
+    check(net_share_check_parts(&parts, first.c_str(), 100, 101) == NetShareStatus::ok,
+          "cap: a resumed put's own part is not counted twice");
+    std::vector<std::string> none;
+    check(net_share_check_parts(&none, second.c_str(), 1000, 120) == NetShareStatus::ok,
+          "cap: with no other part file, one file bigger than the cap still goes");
+    uint64_t cap = net_share_parts_cap(folder.c_str());
+    check(cap > 0 && cap <= NET_SHARE_PARTS_CAP, "cap: at most 4 GiB");
+    uint64_t free_bytes = 0;
+    if (host_fs_free_space(folder.c_str(), &free_bytes))
+    {
+        check(cap <= free_bytes / NET_SHARE_PARTS_FREE_DIVISOR, "cap: at most a quarter of the free space");
+    }
+    check(net_share_parts_cap((folder + "/missing").c_str()) == NET_SHARE_PARTS_CAP,
+          "cap: free space unknown, 4 GiB");
+}
+
+static uint32_t sweeps_done(NetShareHost* host)
+{
+    std::lock_guard<std::mutex> guard(host->jobs_lock);
+    return host->sweeps;
+}
+
+// The host: its worker sweeps when the folders are set, and a put that would
+// pass the cap is refused (the device is answered no_space).
+static void test_host_parts(Fixture* fixture)
+{
+    std::string old_part = fixture->roms + "/gba/.Forgotten.gba.piccolo-part";
+    write_text(&old_part, "PART");
+    host_fs_set_mtime(old_part.c_str(), static_cast<uint64_t>(std::time(nullptr)) - NET_SHARE_PART_MAX_AGE - 60);
+    // A big part file left behind, sparse (no room taken on the disk; not on
+    // Windows, where NTFS would reserve it).
+    std::string big_part = fixture->roms + "/gba/.Huge.iso.piccolo-part";
+    bool big_made = false;
+#if !defined(_WIN32)
+    write_text(&big_part, "x");
+    big_made = truncate(big_part.c_str(), static_cast<off_t>(NET_SHARE_PARTS_CAP + 1)) == 0;
+#endif
+
+    NetShareHost* host = new NetShareHost();
+    NetAccess* access = new NetAccess();
+    net_share_host_start(host);
+    net_share_host_set_folders(host, &fixture->paths);
+    std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (sweeps_done(host) == 0 && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    check(sweeps_done(host) >= 1, "host sweep: the worker sweeps when the folders are set");
+    check(!host_fs_exists(old_part.c_str()), "host sweep: an old part file in a shared folder is removed");
+
+    fake_peer(access, 0, 30);
+    uint8_t request[256];
+    NetAccessEvent event;
+    if (big_made)
+    {
+        size_t size = net_share_write_put_request(request, sizeof(request), 50, 1000, 0, 0, "roms/gba/Capped.bin");
+        event_for(&event, 0, 30, request, size);
+        check(net_share_host_handle(host, access, &event), "host cap: the put is the share's");
+        check(pump_until_idle(host, access), "host cap: the put is answered");
+        check(!copy_taken_by(host, 0), "host cap: the parts passing the cap, the put is refused");
+    }
+    else
+    {
+        std::printf("note: no sparse file here, the host cap check is skipped\n");
+    }
+    host_fs_remove_file(big_part.c_str());
+    size_t size = net_share_write_put_request(request, sizeof(request), 51, 1000, 0, 0, "roms/gba/Capped.bin");
+    event_for(&event, 0, 30, request, size);
+    check(net_share_host_handle(host, access, &event), "host cap: the second put is the share's");
+    check(pump_until_idle(host, access), "host cap: the second put is answered");
+    check(copy_taken_by(host, 0), "host cap: the big part gone, the put begins");
+    net_share_host_stop(host);
+    delete access;
+    delete host;
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2)
@@ -1247,6 +1434,9 @@ int main(int argc, char** argv)
     test_worker(&fixture);
     test_stop_in_worker(&fixture);
     test_put_same_target(&fixture);
+    test_part_sweep(&fixture);
+    test_parts_cap(&fixture);
+    test_host_parts(&fixture);
     test_link_presence(&fixture);
     test_file_manager(&fixture);
 

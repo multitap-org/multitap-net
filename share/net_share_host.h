@@ -26,6 +26,7 @@
 // first: piccolo-netcode, a full reliable queue makes ENet drop stream
 // packets); the copy waits meanwhile.
 
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -141,6 +142,18 @@ struct NetShareHost
     NetShareFolders         work_folders;
     uint32_t                work_serial = 0;
 
+    // Part files left behind (net_share_folders.h, share A9). The worker
+    // sweeps the old ones at start, whenever the folders change and every
+    // NET_SHARE_PART_SWEEP_INTERVAL; `sweep_roots` and `sweep_wanted` are set
+    // under `jobs_lock` (net_share_host_start / set_folders). `parts` and
+    // `swept_at` are the worker's: the part files it knows, for the cap a put
+    // is held to (net_share_check_parts).
+    std::vector<NetShareRoot>             sweep_roots;
+    bool                                  sweep_wanted = false;
+    std::vector<std::string>              parts;
+    std::chrono::steady_clock::time_point swept_at;
+    uint32_t                              sweeps = 0;   // sweeps done (under `jobs_lock`), for tests
+
     // Counted on the network thread, for tests and the log.
     uint32_t                answered = 0;    // answers handed to NetAccess
     uint32_t                discarded = 0;   // answers dropped: the device left, changed or lost SHARE
@@ -150,6 +163,7 @@ void net_share_host_start(NetShareHost* share);
 void net_share_host_stop(NetShareHost* share);
 
 // The shared folders (the frontend's settings). A copy running isn't stopped.
+// The worker then sweeps their old part files (net_share_sweep_parts).
 void net_share_host_set_folders(NetShareHost* share, const NetShareFolderPaths* paths);
 
 // A message from an authorized peer: true if it was piccolo-share's (handled
