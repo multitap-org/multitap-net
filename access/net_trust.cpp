@@ -714,17 +714,24 @@ bool net_trust_merge_old_hosts_file(const char* path, const char* old_hosts_path
     return merged;
 }
 
-bool net_open_identity(const char* settings_dir, NetKeypair* identity, std::string* devices_path)
+NetIdentityLoad net_open_identity_load(const char* settings_dir, NetKeypair* identity, std::string* devices_path)
 {
     std::string dir = settings_dir;
     std::string identity_path = dir + "/" + NET_IDENTITY_FILE;
-    if (!net_identity_load_or_create(identity_path.c_str(), identity))
+    NetIdentityLoad load = net_identity_open_file(identity_path.c_str(), identity);
+    if (load != NetIdentityLoad::loaded && load != NetIdentityLoad::created)
     {
         host_log(LogLevel::error, "Network: no identity at %s", identity_path.c_str());
-        return false;
+        return load;
     }
     *devices_path = dir + "/" + NET_DEVICES_FILE;
     std::string old_hosts = dir + "/" + NET_OLD_HOSTS_FILE;
     net_trust_merge_old_hosts_file(devices_path->c_str(), old_hosts.c_str());
-    return true;
+    return load;
+}
+
+bool net_open_identity(const char* settings_dir, NetKeypair* identity, std::string* devices_path)
+{
+    NetIdentityLoad load = net_open_identity_load(settings_dir, identity, devices_path);
+    return load == NetIdentityLoad::loaded || load == NetIdentityLoad::created;
 }

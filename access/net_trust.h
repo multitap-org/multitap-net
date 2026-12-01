@@ -205,3 +205,9 @@ constexpr const char* NET_OLD_HOSTS_FILE = "net_hosts.cfg";     // before 2026-1
 // gets the paired list's path, for NetAccess / NetClient. False (logged) only
 // if there is no identity: then networking stays off.
 bool net_open_identity(const char* settings_dir, NetKeypair* identity, std::string* devices_path);
+// net_open_identity, telling how the identity went (net_identity_open_file):
+// an unreadable key (to show the user why networking is off) from a failure
+// to make one, in one call that reads the key file once. `devices_path` is
+// set, and the old hosts list merged, only when the result is loaded or
+// created.
+NetIdentityLoad net_open_identity_load(const char* settings_dir, NetKeypair* identity, std::string* devices_path);

@@ -564,6 +564,11 @@ static void test_open_identity(const char* folder)
     NetKeypair again;
     check(net_open_identity(dir.c_str(), &again, &devices_path), "open identity: opened again");
     check(std::memcmp(first.public_key, again.public_key, NET_KEY_SIZE) == 0, "open identity: the same key");
+    NetKeypair third;
+    std::string third_path;
+    check(net_open_identity_load(dir.c_str(), &third, &third_path) == NetIdentityLoad::loaded &&
+              third_path == devices && std::memcmp(first.public_key, third.public_key, NET_KEY_SIZE) == 0,
+          "open identity: the one call says the key was loaded");
     NetTrust trust;
     check(net_trust_load(&trust, devices.c_str()) && trust.devices.size() == 1 && trust.devices[0].name == "E",
           "open identity: the old hosts list merged into the paired list");
@@ -1809,6 +1814,10 @@ static void test_permission_trust(const char* folder)
     check(net_identity_open_file(identity_path.c_str(), &other) == NetIdentityLoad::unreadable,
           "permission: a key in a folder that can't be entered is unreadable, not missing");
     check(!net_identity_load_or_create(identity_path.c_str(), &other), "permission: and no new key is made");
+    std::string unset_path;
+    check(net_open_identity_load(closed.c_str(), &other, &unset_path) == NetIdentityLoad::unreadable &&
+              unset_path.empty(),
+          "permission: net_open_identity_load says unreadable, no list path");
     chmod(closed.c_str(), 0700);
 
     chmod(identity_path.c_str(), 0);
