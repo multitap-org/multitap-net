@@ -254,6 +254,10 @@ static void test_list_pages()
     for (size_t i = 0; kept && i < page.size(); i++)
     {
         bool safe = i == 0 || i == hostile.size() - 1;
+#if !defined(_WIN32)
+        // "trail." and "NUL" are names only Windows can't hold (names-windows-only).
+        safe = safe || hostile[i].name == "trail." || hostile[i].name == "NUL";
+#endif
         kept = safe ? page[i].name == hostile[i].name : page[i].name.empty();
     }
     check(kept, "unsafe names in a listing read with no name, the others as they are");

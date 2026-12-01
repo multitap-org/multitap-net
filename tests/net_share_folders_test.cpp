@@ -579,19 +579,32 @@ static void test_config(Fixture* fixture)
 }
 
 // Typed names Windows would resolve to a refused file, and device names
-// (review 2026-11-29, share A1): pure string checks, on every platform.
+// (review 2026-11-29, share A1): refused on Windows only (names-windows-only);
+// elsewhere "Mario Bros." is an ordinary name.
 static void test_windows_names(Fixture* fixture)
 {
     NetShareFolders* config_folders = &fixture->config_folders;
     uint64_t file_size = 0;
     uint64_t mtime = 0;
     std::string real_path;
-    const char* unsafe_names[] = {"net_identity.cfg.", "net_identity.cfg ", "net_identity.cfg. . ", ".", "x ", "CON", "con",
-                                  "Nul.txt", "aux.tar.gz", "COM1", "com9.x", "LPT5", "lpt1 .x", "PRN "};
+    const char* windows_names[] = {"net_identity.cfg.", "net_identity.cfg ", "net_identity.cfg. . ", "x ", "CON", "con",
+                                   "Nul.txt", "aux.tar.gz", "COM1", "com9.x", "LPT5", "lpt1 .x", "PRN ", "Mario Bros."};
+#if defined(_WIN32)
+    bool windows = true;
+#else
+    bool windows = false;
+#endif
+    for (size_t i = 0; i < sizeof(windows_names) / sizeof(windows_names[0]); i++)
+    {
+        std::string name = windows_names[i];
+        check(net_content_part_is_safe(&name) != windows,
+              "a trailing dot or space and a device name: refused on Windows, ordinary elsewhere");
+    }
+    const char* unsafe_names[] = {".", "..", "", "a:b", "a\\b"};
     for (size_t i = 0; i < sizeof(unsafe_names) / sizeof(unsafe_names[0]); i++)
     {
         std::string name = unsafe_names[i];
-        check(!net_content_part_is_safe(&name), "a trailing dot or space and a device name are refused");
+        check(!net_content_part_is_safe(&name), "'.', '..', empty, ':' and '\\' are refused everywhere");
     }
     const char* safe_names[] = {"net_identity.cfg", "console.gba", "COM0", "COM10", "LPT", "nullable", "a.b", "Metroid Fusion.gba"};
     for (size_t i = 0; i < sizeof(safe_names) / sizeof(safe_names[0]); i++)
@@ -599,9 +612,10 @@ static void test_windows_names(Fixture* fixture)
         std::string name = safe_names[i];
         check(net_content_part_is_safe(&name), "ordinary names are still safe");
     }
-    check(net_share_resolve_get(config_folders, "CONFIG/net_identity.cfg.", &real_path, &file_size, &mtime) ==
-              NetShareStatus::refused,
-          "a typed name with a trailing dot is refused before the disk");
+    NetShareStatus typed = net_share_resolve_get(config_folders, "CONFIG/net_identity.cfg.", &real_path, &file_size,
+                                                 &mtime);
+    check(windows ? typed == NetShareStatus::refused : typed == NetShareStatus::not_found,
+          "a typed name with a trailing dot: refused before the disk on Windows, simply not there elsewhere");
 }
 
 // A games folder that holds the settings folder doesn't serve the files

@@ -19,9 +19,11 @@ constexpr size_t NET_CONTENT_PATH_MAX = 4096;   // bytes of a virtual path (NET_
 
 // One part of a virtual path, before it goes near the disk: not "", "." or
 // "..", no '/', '\\', ':' or control characters (a '/' can't come out of
-// net_content_split_path, but a name a device lists can have one), no trailing '.' or ' ' and no
-// Windows device name (CON, PRN, AUX, NUL, COM1-9, LPT1-9, any case, with or
-// without an extension): Windows would open another file or a device.
+// net_content_split_path, but a name a device lists can have one). On
+// Windows also no trailing '.' or ' ' and no device name (CON, PRN, AUX, NUL,
+// COM1-9, LPT1-9, any case, with or without an extension): Windows would open
+// another file or a device. Elsewhere those are ordinary names ("Mario Bros.").
+// Each side checks for its own disk: what it serves and what it takes.
 bool net_content_part_is_safe(const std::string* part);
 
 // "ROMS/snes/x.sfc" -> {"ROMS", "snes", "x.sfc"} ("" -> {""}; "a//b" keeps the

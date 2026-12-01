@@ -6,6 +6,7 @@
 
 #include <cstdint>
 
+#if defined(_WIN32)
 // A Windows device name, with or without an extension and in any case
 // ("nul", "COM1.txt", "lpt9 .x"): opening it opens the device, not a file.
 static bool is_device_name(const std::string* part)
@@ -29,20 +30,26 @@ static bool is_device_name(const std::string* part)
            stem[3] <= '9';
 }
 
+#endif
+
 bool net_content_part_is_safe(const std::string* part)
 {
     if (part->empty() || *part == "." || *part == "..")
     {
         return false;
     }
+#if defined(_WIN32)
     // Windows strips a trailing '.' or ' ' when it opens a file, so
     // "net_identity.cfg." is "net_identity.cfg" there: a name a deny-list
-    // would miss. And a device name opens the device. A path that is illegal
-    // on one side doesn't travel (review 2026-11-29, share A1).
+    // would miss. And a device name opens the device (review 2026-11-29,
+    // share A1). Only on Windows (pending table, names-windows-only): elsewhere
+    // "Mario Bros." is an ordinary file, listed and served like any other; a
+    // Windows device that lists it drops it here, since its disk can't hold it.
     if (part->back() == '.' || part->back() == ' ' || is_device_name(part))
     {
         return false;
     }
+#endif
     for (size_t i = 0; i < part->size(); i++)
     {
         uint8_t c = static_cast<uint8_t>((*part)[i]);
