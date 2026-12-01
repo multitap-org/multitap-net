@@ -165,7 +165,7 @@ struct NetAccess
     NetGuestLink  guest_link;
     uint32_t      guest_seats = 0;
     NetGuestLevel guest_level = NetGuestLevel::watch;
-    std::vector<uint8_t> guest_kicked;   // keys kicked this session (NET_KEY_SIZE each): refused
+    std::vector<uint8_t> guest_banned;   // keys banned this session (NET_KEY_SIZE each): refused
     uint32_t      guest_failures = 0;    // connections that never got through while a link was open
     uint32_t      guest_full_count = 0;  // guests turned away: no seat
 };
@@ -235,11 +235,19 @@ void net_access_guest_open(NetAccess* access, const NetGuestLink* link, uint32_t
 void net_access_guest_set_seats(NetAccess* access, uint32_t seats);
 // Connected guests are told at once (a new welcome).
 void net_access_guest_set_level(NetAccess* access, NetGuestLevel level);
-// Tells the guest (bye: kicked), closes it, and refuses its key until the
-// link is closed.
+// Tells the guest (bye: kicked) and closes it. It may come back with the link
+// (Andrés, 2026-12-01: a kick is "out now", BAN is the refusal).
 void net_access_guest_kick(NetAccess* access, uint32_t peer);
+// BAN: as a kick, and the guest's key is refused for the rest of this guest
+// session (until net_access_guest_close; a new link with
+// net_access_guest_open keeps it). Coming back it gets the kicked bye
+// (NetClientRefusal::guest_kicked): no words of its own. Guests only (a
+// paired device is unpaired instead); nothing is saved. A guest's key is a
+// throwaway per run of its app: a restarted app gets in again, on purpose
+// (Andrés: bans are for netplay and short join sessions, worth little effort).
+void net_access_ban_guest(NetAccess* access, uint32_t peer);
 // The session ends: every guest is told (bye: ended) and closed, the link and
-// its rooms go, the kicked list is forgotten.
+// its rooms go, the banned list is forgotten.
 void net_access_guest_close(NetAccess* access);
 uint32_t net_access_guest_count(const NetAccess* access);
 // The open link's room is on the beacon (its signaling answered our JOIN):

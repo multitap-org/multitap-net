@@ -60,7 +60,7 @@ enum class NetClientRefusal
     no_route,         // across the internet: the beacon introduced us, but no path got through the NATs
     guest_full,       // guest: every seat is taken
     guest_link,       // guest: the link doesn't work any more (the session ended, or the host made a new one)
-    guest_kicked,     // guest: the host kicked us (and refuses us for the rest of its session)
+    guest_kicked,     // guest: the host kicked us, or banned us (net_access_ban_guest: refused for the rest of its session)
 };
 
 // A stable key per refusal ("net_refused_not_paired"; "" for none): the key

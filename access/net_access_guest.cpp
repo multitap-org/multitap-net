@@ -62,8 +62,9 @@ void net_access_on_guest_hello(NetAccess* access, uint32_t index, const uint8_t*
         peer->state = NetAccessPeerState::none;
         return;
     }
-    if (net_access_key_listed(&access->guest_kicked, peer->key))
+    if (net_access_key_listed(&access->guest_banned, peer->key))
     {
+        // Banned this session: the kicked bye (no words of its own).
         send_guest_bye(access, index, NetGuestBye::kicked);
         net_session_close(&access->session, index);
         peer->state = NetAccessPeerState::none;
@@ -184,22 +185,43 @@ void net_access_guest_open(NetAccess* access, const NetGuestLink* link, uint32_t
     }
 }
 
-void net_access_guest_kick(NetAccess* access, uint32_t peer)
+// With a guest at `peer`: tells it it was kicked and closes it.
+static void guest_kick(NetAccess* access, uint32_t peer)
 {
-    if (peer >= NET_MAX_PEERS || access->peers[peer].state != NetAccessPeerState::guest ||
-        access->peers[peer].guest_leaving)
-    {
-        return;
-    }
-    if (!net_access_key_listed(&access->guest_kicked, access->peers[peer].key))
-    {
-        access->guest_kicked.insert(access->guest_kicked.end(), access->peers[peer].key,
-                                    access->peers[peer].key + NET_KEY_SIZE);
-    }
-    host_log(LogLevel::info, "Network: guest \"%s\" kicked", access->peers[peer].guest_name);
     send_guest_bye(access, peer, NetGuestBye::kicked);
     net_session_close(&access->session, peer);
     access->peers[peer].guest_leaving = true;
+}
+
+static bool guest_present(const NetAccess* access, uint32_t peer)
+{
+    return peer < NET_MAX_PEERS && access->peers[peer].state == NetAccessPeerState::guest &&
+           !access->peers[peer].guest_leaving;
+}
+
+void net_access_guest_kick(NetAccess* access, uint32_t peer)
+{
+    if (!guest_present(access, peer))
+    {
+        return;
+    }
+    host_log(LogLevel::info, "Network: guest \"%s\" kicked", access->peers[peer].guest_name);
+    guest_kick(access, peer);
+}
+
+void net_access_ban_guest(NetAccess* access, uint32_t peer)
+{
+    if (!guest_present(access, peer))
+    {
+        return;
+    }
+    if (!net_access_key_listed(&access->guest_banned, access->peers[peer].key))
+    {
+        access->guest_banned.insert(access->guest_banned.end(), access->peers[peer].key,
+                                    access->peers[peer].key + NET_KEY_SIZE);
+    }
+    host_log(LogLevel::info, "Network: guest \"%s\" banned for this session", access->peers[peer].guest_name);
+    guest_kick(access, peer);
 }
 
 void net_access_guest_close(NetAccess* access)
@@ -221,7 +243,7 @@ void net_access_guest_close(NetAccess* access)
     bool was = access->guest_open;
     access->guest_open = false;
     net_guest_link_wipe(&access->guest_link);
-    access->guest_kicked.clear();
+    access->guest_banned.clear();
     if (was)
     {
         net_signal_host_set_guest_room(&access->signal, nullptr, nullptr);
