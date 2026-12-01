@@ -3,7 +3,8 @@
 // A frontend's connection to another piccolo, as its client, for
 // piccolo-share (net_share_client.h), pairing and the paired hosts' grants and
 // presence: on its own thread like net_service (NetClient polled about every
-// millisecond, so copies aren't paced by the frontend's frames), with LAN
+// millisecond while a copy runs, so copies aren't paced by the frontend's
+// frames; NET_SHARE_LINK_IDLE_MS otherwise), with LAN
 // discovery to find piccolos and pairing for a new one (the other side shows
 // a code, our user types it: net_pairing.h). piccolo is a host for phones and
 // other piccolos and at the same time, through this, a client of one other
@@ -31,6 +32,20 @@ constexpr double   NET_SHARE_LINK_DISCOVERY_SECONDS = NET_DISCOVERY_LIST_ASK_SEC
 constexpr double   NET_SHARE_LINK_FOUND_SECONDS = NET_DISCOVERY_LIST_GONE_SECONDS;      // a piccolo not heard from for this long is gone
 constexpr double   NET_SHARE_LINK_PRESENCE_SECONDS = 20.0;   // how often the paired hosts are asked if they are online
 constexpr uint32_t NET_SHARE_LINK_EVENTS_MAX = 16;   // net_share_link_take_events' queue (a pairing try makes a handful)
+
+// How long the link's thread waits between polls (review 2026-11-29,
+// transport A19: it polled every millisecond, 1000 lock rounds a second, even
+// with nothing to do). It waits on the connection's socket, so whatever
+// arrives wakes it at once; these are the longest waits. Measured over
+// loopback (2026-12-01, a 256 MiB FILE TRANSFER each way, Orange Pi 5 Plus,
+// release build): a fixed 2 / 5 / 10 ms sleep cut a copy to about 78 / 50 /
+// 30 % of 1 ms's, so a copy keeps 1 ms; waiting on the socket made copies
+// faster (get 22 -> 31 MB/s, put 24 -> 37 MB/s: the host's progress and
+// acks wake the thread at once), and idle costs 0.3 % of a core instead of
+// 2.1 %. A click (connect, list, copy) waits at most NET_SHARE_LINK_IDLE_MS
+// to be sent. WebRTC connections don't wake it: theirs is the 1 ms of a copy.
+constexpr uint32_t NET_SHARE_LINK_BUSY_MS = 1;    // a copy runs or waits in the queue, a request is out
+constexpr uint32_t NET_SHARE_LINK_IDLE_MS = 20;   // nothing to do but listen
 
 using NetShareLinkFound = NetFoundDevice;
 

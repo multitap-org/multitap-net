@@ -176,6 +176,17 @@ static void poll_client(NetShareLink* link)
 
 // --- The thread -------------------------------------------------------------
 
+// With the lock held: something to send soon that no packet from the host
+// would wake us for (a copy's chunks, a request, a connect or close under
+// way)? Otherwise the thread waits up to NET_SHARE_LINK_IDLE_MS.
+static bool busy(const NetShareLink* link)
+{
+    const NetShareClient* share = &link->share;
+    return share->step != NetShareClientStep::idle || !share->queue.empty() || share->list_send ||
+           share->list_waiting || !share->ops.empty() || share->cancel_due || share->engine_draining ||
+           link->connect_pending || link->closing || link->state == NetShareLinkState::connecting;
+}
+
 static void run(NetShareLink* link)
 {
     for (;;)
@@ -218,8 +229,12 @@ static void run(NetShareLink* link)
         }
         poll_client(link);
         discover(link, now);
+        uint32_t wait = busy(link) ? NET_SHARE_LINK_BUSY_MS : NET_SHARE_LINK_IDLE_MS;
         link->lock.unlock();
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        // The socket lives as long as the client (net_share_link_stop
+        // destroys it after joining this thread), so it is waited on
+        // without the lock.
+        net_host_wait(&link->client.session.host, wait);
     }
 }
 
