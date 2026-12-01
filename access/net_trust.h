@@ -157,3 +157,21 @@ void     net_trust_save_copy(const NetTrust* trust, const char* path, bool reada
 // `trust` is saved to `path` and the old file is renamed to <name>.old.
 // False only if saving fails (the old file then stays, to try again).
 bool net_trust_merge_old_hosts(NetTrust* trust, const char* path, const char* old_hosts_path);
+// The same for a list on disk, as an app does at start: under the file lock,
+// `path` is loaded and the old hosts list merged into it only if it read (a
+// list that is there but unreadable is not an empty one: merging would save
+// over every pairing; the merge waits for a start where it reads). True if
+// there was nothing to merge or the merge was saved.
+bool net_trust_merge_old_hosts_file(const char* path, const char* old_hosts_path);
+
+// The files a device keeps in its settings folder (both apps the same names).
+constexpr const char* NET_IDENTITY_FILE = "net_identity.cfg";   // this device's key
+constexpr const char* NET_DEVICES_FILE = "net_devices.cfg";     // the paired devices
+constexpr const char* NET_OLD_HOSTS_FILE = "net_hosts.cfg";     // before 2026-11-25 (merged, then .old)
+
+// Opens this device's networking files in `settings_dir`: its identity (made
+// the first time: net_identity_load_or_create) and the paired list, with the
+// old hosts list merged once (net_trust_merge_old_hosts_file). `devices_path`
+// gets the paired list's path, for NetAccess / NetClient. False (logged) only
+// if there is no identity: then networking stays off.
+bool net_open_identity(const char* settings_dir, NetKeypair* identity, std::string* devices_path);

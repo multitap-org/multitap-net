@@ -495,6 +495,40 @@ static void test_unreadable_trust(const char* folder)
     delete client;
 }
 
+// net_open_identity (review n12): the identity made once and found again, the
+// old hosts list merged into the paired list, never into an unreadable one.
+static void test_open_identity(const char* folder)
+{
+    std::string dir = std::string(folder) + "/open_identity";
+    host_fs_make_directories(dir.c_str());
+    std::string devices = dir + "/net_devices.cfg";
+    std::string hosts = dir + "/net_hosts.cfg";
+    std::remove((dir + "/net_identity.cfg").c_str());
+    std::remove(devices.c_str());
+    remove_folder(devices.c_str());
+    std::remove((hosts + ".old").c_str());
+    const char* hosts_text = "[device:0505050505050505050505050505050505050505050505050505050505050505]\nname = E\n";
+    host_fs_write_file(hosts.c_str(), hosts_text, std::strlen(hosts_text));
+
+    // An unreadable paired list (a folder in its place): no merge.
+    check(host_fs_make_directories(devices.c_str()), "open identity: the list is unreadable");
+    NetKeypair first;
+    std::string devices_path;
+    check(net_open_identity(dir.c_str(), &first, &devices_path) && devices_path == devices,
+          "open identity: made, and the list's path given");
+    check(host_fs_exists(hosts.c_str()), "open identity: the old hosts list waits for a readable list");
+    remove_folder(devices.c_str());
+
+    NetKeypair again;
+    check(net_open_identity(dir.c_str(), &again, &devices_path), "open identity: opened again");
+    check(std::memcmp(first.public_key, again.public_key, NET_KEY_SIZE) == 0, "open identity: the same key");
+    NetTrust trust;
+    check(net_trust_load(&trust, devices.c_str()) && trust.devices.size() == 1 && trust.devices[0].name == "E",
+          "open identity: the old hosts list merged into the paired list");
+    check(!host_fs_exists(hosts.c_str()) && host_fs_exists((hosts + ".old").c_str()),
+          "open identity: and renamed .old");
+}
+
 static void test_pairing(const char* folder)
 {
     std::string host_trust = std::string(folder) + "/host_devices.cfg";
@@ -1247,6 +1281,7 @@ int main(int argc, char** argv)
         host_fs_make_directories(argv[1]);
         test_trust_files(argv[1]);
         test_unreadable_trust(argv[1]);
+        test_open_identity(argv[1]);
         test_pairing(argv[1]);
         test_waiting_limits(argv[1]);
         test_link_unpaired(argv[1]);

@@ -603,3 +603,38 @@ bool net_trust_merge_old_hosts(NetTrust* trust, const char* path, const char* ol
     host_log(LogLevel::info, "Network: %s merged into %s", old_hosts_path, path);
     return true;
 }
+
+bool net_trust_merge_old_hosts_file(const char* path, const char* old_hosts_path)
+{
+    NetTrust trust;
+    bool merged = false;
+    net_trust_file_lock();
+    // A list that is there but unreadable is not an empty one: merging into
+    // it would save over every pairing. The merge waits for a start where the
+    // file reads.
+    if (net_trust_load(&trust, path))
+    {
+        merged = net_trust_merge_old_hosts(&trust, path, old_hosts_path);
+    }
+    else
+    {
+        host_log(LogLevel::warning, "Network: %s is unreadable; the old hosts list waits", path);
+    }
+    net_trust_file_unlock();
+    return merged;
+}
+
+bool net_open_identity(const char* settings_dir, NetKeypair* identity, std::string* devices_path)
+{
+    std::string dir = settings_dir;
+    std::string identity_path = dir + "/" + NET_IDENTITY_FILE;
+    if (!net_identity_load_or_create(identity_path.c_str(), identity))
+    {
+        host_log(LogLevel::error, "Network: no identity at %s", identity_path.c_str());
+        return false;
+    }
+    *devices_path = dir + "/" + NET_DEVICES_FILE;
+    std::string old_hosts = dir + "/" + NET_OLD_HOSTS_FILE;
+    net_trust_merge_old_hosts_file(devices_path->c_str(), old_hosts.c_str());
+    return true;
+}
