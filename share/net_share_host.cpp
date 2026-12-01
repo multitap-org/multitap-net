@@ -428,11 +428,10 @@ static void handle_put(NetShareHost* share, NetAccess* access, const NetAccessEv
     }
 }
 
-// The host paths the copies are reading or writing now (each device's: a
-// rename or delete of them is `busy`). A copy whose get / put the worker
-// still prepares has no path yet: its put's target doesn't exist, and a get
-// of a file renamed meanwhile is `not_found` there.
-static void copies_busy(NetShareHost* share, std::vector<std::string>* busy)
+// (A copy whose get / put the worker still prepares has no path yet: its
+// put's target doesn't exist, and a get of a file renamed meanwhile is
+// `not_found` there.)
+void net_share_host_busy_paths(NetShareHost* share, std::vector<std::string>* busy)
 {
     busy->clear();
     for (uint32_t i = 0; i < NET_SHARE_HOST_MAX_COPIES; i++)
@@ -466,7 +465,7 @@ static void handle_op(NetShareHost* share, NetAccess* access, const NetAccessEve
     NetShareJob job;
     job_make(share, event, NetShareJobKind::op, id, &job);
     job.request.assign(event->data, event->data + event->size);
-    copies_busy(share, &job.busy);
+    net_share_host_busy_paths(share, &job.busy);
     if (!job_queue(share, &job))
     {
         host_log(LogLevel::info, "Network: share: too many requests waiting from one device or in all: answered busy");

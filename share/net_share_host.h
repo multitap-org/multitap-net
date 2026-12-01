@@ -165,6 +165,11 @@ void net_share_host_set_job_hook(NetShareHost* share, NetShareHostJobHook hook, 
 // is cleared for the next one.
 void net_share_host_pump(NetShareHost* share, NetAccess* access, bool streaming);
 
+// The host paths the copies are reading or writing now, every device's (a
+// rename or delete of them is `busy`): on the network thread, or under the
+// service lock.
+void net_share_host_busy_paths(NetShareHost* share, std::vector<std::string>* busy);
+
 // The peer left: its copy stops (a put keeps its part file to resume) and
 // its waiting requests are dropped; the worker's result for them is thrown away.
 void net_share_host_peer_closed(NetShareHost* share, uint32_t peer);

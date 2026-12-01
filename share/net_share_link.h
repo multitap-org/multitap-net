@@ -175,4 +175,8 @@ void     net_share_link_take_done(NetShareLink* link, std::vector<NetShareClient
 // new path, else null); 0 when not connected. Their answers since the last
 // call are moved into `done`.
 uint32_t net_share_link_op(NetShareLink* link, NetShareOpKind kind, const char* path, const char* to);
+// Our own files the copy running reads or writes (host paths: the file a put
+// sends, a get's part file and target): this piccolo's file manager doesn't
+// rename or delete them meanwhile.
+void     net_share_link_busy_paths(NetShareLink* link, std::vector<std::string>* paths);
 void     net_share_link_take_ops_done(NetShareLink* link, std::vector<NetShareClientOpDone>* done);

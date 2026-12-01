@@ -588,3 +588,19 @@ void net_share_link_take_ops_done(NetShareLink* link, std::vector<NetShareClient
     done->clear();
     done->swap(link->share.ops_done);
 }
+
+void net_share_link_busy_paths(NetShareLink* link, std::vector<std::string>* paths)
+{
+    std::lock_guard<std::mutex> guard(link->lock);
+    paths->clear();
+    NetShareEngine* engine = &link->share.engine;
+    std::lock_guard<std::mutex> engine_guard(engine->lock);
+    if (engine->role != NetShareRole::none && !engine->finished)
+    {
+        paths->push_back(engine->path);
+        if (!engine->target.empty())
+        {
+            paths->push_back(engine->target);
+        }
+    }
+}
