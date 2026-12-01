@@ -1377,27 +1377,52 @@ struct LinkEventsHost
     bool       code_fresh = false;
 };
 
+// What the host's frontend does with its events: notes each request's code,
+// refuses it if told to.
+static void link_events_host_poll(LinkEventsHost* host)
+{
+    NetAccessEvent event;
+    while (net_access_poll(host->access, &event))
+    {
+        if (event.type == NetAccessEventType::pairing_requested)
+        {
+            std::snprintf(host->code, sizeof(host->code), "%s", event.code);
+            host->code_fresh = true;
+            if (host->refuses)
+            {
+                net_access_refuse_pairing(host->access, event.peer);
+            }
+        }
+    }
+}
+
+// Polls the host until it has a fresh code, or `milliseconds` passed. The
+// client's code_needed can come before the host's test loop has polled the
+// request that made it (another thread): the code is only known then.
+static bool link_events_wait_code(LinkEventsHost* host, int milliseconds)
+{
+    std::chrono::steady_clock::time_point deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
+    link_events_host_poll(host);
+    while (!host->code_fresh && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        link_events_host_poll(host);
+    }
+    return host->code_fresh;
+}
+
 // Polls the host and takes the link's events into `events` (appended) for
 // `milliseconds`, or until there are `want` of them.
 static void link_events_pump(LinkEventsHost* host, NetShareLink* link, std::vector<NetClientEvent>* events,
                              size_t want, int milliseconds)
 {
     std::vector<NetClientEvent> taken;
-    for (int i = 0; i < milliseconds / 10 && events->size() < want; i++)
+    std::chrono::steady_clock::time_point deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
+    while (events->size() < want && std::chrono::steady_clock::now() < deadline)
     {
-        NetAccessEvent event;
-        while (net_access_poll(host->access, &event))
-        {
-            if (event.type == NetAccessEventType::pairing_requested)
-            {
-                std::snprintf(host->code, sizeof(host->code), "%s", event.code);
-                host->code_fresh = true;
-                if (host->refuses)
-                {
-                    net_access_refuse_pairing(host->access, event.peer);
-                }
-            }
-        }
+        link_events_host_poll(host);
         net_share_link_take_events(link, &taken);
         for (size_t j = 0; j < taken.size(); j++)
         {
@@ -1433,7 +1458,7 @@ static void test_link_events(const char* folder)
 
     // Pairing on the LAN, one wrong code: code_needed, code_needed (retry), ready.
     check(net_share_link_connect(link, address, true), "events: connect to pair");
-    link_events_pump(&host, link, &events, 1, 3000);
+    link_events_pump(&host, link, &events, 1, 10000);
     check(events.size() == 1 && events[0].type == NetClientEventType::code_needed && !events[0].retry &&
               std::strcmp(events[0].host.name, "EVENTS HOST") == 0 &&
               std::memcmp(events[0].host_key, host_key.public_key, NET_KEY_SIZE) == 0,
@@ -1447,22 +1472,16 @@ static void test_link_events(const char* folder)
         link->events.push_back(filler);
     }
     link->lock.unlock();
+    check(link_events_wait_code(&host, 10000), "events: the host shows a code");
     char typed[NET_PAIR_CODE_DIGITS + 1];
     wrong_code(host.code, typed);
     host.code_fresh = false;
     check(net_share_link_enter_code(link, typed), "events: a wrong code typed");
     std::vector<NetClientEvent> full;
-    for (int i = 0; i < 300; i++)
+    std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (std::chrono::steady_clock::now() < deadline)
     {
-        NetAccessEvent event;
-        while (net_access_poll(host.access, &event))
-        {
-            if (event.type == NetAccessEventType::pairing_requested)
-            {
-                std::snprintf(host.code, sizeof(host.code), "%s", event.code);
-                host.code_fresh = true;
-            }
-        }
+        link_events_host_poll(&host);
         link->lock.lock();
         bool more = link->events.size() == NET_SHARE_LINK_EVENTS_MAX &&
                     link->events.back().type == NetClientEventType::code_needed;
@@ -1478,12 +1497,9 @@ static void test_link_events(const char* folder)
               full.back().type == NetClientEventType::code_needed && full.back().retry,
           "events: bounded, the oldest dropped, the newest kept");
     events.clear();
-    for (int i = 0; i < 300 && !host.code_fresh; i++)
-    {
-        link_events_pump(&host, link, &events, 1, 10);
-    }
+    check(link_events_wait_code(&host, 10000), "events: the host shows the new code");
     check(net_share_link_enter_code(link, host.code), "events: the right code typed");
-    link_events_pump(&host, link, &events, 1, 3000);
+    link_events_pump(&host, link, &events, 1, 10000);
     check(events.size() == 1 && events[0].type == NetClientEventType::ready && events[0].newly_paired &&
               std::memcmp(events[0].host_key, host_key.public_key, NET_KEY_SIZE) == 0,
           "events: ready, newly paired, with the host's key");
@@ -1492,7 +1508,7 @@ static void test_link_events(const char* folder)
     // pair follows it, net_pair_try_take).
     net_access_set_grants(host.access, 0, NET_CAP_SHARE);
     events.clear();
-    link_events_pump(&host, link, &events, 1, 3000);
+    link_events_pump(&host, link, &events, 1, 10000);
     check(events.size() == 1 && events[0].type == NetClientEventType::caps && events[0].caps == NET_CAP_SHARE,
           "events: caps, when the host changes the grants");
 
@@ -1506,7 +1522,7 @@ static void test_link_events(const char* folder)
     net_access_remove_device(host.access, 0);
     host.refuses = true;
     check(net_share_link_connect(link, address, true), "events: connect to pair again");
-    link_events_pump(&host, link, &events, 2, 3000);
+    link_events_pump(&host, link, &events, 2, 10000);
     check(events.size() == 2 && events[0].type == NetClientEventType::code_needed &&
               events[1].type == NetClientEventType::refused && events[1].refusal == NetClientRefusal::refused,
           "events: code_needed, then refused (refused)");
@@ -1515,9 +1531,9 @@ static void test_link_events(const char* folder)
     events.clear();
     check(net_share_link_connect(link, address, true), "events: and again");
     NetShareLinkStatus status;
-    link_pump_until(host.access, link, NetShareLinkState::idle, 3000, &status);
+    link_pump_until(host.access, link, NetShareLinkState::idle, 10000, &status);
     check(net_share_link_connect(link, address, true), "events: once more, the last one's not taken");
-    link_events_pump(&host, link, &events, 1, 3000);
+    link_events_pump(&host, link, &events, 1, 10000);
     link_events_pump(&host, link, &events, 2, 300);
     check(events.size() == 1 && events[0].type == NetClientEventType::refused &&
               events[0].refusal == NetClientRefusal::pairing_closed,
