@@ -20,9 +20,11 @@
 // ours, so the host can't tie a guest to this device, and a host that kicked
 // us refuses the same key if we come back.
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "net_beacon.h"
@@ -102,6 +104,26 @@ struct NetClientEvent
     NetGuestBye    guest_bye = NetGuestBye::none;
 };
 
+// A beacon's name looked up on a thread of its own (DNS blocks): for the
+// *_named calls. The thread writes `servers`, `count` and then `done`; the
+// client's owner reads them once `done` (and joins it).
+struct NetClientLookup
+{
+    std::thread       thread;
+    std::atomic<bool> done{false};
+    std::string       name;    // what it looks up (set before the thread starts)
+    NetAddress        servers[NET_BEACON_MAX_SERVERS];
+    uint32_t          count = 0;
+};
+
+// What a *_named call starts once its beacon's addresses are known.
+enum class NetClientNamedGoal : uint8_t
+{
+    connect,   // net_client_connect_beacon
+    pair,      // net_client_pair_beacon
+    guest,     // net_client_join_guest
+};
+
 // net_client_unpair_when_reachable's connection.
 enum class NetClientUnpair : uint8_t
 {
@@ -167,6 +189,14 @@ struct NetClient
     // FORGET of a host that isn't connected but answers (net_client_unpair_when_reachable).
     NetClientUnpair unpair_phase = NetClientUnpair::none;
     uint8_t        unpair_key[NET_KEY_SIZE] = {};
+    // The *_named calls: state `meeting` while `lookup` runs for them.
+    NetClientLookup lookup;
+    bool           named_wanted = false;   // a *_named call waits for the lookup
+    std::string    named_beacon;
+    NetClientNamedGoal named_goal = NetClientNamedGoal::connect;
+    uint32_t       named_device = 0;
+    char           named_code[NET_PAIR_CODE_DIGITS + 1] = {};
+    NetGuestLink   named_guest;
 };
 
 // `info`: this device (its name is what the host shows). `trust_path`: the
@@ -203,6 +233,20 @@ bool net_client_pair_beacon(NetClient* client, const NetAddress* servers, uint32
 // UDP first, else WebRTC through the signaling (net_client_set_signal), as
 // net_client_connect_beacon. `ready` (guest) or `refused` follows.
 bool net_client_join_guest(NetClient* client, const NetGuestLink* link, const NetAddress* servers, uint32_t count);
+
+// The same three by the beacon's name ("name" or "name:port", the frontend's
+// setting or the one a host was paired through), looked up on the client's
+// own thread so the caller never waits for DNS (review n27: both apps had
+// their own lookup thread). The signaling is set from the name too
+// (net_client_set_signal with net_signal_url / net_signal_stun). The client
+// is `meeting` from the call on; net_client_close drops the lookup's result.
+// A lookup that fails still tries WebRTC through the signaling; if nothing
+// can start, `refused` beacon_unreachable. In a browser there is no lookup
+// (no UDP): WebRTC at once. False if the client isn't idle, `beacon` is empty
+// or the rest is wrong (as the calls above).
+bool net_client_connect_beacon_named(NetClient* client, const char* beacon, uint32_t device);
+bool net_client_pair_beacon_named(NetClient* client, const char* beacon, const char* code);
+bool net_client_join_guest_named(NetClient* client, const char* beacon, const NetGuestLink* link);
 
 // Asks the beacon which of our paired hosts are registered now (online
 // across the internet): `online` follows as the answers come in (polled with

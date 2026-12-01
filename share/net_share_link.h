@@ -106,12 +106,7 @@ struct NetShareLink
     bool        code_retry = false;
     bool        connect_beacon = false;
     int32_t     connect_device = -1;
-    std::string connect_beacon_name;    // the beacon used for it ("name" or "name:port")
-    // Its addresses, looked up by the thread outside the lock (DNS blocks).
-    bool        resolve_wanted = false;
-    bool        resolved = false;
-    NetAddress  servers[NET_BEACON_MAX_SERVERS];
-    uint32_t    server_count = 0;
+    std::string connect_beacon_name;    // the beacon used for it ("name" or "name:port"; the client looks it up)
     std::string beacon;                 // the frontend's beacon setting (net_share_link_set_beacon)
     // Presence: the paired hosts online across the internet, asked every
     // NET_SHARE_LINK_PRESENCE_SECONDS through `beacon` (its own lookup).

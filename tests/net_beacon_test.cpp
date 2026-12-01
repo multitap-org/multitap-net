@@ -217,6 +217,30 @@ static void test_end_to_end(const std::string& dir)
     net_client_destroy(world.client);
     delete world.client;
 
+    // The same by the beacon's name (review n27): the client looks it up on
+    // its own thread. A call closed while it looks up reports nothing.
+    char beacon_text[80];
+    net_address_to_text(world.beacon_address, beacon_text, sizeof(beacon_text));
+    world.client = nullptr;
+    pump_until(&world, &world.client_refused, 300);   // the host sees the last one go
+    world.client = new NetClient();
+    world.client_ready = false;
+    world.client_refused = false;
+    check(net_client_create(world.client, &client_key, &phone_info, client_trust.c_str()), "client created again");
+    check(!net_client_connect_beacon_named(world.client, "", 0), "a named connect needs a name");
+    check(net_client_connect_beacon_named(world.client, beacon_text, 0) &&
+              world.client->state == NetClientState::meeting,
+          "a named connect starts at once (meeting while the name is looked up)");
+    net_client_close(world.client);
+    pump_until(&world, &world.client_ready, 500);
+    check(!world.client_ready && !world.client_refused && world.client->state == NetClientState::idle,
+          "closed while looking up: nothing follows");
+    check(net_client_connect_beacon_named(world.client, beacon_text, 0), "a named connect again");
+    check(pump_until(&world, &world.client_ready, 8000), "client ready through the beacon, by its name");
+    check(!world.client_refused, "no refusal by name");
+    net_client_destroy(world.client);
+    delete world.client;
+
     // A host the beacon doesn't know (another key): host_offline.
     NetKeypair stranger_key;
     net_keypair_generate(&stranger_key);

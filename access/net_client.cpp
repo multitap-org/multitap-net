@@ -91,6 +91,9 @@ void net_client_forget_secrets(NetClient* client)
 
 void net_client_destroy(NetClient* client)
 {
+    net_client_lookup_join(client);   // a beacon lookup still running (it writes into the client)
+    client->named_wanted = false;
+    crypto_wipe(client->named_code, sizeof(client->named_code));
     net_client_guest_done(client);
     net_keypair_wipe(&client->guest_identity);
     net_client_forget_secrets(client);
@@ -610,6 +613,10 @@ static bool poll_event(NetClient* client, NetClientEvent* event)
 {
     *event = {};
     net_client_refresh_trust(client);
+    if (net_client_lookup_step(client, event))
+    {
+        return true;
+    }
     if (net_client_beacon_step(client, event) || net_client_signal_step(client, event))
     {
         return true;
@@ -816,6 +823,7 @@ void net_client_close(NetClient* client)
 {
     if (client->state == NetClientState::meeting)
     {
+        client->named_wanted = false;   // a beacon lookup's result is nobody's now
         net_beacon_client_stop(&client->beacon);
         net_signal_stop(&client->signal);
         client->via_signal = false;

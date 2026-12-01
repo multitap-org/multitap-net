@@ -161,9 +161,7 @@ static void poll_client(NetShareLink* link)
             break;
         }
     }
-    // Through the beacon: once its addresses are known (run() looks them up).
-    bool waiting = link->connect_beacon && !link->resolved;
-    if (link->connect_pending && link->client.state == NetClientState::idle && !waiting)
+    if (link->connect_pending && link->client.state == NetClientState::idle)
     {
         link->connect_pending = false;
         link->closing = false;
@@ -177,23 +175,20 @@ static void poll_client(NetShareLink* link)
         }
         else
         {
+            // The client looks the beacon's name up on its own thread
+            // (`refused` beacon_unreachable if nothing can start).
             const char* name = link->connect_beacon_name.c_str();
-            net_client_set_signal(&link->client, net_signal_url(name).c_str(), net_signal_stun(name).c_str());
             if (link->connect_device >= 0)
             {
-                started = net_client_connect_beacon(&link->client, link->servers, link->server_count,
-                                                    static_cast<uint32_t>(link->connect_device));
+                started = net_client_connect_beacon_named(&link->client, name,
+                                                          static_cast<uint32_t>(link->connect_device));
             }
             else
             {
                 // The code our user typed, shown by the other device in
                 // GENERATE PAIRING CODE, which waits in the code's pairing room.
-                started = net_client_pair_beacon(&link->client, link->servers, link->server_count,
-                                                 link->connect_code.c_str());
+                started = net_client_pair_beacon_named(&link->client, name, link->connect_code.c_str());
             }
-            host_log(LogLevel::info, "Network: share: %s through %s (%u address(es))",
-                     link->connect_device >= 0 ? "connecting" : "pairing", name,
-                     static_cast<unsigned>(link->server_count));
         }
         link->state = started ? NetShareLinkState::connecting : NetShareLinkState::idle;
         link->refusal = started ? NetClientRefusal::none : NetClientRefusal::connection;
@@ -230,27 +225,6 @@ static void run(NetShareLink* link)
         {
             link->lock.unlock();
             return;
-        }
-        if (link->resolve_wanted)
-        {
-            // The beacon's name, looked up without the lock: DNS may block,
-            // and the frontend's calls mustn't wait for it.
-            link->resolve_wanted = false;
-            std::string name = link->connect_beacon_name;
-            link->lock.unlock();
-            NetAddress servers[NET_BEACON_MAX_SERVERS];
-            uint32_t count = net_address_resolve(name.c_str(), NET_BEACON_DEFAULT_PORT, servers);
-            link->lock.lock();
-            if (!link->resolve_wanted && link->connect_beacon_name == name)
-            {
-                // (A newer connect asked meanwhile looks up its own.)
-                for (uint32_t i = 0; i < count; i++)
-                {
-                    link->servers[i] = servers[i];
-                }
-                link->server_count = count;
-                link->resolved = true;
-            }
         }
         double now = net_seconds();
         if (!link->beacon.empty() && now >= link->presence_next)
@@ -408,17 +382,14 @@ bool net_share_link_connect(NetShareLink* link, NetAddress address, bool pair)
     return true;
 }
 
-// With the lock held: closes what runs, then a connect through `beacon`
-// once its addresses are looked up (the thread does both).
+// With the lock held: closes what runs, then a connect through `beacon` (the
+// thread starts it once the client is idle; the client looks the name up).
 static void connect_through_beacon(NetShareLink* link, const std::string* beacon)
 {
     close_current(link);
     link->connect_pending = true;
     link->connect_beacon = true;
     link->connect_beacon_name = *beacon;
-    link->resolve_wanted = true;
-    link->resolved = false;
-    link->server_count = 0;
     link->state = NetShareLinkState::connecting;
     link->refusal = NetClientRefusal::none;
 }

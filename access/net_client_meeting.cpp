@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "host_log.h"
+#include "monocypher.h"
 #include "net_client_internal.h"
 
 // --- meeting a host ---------------------------------------------------------
@@ -112,6 +113,148 @@ bool net_client_pair_beacon(NetClient* client, const NetAddress* servers, uint32
     }
     client->beacon.patient = true;   // the host may not be in its room yet
     return true;
+}
+
+// --- a beacon by name -------------------------------------------------------
+
+static void lookup_run(NetClientLookup* lookup)
+{
+    lookup->count = net_address_resolve(lookup->name.c_str(), NET_BEACON_DEFAULT_PORT, lookup->servers);
+    lookup->done.store(true);
+}
+
+// Waits for a lookup that is still running (DNS gives up in seconds) and
+// joins it.
+void net_client_lookup_join(NetClient* client)
+{
+    if (client->lookup.thread.joinable())
+    {
+        client->lookup.thread.join();
+    }
+}
+
+static void lookup_start(NetClient* client)
+{
+    client->lookup.name = client->named_beacon;
+    client->lookup.count = 0;
+    client->lookup.done.store(false);
+    client->lookup.thread = std::thread(lookup_run, &client->lookup);
+}
+
+// The call the lookup was for, with the addresses found.
+// (The code is copied by the call: ours is wiped.)
+static bool named_start(NetClient* client, const NetAddress* servers, uint32_t count)
+{
+    bool started = false;
+    switch (client->named_goal)
+    {
+    case NetClientNamedGoal::connect:
+        started = net_client_connect_beacon(client, servers, count, client->named_device);
+        break;
+    case NetClientNamedGoal::pair:
+        started = net_client_pair_beacon(client, servers, count, client->named_code);
+        break;
+    case NetClientNamedGoal::guest:
+        started = net_client_join_guest(client, &client->named_guest, servers, count);
+        break;
+    }
+    crypto_wipe(client->named_code, sizeof(client->named_code));
+    return started;
+}
+
+// A *_named call: the signaling from the name, then the lookup (or, in a
+// browser, the call itself at once).
+static bool named_begin(NetClient* client, const char* beacon)
+{
+    client->named_beacon = beacon;
+    net_client_set_signal(client, net_signal_url(beacon).c_str(), net_signal_stun(beacon).c_str());
+#if defined(__EMSCRIPTEN__)
+    return named_start(client, nullptr, 0);
+#else
+    // A lookup nobody wants any more may still be running (a close, then a
+    // new call): the new one waits for it and looks up again if the name
+    // changed (net_client_lookup_step).
+    if (client->lookup.thread.joinable() && client->lookup.done.load())
+    {
+        client->lookup.thread.join();
+    }
+    if (!client->lookup.thread.joinable())
+    {
+        lookup_start(client);
+    }
+    client->named_wanted = true;
+    client->state = NetClientState::meeting;
+    return true;
+#endif
+}
+
+bool net_client_lookup_step(NetClient* client, NetClientEvent* event)
+{
+    if (!client->lookup.thread.joinable() || !client->lookup.done.load())
+    {
+        return false;
+    }
+    client->lookup.thread.join();
+    if (!client->named_wanted || client->state != NetClientState::meeting)
+    {
+        client->named_wanted = false;
+        return false;   // nobody waits for it any more (closed meanwhile)
+    }
+    if (client->lookup.name != client->named_beacon)
+    {
+        lookup_start(client);   // it was an older call's: this one's name now
+        return false;
+    }
+    client->named_wanted = false;
+    client->state = NetClientState::idle;   // the call below starts from idle
+    bool started = named_start(client, client->lookup.servers, client->lookup.count);
+    host_log(LogLevel::info, "Network: %s through %s (%u address(es))%s",
+             client->named_goal == NetClientNamedGoal::pair ? "pairing" : "connecting", client->lookup.name.c_str(),
+             static_cast<unsigned>(client->lookup.count), started ? "" : ": couldn't start");
+    if (started)
+    {
+        return false;
+    }
+    event->type = NetClientEventType::refused;
+    event->refusal = NetClientRefusal::beacon_unreachable;
+    event->guest = client->named_goal == NetClientNamedGoal::guest;
+    return true;
+}
+
+bool net_client_connect_beacon_named(NetClient* client, const char* beacon, uint32_t device)
+{
+    net_client_refresh_trust(client);
+    if (client->state != NetClientState::idle || beacon == nullptr || beacon[0] == '\0' ||
+        device >= client->trust.devices.size())
+    {
+        return false;
+    }
+    client->named_goal = NetClientNamedGoal::connect;
+    client->named_device = device;
+    return named_begin(client, beacon);
+}
+
+bool net_client_pair_beacon_named(NetClient* client, const char* beacon, const char* code)
+{
+    if (client->state != NetClientState::idle || beacon == nullptr || beacon[0] == '\0' || code == nullptr ||
+        !net_pair_code_valid(code))
+    {
+        return false;
+    }
+    client->named_goal = NetClientNamedGoal::pair;
+    std::memcpy(client->named_code, code, NET_PAIR_CODE_DIGITS + 1);
+    return named_begin(client, beacon);
+}
+
+bool net_client_join_guest_named(NetClient* client, const char* beacon, const NetGuestLink* link)
+{
+    if (client->state != NetClientState::idle || beacon == nullptr || beacon[0] == '\0' || link == nullptr)
+    {
+        return false;
+    }
+    client->named_goal = NetClientNamedGoal::guest;
+    client->named_guest = *link;
+    return named_begin(client, beacon);
 }
 
 // --- the meeting's steps ----------------------------------------------------
