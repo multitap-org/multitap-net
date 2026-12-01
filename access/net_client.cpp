@@ -121,6 +121,78 @@ void net_client_refuse(NetClient* client, NetClientRefusal refusal, bool we_clos
     event->refusal = refusal;
 }
 
+const char* net_client_refusal_key(NetClientRefusal refusal)
+{
+    // No default: a new refusal must get its key here (the compiler says so).
+    switch (refusal)
+    {
+    case NetClientRefusal::none:
+        return "";
+    case NetClientRefusal::not_paired:
+        return "net_refused_not_paired";
+    case NetClientRefusal::pairing_closed:
+        return "net_refused_pairing_closed";
+    case NetClientRefusal::wrong_code:
+        return "net_refused_wrong_code";
+    case NetClientRefusal::refused:
+        return "net_refused_refused";
+    case NetClientRefusal::unknown_host:
+        return "net_refused_unknown_host";
+    case NetClientRefusal::connection:
+        return "net_refused_connection";
+    case NetClientRefusal::beacon_unreachable:
+        return "net_refused_beacon_unreachable";
+    case NetClientRefusal::host_offline:
+        return "net_refused_host_offline";
+    case NetClientRefusal::no_route:
+        return "net_refused_no_route";
+    case NetClientRefusal::guest_full:
+        return "net_refused_guest_full";
+    case NetClientRefusal::guest_link:
+        return "net_refused_guest_link";
+    case NetClientRefusal::guest_kicked:
+        return "net_refused_guest_kicked";
+    }
+    return "net_refused_connection";
+}
+
+const char* net_client_refusal_english(NetClientRefusal refusal)
+{
+    // Andrés's words where he gave them (n7: not_paired; u21: wrong_code),
+    // piccolo's for the rest (strings.txt share_refused_*), piccoletto's for
+    // the guest links (only it has them).
+    switch (refusal)
+    {
+    case NetClientRefusal::none:
+        return "";
+    case NetClientRefusal::not_paired:
+        return "DEVICE UNPAIRED, PAIR AGAIN";
+    case NetClientRefusal::pairing_closed:
+        return "IT ISN'T PAIRING NOW: OPEN PAIRING ON IT FIRST.";
+    case NetClientRefusal::wrong_code:
+        return "TOO MANY WRONG PAIRING ATTEMPTS";
+    case NetClientRefusal::refused:
+        return "COULDN'T CONNECT.";
+    case NetClientRefusal::unknown_host:
+        return "IT ISN'T THE PICCOLO WE PAIRED WITH.";
+    case NetClientRefusal::connection:
+        return "COULDN'T CONNECT.";
+    case NetClientRefusal::beacon_unreachable:
+        return "NO ANSWER FROM THE BEACON SERVER.";
+    case NetClientRefusal::host_offline:
+        return "IT ISN'T ONLINE (INTERNET ON THERE?).";
+    case NetClientRefusal::no_route:
+        return "THE NETWORKS DIDN'T LET US THROUGH.";
+    case NetClientRefusal::guest_full:
+        return "SESSION FULL: ALL SEATS ARE TAKEN";
+    case NetClientRefusal::guest_link:
+        return "THIS SESSION ENDED, OR THE HOST MADE A NEW LINK";
+    case NetClientRefusal::guest_kicked:
+        return "THE HOST REMOVED YOU FROM THIS SESSION";
+    }
+    return "COULDN'T CONNECT.";
+}
+
 // --- a direct connection ----------------------------------------------------
 
 bool net_client_connect(NetClient* client, NetAddress address, bool pair)

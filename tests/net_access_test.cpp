@@ -1182,9 +1182,37 @@ static void test_link_unpaired(const char* folder)
     delete host;
 }
 
+// Every refusal has its own key and English words (review u20); none has none.
+static void test_refusal_keys()
+{
+    const uint32_t count = static_cast<uint32_t>(NetClientRefusal::guest_kicked) + 1;
+    bool all = true;
+    bool distinct = true;
+    for (uint32_t i = 1; i < count; i++)
+    {
+        NetClientRefusal refusal = static_cast<NetClientRefusal>(i);
+        const char* key = net_client_refusal_key(refusal);
+        all = all && std::strncmp(key, "net_refused_", 12) == 0 && net_client_refusal_english(refusal)[0] != '\0';
+        for (uint32_t j = 1; j < i; j++)
+        {
+            distinct = distinct && std::strcmp(key, net_client_refusal_key(static_cast<NetClientRefusal>(j))) != 0;
+        }
+    }
+    check(all, "every refusal has a key and English words");
+    check(distinct, "no two refusals share a key");
+    check(net_client_refusal_key(NetClientRefusal::none)[0] == '\0' &&
+              net_client_refusal_english(NetClientRefusal::none)[0] == '\0',
+          "none has no key");
+    check(std::strcmp(net_client_refusal_english(NetClientRefusal::not_paired), "DEVICE UNPAIRED, PAIR AGAIN") == 0 &&
+              std::strcmp(net_client_refusal_english(NetClientRefusal::wrong_code),
+                          "TOO MANY WRONG PAIRING ATTEMPTS") == 0,
+          "Andrés's words for not_paired and wrong_code");
+}
+
 int main(int argc, char** argv)
 {
     test_caps();
+    test_refusal_keys();
     if (!net_init())
     {
         std::printf("FAIL net_init\n");

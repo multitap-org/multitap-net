@@ -61,6 +61,15 @@ enum class NetClientRefusal
     guest_kicked,     // guest: the host kicked us (and refuses us for the rest of its session)
 };
 
+// A stable key per refusal ("net_refused_not_paired"; "" for none): the key
+// both apps give its words in their strings table (localization_find), so
+// piccolo and piccoletto say the same thing, translated (review u20). The
+// key never changes once shipped; a new refusal gets a new key.
+const char* net_client_refusal_key(NetClientRefusal refusal);
+// The English words for that key (what the apps' tables carry as the English
+// text): for logs and for an app without a table. "" for none.
+const char* net_client_refusal_english(NetClientRefusal refusal);
+
 enum class NetClientEventType
 {
     none,
