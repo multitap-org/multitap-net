@@ -20,6 +20,7 @@
 // renamed over it only once the whole file is there and its hash matched
 // (net_share_finish_put). Archives are plain files here.
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -159,6 +160,55 @@ uint64_t net_share_parts_cap(const char* folder);
 // bigger than the cap can still be copied. On `ok` the part joins `parts`.
 NetShareStatus net_share_check_parts(std::vector<std::string>* parts, const char* part, uint64_t file_size,
                                      uint64_t cap);
+
+// The sweep's schedule and the part files it found, for whoever writes part
+// files into the shared folders (NetShareHost for a device's puts,
+// NetShareClient for our gets, an app's own copies): a sweep when the folders
+// change, then every NET_SHARE_PART_SWEEP_INTERVAL; the part files known, for
+// the cap a new one is held to.
+//
+// Threads: `roots` and `wanted` are written by net_part_sweeper_folders_changed
+// (under the caller's lock, if another thread sweeps); the rest belongs to
+// the thread that sweeps. That thread either calls net_part_sweeper_update
+// (all at once) or, to walk the disk without holding its lock, takes the
+// roots under the lock with net_part_sweeper_begin and sweeps outside it with
+// net_part_sweeper_finish.
+struct NetPartSweeper
+{
+    std::vector<NetShareRoot>             roots;    // the shared folders to sweep
+    bool                                  wanted = false;   // the folders changed: sweep at the next chance
+    std::chrono::steady_clock::time_point swept_at{};       // the last sweep (never: due now)
+    std::vector<std::string>              parts;    // the part files known (the sweep's, then each new one)
+    uint32_t                              sweeps = 0;        // sweeps done, for tests and the log
+};
+
+// The shared folders are now `roots`: a sweep is due (none while empty).
+void net_part_sweeper_folders_changed(NetPartSweeper* sweeper, const std::vector<NetShareRoot>* roots);
+// Is a sweep due at `now`: the folders changed, or a day since the last?
+// Never with no folders.
+bool net_part_sweeper_due(const NetPartSweeper* sweeper, std::chrono::steady_clock::time_point now);
+// When the next daily sweep falls due, for a thread to sleep until then
+// (nothing to wait for while `roots` is empty: sleep until woken).
+std::chrono::steady_clock::time_point net_part_sweeper_next(const NetPartSweeper* sweeper);
+// If a sweep is due at `now`, sweeps: old part files removed except the host
+// paths in `busy` (may be null; net_share_sweep_parts), `parts` replaced by
+// the ones left. True if it swept.
+bool net_part_sweeper_update(NetPartSweeper* sweeper, std::chrono::steady_clock::time_point now,
+                             const std::vector<std::string>* busy);
+// The two halves of net_part_sweeper_update. Begin (under the lock): false
+// if no sweep is due; else `roots` gets the folders and the request is
+// cleared. Finish (lock free): the sweep of `roots`, `parts` and `swept_at`
+// (`now`) updated, `sweeps` counted.
+bool net_part_sweeper_begin(NetPartSweeper* sweeper, std::chrono::steady_clock::time_point now,
+                            std::vector<NetShareRoot>* roots);
+void net_part_sweeper_finish(NetPartSweeper* sweeper, const std::vector<NetShareRoot>* roots,
+                             std::chrono::steady_clock::time_point now, const std::vector<std::string>* busy);
+// May a new part file `part` (a host path in an existing folder) of
+// `file_size` bytes begin? net_share_check_parts against the parts known,
+// with net_share_parts_cap of its folder: min(NET_SHARE_PARTS_CAP, free /
+// NET_SHARE_PARTS_FREE_DIVISOR); a lone part over the cap is accepted.
+// `no_space` (logged) when not; on `ok` the part joins `parts`.
+NetShareStatus net_part_sweeper_check(NetPartSweeper* sweeper, const char* part, uint64_t file_size);
 
 // --- The file manager (net_share.h: rename / delete / folder requests) ------
 // Every path is checked as a get's or a put's: the one changed must exist

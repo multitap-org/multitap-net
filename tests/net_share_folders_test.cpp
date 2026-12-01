@@ -1423,6 +1423,67 @@ static void test_parts_cap(Fixture* fixture)
           "cap: free space unknown, 4 GiB");
 }
 
+// NetPartSweeper: a sweep when the folders change, then once a day; the
+// parts it found count for the cap.
+static void test_part_sweeper(Fixture* fixture)
+{
+    std::string folder = fixture->base + "/sweeper";
+    host_fs_make_directories(folder.c_str());
+    std::string old_part = folder + "/.Old.bin.piccolo-part";
+    std::string young_part = folder + "/.Young.bin.piccolo-part";
+    std::string later_part = folder + "/.Later.bin.piccolo-part";
+    uint64_t now_wall = static_cast<uint64_t>(std::time(nullptr));
+    write_text(&old_part, "PART");
+    host_fs_set_mtime(old_part.c_str(), now_wall - NET_SHARE_PART_MAX_AGE - 60);
+    write_text(&young_part, "PART");
+
+    NetPartSweeper sweeper;
+    std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    check(!net_part_sweeper_due(&sweeper, now) && !net_part_sweeper_update(&sweeper, now, nullptr),
+          "sweeper: no folders, no sweep");
+    std::vector<NetShareRoot> roots(1);
+    char canonical[4096] = {};
+    host_fs_canonical(folder.c_str(), canonical, sizeof(canonical));
+    roots[0].path = canonical;
+    roots[0].name = "SWEEPER";
+    net_part_sweeper_folders_changed(&sweeper, &roots);
+    check(net_part_sweeper_update(&sweeper, now, nullptr) && sweeper.sweeps == 1,
+          "sweeper: the folders set, a sweep");
+    check(!host_fs_exists(old_part.c_str()), "sweeper: an old part removed");
+    check(sweeper.parts.size() == 1 && path_in(&sweeper.parts, &young_part), "sweeper: the young part known");
+    check(!net_part_sweeper_update(&sweeper, now + std::chrono::hours(23), nullptr),
+          "sweeper: no second sweep within the day");
+    check(net_part_sweeper_next(&sweeper) == now + std::chrono::seconds(NET_SHARE_PART_SWEEP_INTERVAL),
+          "sweeper: the next one a day after");
+    write_text(&later_part, "PART");
+    check(net_part_sweeper_update(&sweeper, now + std::chrono::hours(25), nullptr) && sweeper.sweeps == 2 &&
+              sweeper.parts.size() == 2,
+          "sweeper: a day later, swept again");
+    net_part_sweeper_folders_changed(&sweeper, &roots);
+    check(net_part_sweeper_due(&sweeper, now + std::chrono::hours(25)), "sweeper: the folders changed, due again");
+    std::vector<NetShareRoot> taken;
+    check(net_part_sweeper_begin(&sweeper, now + std::chrono::hours(25), &taken) && taken.size() == 1 &&
+              !sweeper.wanted,
+          "sweeper: begin takes the folders and clears the request");
+    std::vector<std::string> busy;
+    net_part_sweeper_finish(&sweeper, &taken, now + std::chrono::hours(25), &busy);
+    check(sweeper.sweeps == 3, "sweeper: finish counts the sweep");
+
+    // The cap: the parts known (8 bytes) count for a new one.
+    std::string next_part = folder + "/.Next.bin.piccolo-part";
+    uint64_t cap = net_share_parts_cap(canonical);
+    check(net_part_sweeper_check(&sweeper, next_part.c_str(), cap) == NetShareStatus::no_space,
+          "sweeper: a part passing the cap with the others is refused");
+    check(net_part_sweeper_check(&sweeper, next_part.c_str(), 10) == NetShareStatus::ok &&
+              path_in(&sweeper.parts, &next_part),
+          "sweeper: under it, ok and counted");
+    host_fs_remove_file(young_part.c_str());
+    host_fs_remove_file(later_part.c_str());
+    sweeper.parts.clear();
+    check(net_part_sweeper_check(&sweeper, next_part.c_str(), cap + 1) == NetShareStatus::ok,
+          "sweeper: a lone part over the cap is accepted");
+}
+
 static uint32_t sweeps_done(NetShareHost* host)
 {
     std::lock_guard<std::mutex> guard(host->jobs_lock);
@@ -1514,6 +1575,7 @@ int main(int argc, char** argv)
     test_put_same_target(&fixture);
     test_part_sweep(&fixture);
     test_parts_cap(&fixture);
+    test_part_sweeper(&fixture);
     test_host_parts(&fixture);
     test_link_presence(&fixture);
     test_file_manager(&fixture);

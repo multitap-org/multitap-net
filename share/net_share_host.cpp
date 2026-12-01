@@ -57,24 +57,9 @@ static void job_run(NetShareHost* share, NetShareJob* job)
         if (job->status == NetShareStatus::ok)
         {
             // The part files together have a cap (share A9): its folder exists now.
-            size_t slash = job->real_path.rfind('/');
-            std::string folder = slash == std::string::npos ? std::string(".")
-                                                            : job->real_path.substr(0, slash == 0 ? 1 : slash);
-            job->status = net_share_check_parts(&share->parts, job->real_path.c_str(), job->file_size,
-                                                net_share_parts_cap(folder.c_str()));
+            job->status = net_part_sweeper_check(&share->sweeper, job->real_path.c_str(), job->file_size);
         }
     }
-}
-
-// With `jobs_lock` held: is a sweep of the part files due?
-static bool sweep_due(const NetShareHost* share)
-{
-    if (share->sweep_roots.empty())
-    {
-        return false;
-    }
-    std::chrono::steady_clock::duration since = std::chrono::steady_clock::now() - share->swept_at;
-    return share->sweep_wanted || since >= std::chrono::seconds(NET_SHARE_PART_SWEEP_INTERVAL);
 }
 
 // The worker's sweep of old part files (share A9), with `guard` (jobs_lock)
@@ -83,8 +68,11 @@ static bool sweep_due(const NetShareHost* share)
 // hasn't begun yet, or one an engine receives into.
 static void sweep_run(NetShareHost* share, std::unique_lock<std::mutex>* guard)
 {
-    std::vector<NetShareRoot> roots = share->sweep_roots;
-    share->sweep_wanted = false;
+    std::vector<NetShareRoot> roots;
+    if (!net_part_sweeper_begin(&share->sweeper, std::chrono::steady_clock::now(), &roots))
+    {
+        return;
+    }
     std::vector<std::string> busy;
     for (size_t i = 0; i < share->jobs.size(); i++)
     {
@@ -104,10 +92,7 @@ static void sweep_run(NetShareHost* share, std::unique_lock<std::mutex>* guard)
             busy.push_back(engine->path);
         }
     }
-    std::vector<std::string> kept;
-    net_share_sweep_parts(&roots, static_cast<uint64_t>(std::time(nullptr)), &busy, &kept);
-    share->parts = kept;
-    share->swept_at = std::chrono::steady_clock::now();
+    net_part_sweeper_finish(&share->sweeper, &roots, std::chrono::steady_clock::now(), &busy);
     guard->lock();
     share->sweeps++;
 }
@@ -130,7 +115,7 @@ static void job_worker(NetShareHost* share)
     std::unique_lock<std::mutex> guard(share->jobs_lock);
     while (!share->quit)
     {
-        if (sweep_due(share))
+        if (net_part_sweeper_due(&share->sweeper, std::chrono::steady_clock::now()))
         {
             sweep_run(share, &guard);
             continue;
@@ -138,13 +123,13 @@ static void job_worker(NetShareHost* share)
         NetShareJob* next = job_next(share);
         if (next == nullptr)
         {
-            if (share->sweep_roots.empty())
+            if (share->sweeper.roots.empty())
             {
                 share->jobs_wake.wait(guard);
             }
             else
             {
-                share->jobs_wake.wait_for(guard, std::chrono::seconds(NET_SHARE_PART_SWEEP_INTERVAL));
+                share->jobs_wake.wait_until(guard, net_part_sweeper_next(&share->sweeper));
             }
             continue;
         }
@@ -187,9 +172,8 @@ void net_share_host_start(NetShareHost* share)
     share->quit = false;
     share->work_folders = NetShareFolders();
     share->work_serial = 0;
-    share->sweep_roots = share->folders.roots;   // folders set before start: swept now
-    share->sweep_wanted = !share->sweep_roots.empty();
-    share->parts.clear();
+    share->sweeper = NetPartSweeper();
+    net_part_sweeper_folders_changed(&share->sweeper, &share->folders.roots);   // folders set before start: swept now
     share->sweeps = 0;
     share->worker = std::thread(job_worker, share);
     share->started = true;
@@ -229,8 +213,7 @@ void net_share_host_set_folders(NetShareHost* share, const NetShareFolderPaths* 
     share->folders_serial++;   // jobs queued from now on carry the new ones
     {
         std::lock_guard<std::mutex> guard(share->jobs_lock);
-        share->sweep_roots = share->folders.roots;
-        share->sweep_wanted = true;
+        net_part_sweeper_folders_changed(&share->sweeper, &share->folders.roots);
     }
     share->jobs_wake.notify_all();
 }

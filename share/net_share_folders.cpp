@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <ctime>
 
 #include "host_fs.h"
 #include "host_log.h"
@@ -778,6 +779,75 @@ NetShareStatus net_share_check_parts(std::vector<std::string>* parts, const char
         parts->push_back(part);
     }
     return NetShareStatus::ok;
+}
+
+// --- NetPartSweeper -----------------------------------------------------------
+
+void net_part_sweeper_folders_changed(NetPartSweeper* sweeper, const std::vector<NetShareRoot>* roots)
+{
+    sweeper->roots = *roots;
+    sweeper->wanted = !sweeper->roots.empty();
+}
+
+bool net_part_sweeper_due(const NetPartSweeper* sweeper, std::chrono::steady_clock::time_point now)
+{
+    if (sweeper->roots.empty())
+    {
+        return false;
+    }
+    if (sweeper->wanted || sweeper->sweeps == 0)
+    {
+        return true;
+    }
+    return now - sweeper->swept_at >= std::chrono::seconds(NET_SHARE_PART_SWEEP_INTERVAL);
+}
+
+std::chrono::steady_clock::time_point net_part_sweeper_next(const NetPartSweeper* sweeper)
+{
+    return sweeper->swept_at + std::chrono::seconds(NET_SHARE_PART_SWEEP_INTERVAL);
+}
+
+bool net_part_sweeper_begin(NetPartSweeper* sweeper, std::chrono::steady_clock::time_point now,
+                            std::vector<NetShareRoot>* roots)
+{
+    if (!net_part_sweeper_due(sweeper, now))
+    {
+        return false;
+    }
+    *roots = sweeper->roots;
+    sweeper->wanted = false;
+    return true;
+}
+
+void net_part_sweeper_finish(NetPartSweeper* sweeper, const std::vector<NetShareRoot>* roots,
+                             std::chrono::steady_clock::time_point now, const std::vector<std::string>* busy)
+{
+    std::vector<std::string> none;
+    std::vector<std::string> kept;
+    net_share_sweep_parts(roots, static_cast<uint64_t>(std::time(nullptr)), busy != nullptr ? busy : &none, &kept);
+    sweeper->parts = kept;
+    sweeper->swept_at = now;
+    sweeper->sweeps++;
+}
+
+bool net_part_sweeper_update(NetPartSweeper* sweeper, std::chrono::steady_clock::time_point now,
+                             const std::vector<std::string>* busy)
+{
+    std::vector<NetShareRoot> roots;
+    if (!net_part_sweeper_begin(sweeper, now, &roots))
+    {
+        return false;
+    }
+    net_part_sweeper_finish(sweeper, &roots, now, busy);
+    return true;
+}
+
+NetShareStatus net_part_sweeper_check(NetPartSweeper* sweeper, const char* part, uint64_t file_size)
+{
+    std::string path = part;
+    size_t slash = path.rfind('/');
+    std::string folder = slash == std::string::npos ? std::string(".") : path.substr(0, slash == 0 ? 1 : slash);
+    return net_share_check_parts(&sweeper->parts, part, file_size, net_share_parts_cap(folder.c_str()));
 }
 
 // --- The file manager: rename, delete, make a folder -------------------------

@@ -159,14 +159,11 @@ struct NetShareHost
 
     // Part files left behind (net_share_folders.h, share A9). The worker
     // sweeps the old ones at start, whenever the folders change and every
-    // NET_SHARE_PART_SWEEP_INTERVAL; `sweep_roots` and `sweep_wanted` are set
-    // under `jobs_lock` (net_share_host_start / set_folders). `parts` and
-    // `swept_at` are the worker's: the part files it knows, for the cap a put
-    // is held to (net_share_check_parts).
-    std::vector<NetShareRoot>             sweep_roots;
-    bool                                  sweep_wanted = false;
-    std::vector<std::string>              parts;
-    std::chrono::steady_clock::time_point swept_at;
+    // NET_SHARE_PART_SWEEP_INTERVAL (NetPartSweeper). `sweeper.roots` and
+    // `sweeper.wanted` are set under `jobs_lock` (net_share_host_start /
+    // set_folders); the rest of it is the worker's: the part files it knows,
+    // for the cap a put is held to.
+    NetPartSweeper                        sweeper;
     uint32_t                              sweeps = 0;   // sweeps done (under `jobs_lock`), for tests
 
     // Counted on the network thread, for tests and the log.
