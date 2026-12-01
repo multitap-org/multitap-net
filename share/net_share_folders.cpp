@@ -658,6 +658,128 @@ void net_share_discard_put(const char* part)
     host_fs_remove_file(part);
 }
 
+// --- Part files left behind -------------------------------------------------
+
+bool net_share_is_part_name(const char* name)
+{
+    size_t length = std::strlen(name);
+    size_t suffix = std::strlen(PART_SUFFIX);
+    return length > suffix + 1 && name[0] == '.' && std::strcmp(name + length - suffix, PART_SUFFIX) == 0;
+}
+
+static bool path_listed(const std::vector<std::string>* paths, const std::string* path)
+{
+    for (size_t i = 0; i < paths->size(); i++)
+    {
+        if ((*paths)[i] == *path)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// One folder of the sweep, and the ones inside it (links are not followed:
+// one leading out, or back up, would be walked as if it were ours).
+static void sweep_folder(const std::string* folder, uint32_t depth, uint64_t now,
+                         const std::vector<std::string>* busy, std::vector<std::string>* kept, uint32_t* removed)
+{
+    std::vector<HostFsEntry> listed;
+    if (depth > NET_SHARE_PART_SWEEP_DEPTH || !host_fs_list_directory(folder->c_str(), &listed))
+    {
+        return;
+    }
+    for (size_t i = 0; i < listed.size(); i++)
+    {
+        const HostFsEntry* item = &listed[i];
+        if (item->is_symlink)
+        {
+            continue;
+        }
+        std::string path = join(folder, &item->name);
+        if (item->is_directory)
+        {
+            sweep_folder(&path, depth + 1, now, busy, kept, removed);
+            continue;
+        }
+        if (!net_share_is_part_name(item->name.c_str()) || path_listed(kept, &path))
+        {
+            continue;   // a file of the user's (or seen through another root)
+        }
+        bool old = item->mtime != 0 && item->mtime < now && now - item->mtime > NET_SHARE_PART_MAX_AGE;
+        if (old && !path_listed(busy, &path) && host_fs_remove_file(path.c_str()))
+        {
+            host_log(LogLevel::info, "Network: share: removed %s (a copy left unfinished %llu days ago)", path.c_str(),
+                     static_cast<unsigned long long>((now - item->mtime) / (24 * 60 * 60)));
+            (*removed)++;
+            continue;
+        }
+        kept->push_back(path);
+    }
+}
+
+uint32_t net_share_sweep_parts(const std::vector<NetShareRoot>* roots, uint64_t now,
+                               const std::vector<std::string>* busy, std::vector<std::string>* kept)
+{
+    uint32_t removed = 0;
+    for (size_t i = 0; i < roots->size(); i++)
+    {
+        sweep_folder(&(*roots)[i].path, 0, now, busy, kept, &removed);
+    }
+    return removed;
+}
+
+uint64_t net_share_parts_cap(const char* folder)
+{
+    uint64_t free_bytes = 0;
+    if (!host_fs_free_space(folder, &free_bytes))
+    {
+        return NET_SHARE_PARTS_CAP;
+    }
+    uint64_t share = free_bytes / NET_SHARE_PARTS_FREE_DIVISOR;
+    return share < NET_SHARE_PARTS_CAP ? share : NET_SHARE_PARTS_CAP;
+}
+
+NetShareStatus net_share_check_parts(std::vector<std::string>* parts, const char* part, uint64_t file_size,
+                                     uint64_t cap)
+{
+    uint64_t others = 0;
+    bool any = false;
+    bool listed = false;
+    for (size_t i = parts->size(); i > 0; i--)
+    {
+        const std::string* known = &(*parts)[i - 1];
+        uint64_t size = 0;
+        uint64_t mtime = 0;
+        if (!host_fs_file_info(known->c_str(), &size, &mtime))
+        {
+            parts->erase(parts->begin() + static_cast<std::ptrdiff_t>(i - 1));   // finished or discarded
+            continue;
+        }
+        if (*known == part)
+        {
+            listed = true;   // this put's own, resumed: what it already has is in `file_size`
+            continue;
+        }
+        any = true;
+        others += size;
+    }
+    if (any && (others > cap || file_size > cap - others))
+    {
+        host_log(LogLevel::info,
+                 "Network: share: %s refused: the unfinished copies (%llu bytes) and this one (%llu) pass the cap "
+                 "for them (%llu)",
+                 part, static_cast<unsigned long long>(others), static_cast<unsigned long long>(file_size),
+                 static_cast<unsigned long long>(cap));
+        return NetShareStatus::no_space;
+    }
+    if (!listed)
+    {
+        parts->push_back(part);
+    }
+    return NetShareStatus::ok;
+}
+
 // --- The file manager: rename, delete, make a folder -------------------------
 
 // Is `path` (canonical) one of the `busy` files, or a folder holding one?

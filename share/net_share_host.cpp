@@ -1,6 +1,7 @@
 #include "net_share_host.h"
 
 #include <cstring>
+#include <ctime>
 
 #include "host_log.h"
 #include "net_link.h"
@@ -53,7 +54,62 @@ static void job_run(NetShareHost* share, NetShareJob* job)
     {
         job->status = net_share_begin_put(folders, job->path.c_str(), job->file_size, job->mtime, job->flags,
                                           &job->target, &job->real_path, &job->out_offset);
+        if (job->status == NetShareStatus::ok)
+        {
+            // The part files together have a cap (share A9): its folder exists now.
+            size_t slash = job->real_path.rfind('/');
+            std::string folder = slash == std::string::npos ? std::string(".")
+                                                            : job->real_path.substr(0, slash == 0 ? 1 : slash);
+            job->status = net_share_check_parts(&share->parts, job->real_path.c_str(), job->file_size,
+                                                net_share_parts_cap(folder.c_str()));
+        }
     }
+}
+
+// With `jobs_lock` held: is a sweep of the part files due?
+static bool sweep_due(const NetShareHost* share)
+{
+    if (share->sweep_roots.empty())
+    {
+        return false;
+    }
+    std::chrono::steady_clock::duration since = std::chrono::steady_clock::now() - share->swept_at;
+    return share->sweep_wanted || since >= std::chrono::seconds(NET_SHARE_PART_SWEEP_INTERVAL);
+}
+
+// The worker's sweep of old part files (share A9), with `guard` (jobs_lock)
+// held on entry and on return; the disk is walked without it. A part a copy
+// is about to write is left: a put the worker prepared and the network thread
+// hasn't begun yet, or one an engine receives into.
+static void sweep_run(NetShareHost* share, std::unique_lock<std::mutex>* guard)
+{
+    std::vector<NetShareRoot> roots = share->sweep_roots;
+    share->sweep_wanted = false;
+    std::vector<std::string> busy;
+    for (size_t i = 0; i < share->jobs.size(); i++)
+    {
+        const NetShareJob* job = &share->jobs[i];
+        if (job->kind == NetShareJobKind::put && job->state == NetShareJobState::done)
+        {
+            busy.push_back(job->real_path);
+        }
+    }
+    guard->unlock();
+    for (uint32_t i = 0; i < NET_SHARE_HOST_MAX_COPIES; i++)
+    {
+        NetShareEngine* engine = &share->copies[i].engine;
+        std::lock_guard<std::mutex> engine_guard(engine->lock);
+        if (engine->role == NetShareRole::receiver)
+        {
+            busy.push_back(engine->path);
+        }
+    }
+    std::vector<std::string> kept;
+    net_share_sweep_parts(&roots, static_cast<uint64_t>(std::time(nullptr)), &busy, &kept);
+    share->parts = kept;
+    share->swept_at = std::chrono::steady_clock::now();
+    guard->lock();
+    share->sweeps++;
 }
 
 // With `jobs_lock` held: the oldest job nobody has taken, or nullptr.
@@ -74,10 +130,22 @@ static void job_worker(NetShareHost* share)
     std::unique_lock<std::mutex> guard(share->jobs_lock);
     while (!share->quit)
     {
+        if (sweep_due(share))
+        {
+            sweep_run(share, &guard);
+            continue;
+        }
         NetShareJob* next = job_next(share);
         if (next == nullptr)
         {
-            share->jobs_wake.wait(guard);
+            if (share->sweep_roots.empty())
+            {
+                share->jobs_wake.wait(guard);
+            }
+            else
+            {
+                share->jobs_wake.wait_for(guard, std::chrono::seconds(NET_SHARE_PART_SWEEP_INTERVAL));
+            }
             continue;
         }
         next->state = NetShareJobState::working;
@@ -119,6 +187,10 @@ void net_share_host_start(NetShareHost* share)
     share->quit = false;
     share->work_folders = NetShareFolders();
     share->work_serial = 0;
+    share->sweep_roots = share->folders.roots;   // folders set before start: swept now
+    share->sweep_wanted = !share->sweep_roots.empty();
+    share->parts.clear();
+    share->sweeps = 0;
     share->worker = std::thread(job_worker, share);
     share->started = true;
 }
@@ -155,6 +227,12 @@ void net_share_host_set_folders(NetShareHost* share, const NetShareFolderPaths* 
 {
     net_share_set_folders(&share->folders, paths);
     share->folders_serial++;   // jobs queued from now on carry the new ones
+    {
+        std::lock_guard<std::mutex> guard(share->jobs_lock);
+        share->sweep_roots = share->folders.roots;
+        share->sweep_wanted = true;
+    }
+    share->jobs_wake.notify_all();
 }
 
 void net_share_host_set_job_hook(NetShareHost* share, NetShareHostJobHook hook, void* user)

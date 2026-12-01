@@ -114,6 +114,52 @@ void net_share_discard_put(const char* part);
 // The part file next to `target`: "/x/Game.sfc" -> "/x/.Game.sfc.piccolo-part".
 std::string net_share_part_path(const char* target);
 
+// --- Part files left behind (review 2026-11-29, share A9) -------------------
+// A cancelled or abandoned put keeps its hidden part file to resume, and
+// nobody can see it to delete it. Two limits keep them from filling the disk:
+// old ones are swept, and the part files together have a cap.
+
+// A part file not written for this long is swept (seconds: 30 days).
+constexpr uint64_t NET_SHARE_PART_MAX_AGE = 30ull * 24 * 60 * 60;
+// How often the host's worker sweeps after the first time (at start and
+// whenever the folders change); seconds: once a day.
+constexpr uint64_t NET_SHARE_PART_SWEEP_INTERVAL = 24ull * 60 * 60;
+// The part files together, plus the size a new put announces, stay under the
+// smaller of this and NET_SHARE_PARTS_FREE_DIVISOR-th of the free space where
+// the target goes (this alone when the free space can't be read).
+constexpr uint64_t NET_SHARE_PARTS_CAP = 4ull * 1024 * 1024 * 1024;   // 4 GiB
+constexpr uint64_t NET_SHARE_PARTS_FREE_DIVISOR = 4;                  // a quarter of the free space
+// Folders deep under a shared folder the sweep doesn't go past.
+constexpr uint32_t NET_SHARE_PART_SWEEP_DEPTH = 32;
+
+// Is `name` (no folder part) a part file's: ".<name>.piccolo-part"?
+bool net_share_is_part_name(const char* name);
+
+// Walks every root (symlinks are not followed) and removes the part files
+// last written more than NET_SHARE_PART_MAX_AGE before `now` (seconds since
+// 1970), except the host paths in `busy` (a copy is about to write them).
+// Only names net_share_is_part_name accepts, regular files, are touched.
+// The part files left are added to `kept` (host paths, each once). Returns
+// how many were removed (each logged).
+uint32_t net_share_sweep_parts(const std::vector<NetShareRoot>* roots, uint64_t now,
+                               const std::vector<std::string>* busy, std::vector<std::string>* kept);
+
+// The cap for the part files when a put goes into `folder` (an existing
+// folder): the smaller of NET_SHARE_PARTS_CAP and the free space there
+// divided by NET_SHARE_PARTS_FREE_DIVISOR; NET_SHARE_PARTS_CAP if the free
+// space can't be read.
+uint64_t net_share_parts_cap(const char* folder);
+
+// May a put of `file_size` bytes into `part` begin? `parts` is the part files
+// the host knows (net_share_sweep_parts' `kept`, then every part a put
+// began): the ones gone (finished, discarded) are dropped from it. The others'
+// sizes now, plus `file_size`, must not pass `cap`; over it: `no_space`
+// (logged; the device reports that it didn't fit). A put while no other part
+// file exists is not held to the cap (the free-space check alone): one file
+// bigger than the cap can still be copied. On `ok` the part joins `parts`.
+NetShareStatus net_share_check_parts(std::vector<std::string>* parts, const char* part, uint64_t file_size,
+                                     uint64_t cap);
+
 // --- The file manager (net_share.h: rename / delete / folder requests) ------
 // Every path is checked as a get's or a put's: the one changed must exist
 // inside a shared folder (not be one, not be a link), the new one follows a
