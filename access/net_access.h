@@ -111,6 +111,8 @@ enum class NetAccessEventType
                       // user should be told it was ended for too many wrong attempts, and may show a new one)
     guest_joined,     // a guest took a seat: `peer`, `info.name`, `guest_level` (closed, `guest`, when it goes)
     guest_full,       // a guest came with the link but every seat was taken: `info.name` (it's closed)
+    request_expired,  // `peer`'s request (pairing_requested) waited NET_ACCESS_REQUEST_SECONDS: it's being
+                      // closed (its `closed` follows), so the frontend says PAIRING TIMED OUT (review u33)
 };
 
 struct NetAccessEvent

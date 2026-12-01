@@ -177,6 +177,8 @@ struct PairLoop
     NetCaps host_granted = 0;
     bool host_code_expired = false;
     bool host_code_ended = false;   // code_ended: too many wrong guesses at the shown code
+    bool host_request_expired = false;   // request_expired
+    uint32_t host_expired_peer = NET_NO_PEER;
     // The host's user, played by the test: sees each request's code (and may
     // change the ticks, or refuse).
     bool host_refuses = false;
@@ -239,6 +241,11 @@ static void pair_pump(PairLoop* loop)
         if (host_event.type == NetAccessEventType::code_ended)
         {
             loop->host_code_ended = true;
+        }
+        if (host_event.type == NetAccessEventType::request_expired)
+        {
+            loop->host_request_expired = true;
+            loop->host_expired_peer = host_event.peer;
         }
         if (host_event.type == NetAccessEventType::unpaired)
         {
@@ -675,6 +682,30 @@ static void test_pairing(const char* folder)
     net_client_close(&loop->client);
     pump_for(loop, 200);
     check(loop->host_last == NetAccessEventType::closed, "a request that goes: closed (the dialog closes)");
+
+    // Nobody types for 5 minutes: request_expired (PAIRING TIMED OUT there),
+    // then the request's closed; the client is closed.
+    loop->client_got = false;
+    loop->host_request = {};
+    check(net_client_connect(&loop->client, address, true), "connect to pair, nobody types");
+    pump_for(loop, 400);
+    uint32_t asking = loop->host_request.peer;
+    check(asking < NET_MAX_PEERS && loop->host.peers[asking].state == NetAccessPeerState::requested,
+          "the request waits");
+    if (asking < NET_MAX_PEERS)
+    {
+        loop->host_request_expired = false;
+        loop->host_last = NetAccessEventType::none;
+        loop->host.peers[asking].since -= NET_ACCESS_REQUEST_SECONDS + 1.0;
+        pump_while(loop, &loop->host_request_expired, true);
+        check(loop->host_request_expired && loop->host_expired_peer == asking,
+              "a request that waited 5 minutes: request_expired, for its peer");
+        pump_for(loop, 300);
+        check(loop->host_last == NetAccessEventType::closed, "then its closed (the dialog closes)");
+        check(loop->client_got && loop->client_event.type == NetClientEventType::refused &&
+                  loop->client.state == NetClientState::idle,
+              "the client is closed");
+    }
     loop->client_types = true;
 
     // Mistyped twice, then right: the host makes a new code each time; the

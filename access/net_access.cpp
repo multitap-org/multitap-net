@@ -493,12 +493,21 @@ static bool check_timers(NetAccess* access, NetAccessEvent* event)
                        peer->state == NetAccessPeerState::hello_wait;
         bool requested = peer->state == NetAccessPeerState::requested;
         bool hello = peer->state == NetAccessPeerState::unpaired && peer->guest_only;
-        if ((waiting && now - peer->since > NET_ACCESS_PAIRING_STEP_SECONDS) ||
-            (requested && now - peer->since > NET_ACCESS_REQUEST_SECONDS) ||
+        bool expired = requested && now - peer->since > NET_ACCESS_REQUEST_SECONDS;
+        if ((waiting && now - peer->since > NET_ACCESS_PAIRING_STEP_SECONDS) || expired ||
             (hello && now - peer->since > NET_ACCESS_GUEST_HELLO_SECONDS))
         {
             net_session_close(&access->session, i);
             peer->since = now;   // closing takes a moment; don't repeat every frame
+            if (expired && !peer->shown_code)
+            {
+                // A request the frontend shows (one that took the shown code
+                // has none): it learns why it goes, not only that it went.
+                // One event per poll; other stuck peers wait for the next.
+                event->type = NetAccessEventType::request_expired;
+                event->peer = i;
+                return true;
+            }
         }
     }
     if (access->showing && access->shown_attempts >= NET_PAIR_SHOWN_CODE_MAX_FAILURES)
