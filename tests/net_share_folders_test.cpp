@@ -1081,7 +1081,9 @@ static void test_file_manager(Fixture* fixture)
     check(net_share_make_folder(folders, "roms/nowhere/x") == NetShareStatus::not_found,
           "a new folder needs its parent there");
     check(net_share_make_folder(folders, "roms/.hidden-folder") == NetShareStatus::refused, "no hidden new folder");
-    check(net_share_make_folder(folders, "roms/CON") == NetShareStatus::refused, "no device name");
+#if defined(_WIN32)
+    check(net_share_make_folder(folders, "roms/CON") == NetShareStatus::refused, "no device name on Windows");
+#endif
     check(net_share_make_folder(folders, "roms") == NetShareStatus::refused, "a shared folder isn't made here");
     check(net_share_make_folder(folders, "nope/x") == NetShareStatus::not_found, "no such shared folder");
 #if !defined(_WIN32)
