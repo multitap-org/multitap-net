@@ -38,9 +38,18 @@ constexpr uint32_t QUEUE_SIZE = 64;
 static std::mutex g_library_lock;
 static uint32_t   g_library_users = 0;
 
+static void RTC_API on_log(rtcLogLevel level, const char* message);
+static rtcLogLevel log_level();
+static bool g_logger = false;   // rtcInitLogger done (under g_library_lock: review 2026-11-29, transport A21)
+
 static void library_hold()
 {
     g_library_lock.lock();
+    if (!g_logger)
+    {
+        rtcInitLogger(log_level(), on_log);
+        g_logger = true;
+    }
     if (g_library_users == 0)
     {
         rtcPreload();
@@ -238,12 +247,6 @@ bool net_rtc_available()
 
 NetRtc* net_rtc_create(const char* stun)
 {
-    static bool logger = false;
-    if (!logger)
-    {
-        rtcInitLogger(log_level(), on_log);
-        logger = true;
-    }
     library_hold();
     NetRtc* rtc = new NetRtc();
     rtc->stun = stun != nullptr ? stun : "";
