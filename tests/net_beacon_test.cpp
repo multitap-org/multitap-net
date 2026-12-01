@@ -20,6 +20,7 @@
 #include "net_access.h"
 #include "net_beacon.h"
 #include "net_client.h"
+#include "net_client_internal.h"   // net_client_on_presence, fed by hand
 
 static int g_failures = 0;
 
@@ -322,6 +323,21 @@ static void test_end_to_end(const std::string& dir)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     check(world.client->online.size() == 1 && world.client->online[0] == 1, "presence: the paired host is online");
+    // A PRESENT from anyone but the beacon asked is ignored (review
+    // 2026-11-29, access A13): it would fake the online marks.
+    net_client_ask_presence(world.client, &world.beacon_address, 1);
+    world.client->online.assign(1, 0);
+    NetSessionEvent fake;
+    fake.type = NetSessionEventType::beacon;
+    fake.beacon.type = BeaconType::PRESENT;
+    fake.beacon.nonce = world.client->presence_base;
+    fake.beacon.present = 1;
+    net_address_from_text("127.0.0.1", static_cast<uint16_t>(world.beacon_address.port + 7), &fake.address);
+    net_client_on_presence(world.client, &fake);
+    check(world.client->online[0] == 0, "presence: an answer from another address is ignored");
+    fake.address = world.beacon_address;
+    net_client_on_presence(world.client, &fake);
+    check(world.client->online[0] == 1, "presence: the beacon's own is taken");
     net_client_destroy(world.client);
     delete world.client;
     world.client = nullptr;

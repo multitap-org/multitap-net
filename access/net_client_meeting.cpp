@@ -365,6 +365,13 @@ void net_client_ask_presence(NetClient* client, const NetAddress* servers, uint3
     {
         return;
     }
+    // Answers count only from these (review 2026-11-29, access A13): anyone
+    // on the LAN could send a PRESENT to our socket and fake the online marks.
+    client->presence_server_count = count < NET_BEACON_MAX_SERVERS ? count : NET_BEACON_MAX_SERVERS;
+    for (uint32_t i = 0; i < client->presence_server_count; i++)
+    {
+        client->presence_servers[i] = servers[i];
+    }
     // A new range of nonces per round, so a late answer from the last one is
     // told apart (it falls outside).
     client->presence_base = (client->presence_base == 0 ? 0x10000u : client->presence_base) + 0x100u;
@@ -389,6 +396,15 @@ void net_client_ask_presence(NetClient* client, const NetAddress* servers, uint3
 // are online.
 void net_client_on_presence(NetClient* client, const NetSessionEvent* session_event)
 {
+    bool from_asked = false;
+    for (uint32_t i = 0; i < client->presence_server_count; i++)
+    {
+        from_asked = from_asked || net_address_equal(client->presence_servers[i], session_event->address);
+    }
+    if (!from_asked)
+    {
+        return;
+    }
     uint64_t round = session_event->beacon.nonce - client->presence_base;
     if (client->presence_base != 0 && round < (client->online_pending.size() + 7) / 8)
     {

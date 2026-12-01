@@ -155,6 +155,8 @@ struct NetClient
     std::vector<uint8_t> online_pending;   // this round's answers, OR'ed over the servers
     uint64_t       presence_base = 0;     // the round's first nonce (one per 8 hosts)
     bool           presence_answered = false;   // a beacon answered once (an old one never does: unknown)
+    NetAddress     presence_servers[NET_BEACON_MAX_SERVERS];   // the round's beacon: answers count only from it
+    uint32_t       presence_server_count = 0;
     bool           welcome_pending = false;   // paired (pair_result ok): `ready` waits for the welcome
     char           code[NET_PAIR_CODE_DIGITS + 1] = {};
     uint8_t        host_key[NET_KEY_SIZE] = {};
