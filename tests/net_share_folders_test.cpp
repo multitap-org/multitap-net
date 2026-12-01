@@ -1544,6 +1544,61 @@ static void test_host_parts(Fixture* fixture)
     delete host;
 }
 
+// The client: a get from another device is held to the same cap as a put on
+// our host (shared-2 gaps 2): the parts in our folders, swept on the first
+// get, plus the new one; a lone part over the cap still goes.
+static void test_client_parts(Fixture* fixture)
+{
+    // A shared folder of its own: no part file from the other tests.
+    std::string games = fixture->base + "/client-parts";
+    host_fs_make_directories(games.c_str());
+    NetShareFolderPaths paths;
+    paths.games.push_back(games);
+    NetShareFolders folders;
+    net_share_set_folders(&folders, &paths);
+    std::string old_part = games + "/.Stale.gba.piccolo-part";
+    write_text(&old_part, "PART");
+    host_fs_set_mtime(old_part.c_str(), static_cast<uint64_t>(std::time(nullptr)) - NET_SHARE_PART_MAX_AGE - 60);
+    std::string big_part = games + "/.Enormous.iso.piccolo-part";
+    bool big_made = false;
+#if !defined(_WIN32)
+    write_text(&big_part, "x");
+    big_made = truncate(big_part.c_str(), static_cast<off_t>(NET_SHARE_PARTS_CAP + 1)) == 0;
+#endif
+    std::string root = folders.roots.empty() ? std::string() : folders.roots[0].name;
+    std::string local = root + "/Capped.gba";
+    uint8_t wire[NET_LINK_MAX_PAYLOAD];
+    NetChannel wire_channel = NetChannel::control;
+    NetShareClient* client = new NetShareClient();
+    net_share_client_start(client, &folders);
+    if (big_made)
+    {
+        net_share_client_copy(client, false, local.c_str(), "roms/x.gba", 1000, 0, 0);
+        check(net_share_client_take(client, true, wire, sizeof(wire), &wire_channel) == 0,
+              "client cap: nothing is asked");
+        check(client->done.size() == 1 && client->done[0].status == NetShareStatus::no_space,
+              "client cap: a get passing the cap with the parts there ends no_space");
+        check(!host_fs_exists(old_part.c_str()) && client->sweeper.sweeps == 1,
+              "client cap: the first get swept our folders' old parts");
+    }
+    else
+    {
+        std::printf("note: no sparse file here, the client cap check is skipped\n");
+    }
+    host_fs_remove_file(big_part.c_str());
+    uint64_t huge = NET_SHARE_PARTS_CAP + 1;
+    uint64_t free_bytes = 0;
+    bool room = host_fs_free_space(games.c_str(), &free_bytes) && free_bytes > huge + huge / 4;
+    uint32_t id = net_share_client_copy(client, false, local.c_str(), "roms/x.gba", room ? huge : 1000, 0, 0);
+    check(net_share_client_take(client, true, wire, sizeof(wire), &wire_channel) > 0 &&
+              client->step == NetShareClientStep::asked && client->current.id == id,
+          "client cap: alone (no other part), the get is asked even over the cap");
+    check(!host_fs_exists(old_part.c_str()), "client cap: the old part is gone");
+    net_share_client_disconnected(client);
+    net_share_client_stop(client);
+    delete client;
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2)
@@ -1577,6 +1632,7 @@ int main(int argc, char** argv)
     test_parts_cap(&fixture);
     test_part_sweeper(&fixture);
     test_host_parts(&fixture);
+    test_client_parts(&fixture);
     test_link_presence(&fixture);
     test_file_manager(&fixture);
 

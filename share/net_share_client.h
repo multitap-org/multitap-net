@@ -106,6 +106,13 @@ struct NetShareClient
     bool                            engine_draining = false;   // a copy cancelled by a disconnect: the engine is cleared before the next
     std::vector<NetShareClientDone> done;   // drained by the frontend
 
+    // The part files in our shared folders (net_share_folders.h, share A9):
+    // a get's part is held to the same cap as a device's put on our host
+    // (the sweep's parts and each get's, net_part_sweeper_check). Swept on
+    // the first get, when `local`'s folders change and then daily, as a get
+    // begins (so on the thread that runs this client).
+    NetPartSweeper                  sweeper;
+
     // The file manager's changes: the first is sent, the rest wait for its answer.
     std::vector<NetShareClientOp>     ops;
     std::vector<NetShareClientOpDone> ops_done;   // drained by the frontend
@@ -122,7 +129,9 @@ void net_share_client_list(NetShareClient* client, const char* path);
 bool net_share_client_listing(const NetShareClient* client, std::string* path, NetShareStatus* status,
                               std::vector<NetShareEntry>* entries);
 
-// Queues a copy (its id is given here). Runs after the ones before it.
+// Queues a copy (its id is given here). Runs after the ones before it. A get
+// whose part file would pass the part files' cap (with the others in our
+// shared folders) ends `no_space` before anything is asked.
 uint32_t net_share_client_copy(NetShareClient* client, bool to_remote, const char* local, const char* remote,
                                uint64_t size, uint64_t mtime, uint8_t flags);
 // Stops the copy running and drops the queue.

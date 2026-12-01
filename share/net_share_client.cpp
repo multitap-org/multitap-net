@@ -8,6 +8,7 @@
 void net_share_client_start(NetShareClient* client, const NetShareFolders* local)
 {
     client->local = local;
+    client->sweeper = NetPartSweeper();
     net_share_engine_start(&client->engine);
     client->started = true;
 }
@@ -132,6 +133,24 @@ static void finish_current(NetShareClient* client, NetShareStatus status)
              client->current.remote.c_str(), static_cast<unsigned>(status));
 }
 
+// Before a get: the sweeper follows our shared folders (swept again when they
+// changed, and daily). The disk is walked here, on the client's thread, at
+// most once a day and once per change of folders.
+static void sweep_parts(NetShareClient* client)
+{
+    const std::vector<NetShareRoot>* roots = &client->local->roots;
+    bool same = roots->size() == client->sweeper.roots.size();
+    for (size_t i = 0; same && i < roots->size(); i++)
+    {
+        same = (*roots)[i].path == client->sweeper.roots[i].path;
+    }
+    if (!same)
+    {
+        net_part_sweeper_folders_changed(&client->sweeper, roots);
+    }
+    net_part_sweeper_update(&client->sweeper, std::chrono::steady_clock::now(), nullptr);
+}
+
 // The next copy in the queue, checked on our side before anything is asked.
 static void begin_next(NetShareClient* client)
 {
@@ -159,8 +178,17 @@ static void begin_next(NetShareClient* client)
         }
         else
         {
+            // Swept before the part is looked at: an old part of this very
+            // file swept now starts again at 0.
+            sweep_parts(client);
             status = net_share_begin_put(client->local, client->current.local.c_str(), client->current.size,
                                          client->current.mtime, client->current.flags, &client->target, &client->part, &client->offset);
+            if (status == NetShareStatus::ok)
+            {
+                // The part files together have a cap, as a device's put on
+                // our host does (share A9): its folder exists now.
+                status = net_part_sweeper_check(&client->sweeper, client->part.c_str(), client->current.size);
+            }
         }
         if (status != NetShareStatus::ok)
         {
