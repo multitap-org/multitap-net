@@ -988,6 +988,32 @@ static void test_link_presence(Fixture* fixture)
     }
 }
 
+// Two devices putting the same new file at once (review 2026-11-29, share
+// A9): the second is answered busy instead of sharing the first's part file.
+static void test_put_same_target(Fixture* fixture)
+{
+    NetShareHost* host = new NetShareHost();
+    NetAccess* access = new NetAccess();
+    net_share_host_start(host);
+    net_share_host_set_folders(host, &fixture->paths);
+    fake_peer(access, 0, 30);
+    fake_peer(access, 1, 31);
+    uint8_t request[256];
+    for (uint32_t peer = 0; peer < 2; peer++)
+    {
+        size_t size = net_share_write_put_request(request, sizeof(request), 40 + peer, 1000, 0, 0, "roms/gba/same.bin");
+        NetAccessEvent event;
+        event_for(&event, peer, static_cast<uint8_t>(30 + peer), request, size);
+        check(net_share_host_handle(host, access, &event), "same target: a put is the share's");
+        check(pump_until_idle(host, access), "same target: the put is answered");
+    }
+    check(copy_taken_by(host, 0), "same target: the first put receives");
+    check(!copy_taken_by(host, 1), "same target: the second is answered busy, its engine let go");
+    net_share_host_stop(host);
+    delete access;
+    delete host;
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2)
@@ -1014,6 +1040,7 @@ int main(int argc, char** argv)
     test_host_gate(&fixture);
     test_worker(&fixture);
     test_stop_in_worker(&fixture);
+    test_put_same_target(&fixture);
     test_link_presence(&fixture);
 
     if (g_failures == 0)
