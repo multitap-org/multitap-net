@@ -50,7 +50,7 @@
 #include "net_trust.h"
 
 constexpr double   NET_ACCESS_PAIRING_STEP_SECONDS = 30.0;   // a peer may sit in a pairing step this long
-constexpr double   NET_ACCESS_REQUEST_SECONDS = 300.0;       // a request or a shown code waits this long (Andrés: 5 min)
+constexpr double   NET_ACCESS_REQUEST_SECONDS = NET_PAIR_WAIT_SECONDS;   // a request or a shown code waits this long (net_pairing.h)
 constexpr NetCaps  NET_CAPS_UNSIGNED_OFF = NET_CAP_SHARE | NET_CAP_SETTINGS;   // not ticked for an unsigned build
 // A device that isn't paired does not take a place from one that is (review
 // 2026-11-29, access A5; Andrés: "si no están emparejados no deberíamos

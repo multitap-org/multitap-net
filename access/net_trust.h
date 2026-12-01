@@ -17,6 +17,14 @@
 //   granted = share           what it lets us use there, as it last said (shown only)
 //   signed = true             its build was signed by Multitap when it last connected
 //   paired = 2026-11-19
+//   address = 192.168.1.10    where we last reached it directly on the LAN (with port;
+//   port = 55420              written only when known)
+//   beacon = beacon.example   the beacon we last reached it through (only when known;
+//                             missing = the app's own beacon setting)
+// address, port and beacon (review n17: piccoletto kept them in its own
+// hosts.cfg, piccolo had none) are only read by builds from 2026-11-30 on;
+// older builds load such a file fine (unknown keys are skipped) but drop the
+// three when they save it.
 // Older lists migrate on load: "access = <level>" (the ladder before
 // 2026-11-25) becomes the set of capabilities that level covered, and
 // "own = true" (before access existed) becomes every capability.
@@ -27,6 +35,7 @@
 #include <string>
 #include <vector>
 
+#include "net_address.h"
 #include "net_noise.h"
 
 constexpr size_t NET_DEVICE_NAME_MAX = 63;   // bytes of UTF-8
@@ -66,6 +75,23 @@ constexpr uint32_t NET_APP_KIND_COUNT = 3;
 const char* net_app_kind_name(NetAppKind kind);   // "piccolo", "piccoletto", "piccolino"
 bool net_app_kind_parse(const char* name, NetAppKind* kind);
 
+// What a kind of device offers and uses (docs/pairing.md, "by its library
+// kind"): a device's own word is only known while it's connected, so lists
+// and the hello show what its kind serves and can use. piccolo offers
+// everything and uses FILE TRANSFER and SETTINGS; piccoletto offers nothing
+// and uses GAMEPAD, REMOTE PLAY and SETTINGS; piccolino offers FILE TRANSFER
+// and SETTINGS and uses nothing.
+NetCaps net_app_kind_offers(NetAppKind kind);
+NetCaps net_app_kind_uses(NetAppKind kind);
+
+// English words as the screens show them, for logs and for an app without
+// translations (piccolo shows its own translated labels): "PICCOLO";
+// "GAMEPAD", "REMOTE PLAY", "SETTINGS", "FILE TRANSFER" (one bit; "-" for
+// anything else); a set as "GAMEPAD, REMOTE PLAY" in bit order, "-" for none.
+const char* net_app_kind_label(NetAppKind kind);
+const char* net_cap_label(NetCaps cap);
+std::string net_caps_label(NetCaps caps);
+
 struct NetTrustedDevice
 {
     uint8_t       key[NET_KEY_SIZE] = {};
@@ -75,6 +101,11 @@ struct NetTrustedDevice
     NetCaps       granted = 0;         // what it said we may use there (last known)
     bool          signed_build = false;   // last known
     std::string   paired;   // "YYYY-MM-DD"
+    // How to reach it again (NetClient fills them when a connection to it is
+    // ready): its last direct LAN address (port 0 = never reached directly)
+    // and the beacon it was last reached through ("" = never: use the app's).
+    NetAddress    address;
+    std::string   beacon;
 };
 
 struct NetTrust
@@ -140,3 +171,21 @@ void     net_trust_save_copy(const NetTrust* trust, const char* path, bool reada
 // `trust` is saved to `path` and the old file is renamed to <name>.old.
 // False only if saving fails (the old file then stays, to try again).
 bool net_trust_merge_old_hosts(NetTrust* trust, const char* path, const char* old_hosts_path);
+// The same for a list on disk, as an app does at start: under the file lock,
+// `path` is loaded and the old hosts list merged into it only if it read (a
+// list that is there but unreadable is not an empty one: merging would save
+// over every pairing; the merge waits for a start where it reads). True if
+// there was nothing to merge or the merge was saved.
+bool net_trust_merge_old_hosts_file(const char* path, const char* old_hosts_path);
+
+// The files a device keeps in its settings folder (both apps the same names).
+constexpr const char* NET_IDENTITY_FILE = "net_identity.cfg";   // this device's key
+constexpr const char* NET_DEVICES_FILE = "net_devices.cfg";     // the paired devices
+constexpr const char* NET_OLD_HOSTS_FILE = "net_hosts.cfg";     // before 2026-11-25 (merged, then .old)
+
+// Opens this device's networking files in `settings_dir`: its identity (made
+// the first time: net_identity_load_or_create) and the paired list, with the
+// old hosts list merged once (net_trust_merge_old_hosts_file). `devices_path`
+// gets the paired list's path, for NetAccess / NetClient. False (logged) only
+// if there is no identity: then networking stays off.
+bool net_open_identity(const char* settings_dir, NetKeypair* identity, std::string* devices_path);

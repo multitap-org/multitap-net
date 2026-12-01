@@ -20,27 +20,18 @@
 #include <vector>
 
 #include "net_client.h"
+#include "net_discovery_list.h"
 #include "net_share_client.h"
 #include "net_share_folders.h"
 
-constexpr uint32_t NET_SHARE_LINK_FOUND_MAX = 16;
-constexpr double   NET_SHARE_LINK_DISCOVERY_SECONDS = 3.0;   // how often the LAN is asked
-constexpr double   NET_SHARE_LINK_FOUND_SECONDS = 10.0;      // a piccolo not heard from for this long is gone
+// The LAN list is net_discovery_list.h's (review n10); these names stay for
+// the apps until they move over.
+constexpr uint32_t NET_SHARE_LINK_FOUND_MAX = NET_DISCOVERY_LIST_MAX;
+constexpr double   NET_SHARE_LINK_DISCOVERY_SECONDS = NET_DISCOVERY_LIST_ASK_SECONDS;   // how often the LAN is asked
+constexpr double   NET_SHARE_LINK_FOUND_SECONDS = NET_DISCOVERY_LIST_GONE_SECONDS;      // a piccolo not heard from for this long is gone
 constexpr double   NET_SHARE_LINK_PRESENCE_SECONDS = 20.0;   // how often the paired hosts are asked if they are online
 
-struct NetShareLinkFound
-{
-    std::string   name;
-    NetAddress    address;
-    NetAppKind kind = NetAppKind::piccolo;
-    NetCaps       offers = 0;      // what it serves (discovery v2; 0 from an old device)
-    bool          offers_known = false;
-    bool          signed_build = false;   // what it says (checked once connected)
-    uint8_t       key_id[NET_DISCOVERY_KEY_ID_SIZE] = {};   // the first bytes of its public key (discovery v3)
-    bool          key_id_known = false;   // false from an older device: never shown as paired by name
-    bool          paired = false;   // key_id_known and a paired device's key starts with it (filled by the link)
-    double        seen_at = 0.0;
-};
+using NetShareLinkFound = NetFoundDevice;
 
 enum class NetShareLinkState : uint8_t
 {
@@ -54,7 +45,9 @@ enum class NetShareLinkState : uint8_t
 struct NetShareLinkStatus
 {
     NetShareLinkState state = NetShareLinkState::off;
-    NetClientRefusal  refusal = NetClientRefusal::none;   // why the last try ended
+    // Why the last try (or connection) ended: not_paired too when the host
+    // unpaired us while connected (it stays after the connection closes).
+    NetClientRefusal  refusal = NetClientRefusal::none;
     NetCaps           caps = 0;            // ready: what the host lets us use there
     std::string       host_name;           // ready, or code_needed: the host's name
     NetAppKind     host_kind = NetAppKind::piccolo;
@@ -62,9 +55,12 @@ struct NetShareLinkStatus
     bool              host_signed = false;
     bool              code_needed = false; // pairing: show TYPE THE CODE SHOWN ON <host_name> and take the code
     bool              code_retry = false;  // code_needed: the last one was wrong
-    std::vector<NetShareLinkFound> found;   // piccolos on the LAN, newest first
+    std::vector<NetShareLinkFound> found;   // devices on the LAN, in the order they first answered
     std::vector<std::string> paired;        // the devices we paired with (net_share_link_connect_paired's index)
     std::vector<NetTrustedDevice> paired_devices;   // the same, whole records (both directions)
+    bool              trust_readable = true;  // the paired-devices file read (false: `paired` may be missing some; it is not saved over)
+    NetClientForget   forget_result = NetClientForget::none;   // the last FORGET's end (net_share_link_forget_host_reachable)
+    uint32_t          forget_count = 0;   // FORGETs ended: a new value = a new result
     std::vector<uint8_t>     paired_online; // per `paired`: on the beacon now (1) or not (0); empty = unknown
     bool              newly_paired = false;   // ready: paired on this connection (the DONE screen's ticks follow)
     int32_t           device = -1;            // ready: the host's index in `paired`
@@ -81,7 +77,7 @@ struct NetShareLink
     NetClient       client;
     NetHost         discovery;          // its own socket: asks the LAN who's there
     bool            discovery_ready = false;
-    double          next_discovery = 0.0;
+    NetDiscoveryList lan;               // who answered
     NetShareFolders folders;            // ours (the frontend's settings)
     NetShareClient  share;
     std::vector<uint8_t> out;
@@ -89,6 +85,9 @@ struct NetShareLink
     // A close is polite (ENet sends what's queued first): a connect asked
     // meanwhile waits until the old connection is gone.
     bool        closing = false;
+    // The host unpaired us on this connection: the `closed` that follows keeps
+    // refusal not_paired (cleared when the next connect starts).
+    bool        unpaired_by_host = false;
     bool        connect_pending = false;
     NetAddress  connect_address;
     bool        connect_pair = false;   // the pending LAN connect may pair
@@ -101,12 +100,7 @@ struct NetShareLink
     bool        code_retry = false;
     bool        connect_beacon = false;
     int32_t     connect_device = -1;
-    std::string connect_beacon_name;    // the beacon used for it ("name" or "name:port")
-    // Its addresses, looked up by the thread outside the lock (DNS blocks).
-    bool        resolve_wanted = false;
-    bool        resolved = false;
-    NetAddress  servers[NET_BEACON_MAX_SERVERS];
-    uint32_t    server_count = 0;
+    std::string connect_beacon_name;    // the beacon used for it ("name" or "name:port"; the client looks it up)
     std::string beacon;                 // the frontend's beacon setting (net_share_link_set_beacon)
     // Presence: the paired hosts online across the internet, asked every
     // NET_SHARE_LINK_PRESENCE_SECONDS through `beacon` (its own lookup).
@@ -117,8 +111,6 @@ struct NetShareLink
 
     NetShareLinkState state = NetShareLinkState::off;
     NetClientRefusal  refusal = NetClientRefusal::none;
-    NetShareLinkFound found[NET_SHARE_LINK_FOUND_MAX];
-    uint32_t          found_count = 0;
 };
 
 // `info`: this device. `devices_path`: the paired devices (net_trust.h, shared
@@ -129,6 +121,12 @@ void net_share_link_stop(NetShareLink* link);
 // Started (and not stopped)? Only the frontend's thread starts and stops it,
 // so this needs no lock.
 bool net_share_link_started(const NetShareLink* link);
+
+// This device's name changed (SETTINGS > NETWORK > NAME; review b1: the link
+// kept the name of its first start): the other devices see it from the next
+// connection (net_client_set_name). Nothing while the link is stopped: the
+// next start takes the name from its `info`.
+void net_share_link_set_name(NetShareLink* link, const char* name);
 
 // Our shared folders: where gets land and what puts send.
 void net_share_link_set_folders(NetShareLink* link, const NetShareFolderPaths* paths);
@@ -143,7 +141,9 @@ bool net_share_link_enter_code(NetShareLink* link, const char* code);
 // through its signaling; net_client_connect_beacon): `server` is the
 // frontend's beacon setting ("" = none: the calls below fail).
 void net_share_link_set_beacon(NetShareLink* link, const char* server);
-// To a piccolo we paired with (the index into the status' `paired`).
+// To a piccolo we paired with (the index into the status' `paired`), through
+// the beacon it was last reached through (its record's `beacon`), else the
+// frontend's setting. (Presence asks only the setting's beacon.)
 bool net_share_link_connect_paired(NetShareLink* link, uint32_t device);
 // Pairs across the internet with `code`, typed by our user (the other device
 // shows it: GENERATE PAIRING CODE, waiting in the code's pairing room on the
@@ -157,6 +157,10 @@ bool net_share_link_set_grants(NetShareLink* link, uint32_t device, NetCaps gran
 // Forgets the host at `device` (the status' `paired` index): net_client_unpair
 // (told if we're connected to it now, else only here). Saved at once.
 bool net_share_link_forget_host(NetShareLink* link, uint32_t device);
+// The same, telling the host whenever it can (review n15): connected, told
+// now; answering on the LAN (the discovery list, by key), the link connects
+// there to tell it (net_client_unpair_when_reachable); else only here.
+bool net_share_link_forget_host_reachable(NetShareLink* link, uint32_t device);
 
 void net_share_link_status(NetShareLink* link, NetShareLinkStatus* status);
 

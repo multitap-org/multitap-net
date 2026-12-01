@@ -14,92 +14,14 @@
 
 // --- LAN discovery ----------------------------------------------------------
 
-static bool same_address(const NetAddress* a, const NetAddress* b)
-{
-    return a->port == b->port && std::memcmp(a->ip, b->ip, sizeof(a->ip)) == 0;
-}
-
-// With the lock held: a discovery reply, kept (or refreshed) in `found`.
-static void on_discovered(NetShareLink* link, const NetEvent* event, double now)
-{
-    // This device's own listener answers too (our socket is another one):
-    // a device doesn't list itself.
-    if (event->discovered.key_id_known &&
-        std::memcmp(event->discovered.key_id, link->client.our_key, NET_DISCOVERY_KEY_ID_SIZE) == 0)
-    {
-        return;
-    }
-    NetAddress address = event->address;
-    address.port = event->discovered.port;
-    NetShareLinkFound* slot = nullptr;
-    for (uint32_t i = 0; i < link->found_count && slot == nullptr; i++)
-    {
-        if (same_address(&link->found[i].address, &address))
-        {
-            slot = &link->found[i];
-        }
-    }
-    if (slot == nullptr)
-    {
-        if (link->found_count == NET_SHARE_LINK_FOUND_MAX)
-        {
-            return;
-        }
-        slot = &link->found[link->found_count];
-        link->found_count++;
-        slot->address = address;
-    }
-    // A version 3 device also sends a version 2 reply: the one that comes
-    // second must not wipe the key_id the first one gave (same name: same
-    // device; another name: another device at this address).
-    bool same_device = slot->name == event->discovered.name;
-    if (event->discovered.key_id_known || !same_device)
-    {
-        std::memcpy(slot->key_id, event->discovered.key_id, sizeof(slot->key_id));
-        slot->key_id_known = event->discovered.key_id_known;
-    }
-    slot->name = event->discovered.name;
-    slot->kind = event->discovered.kind < NET_APP_KIND_COUNT ? static_cast<NetAppKind>(event->discovered.kind)
-                                                                 : NetAppKind::piccolo;
-    slot->offers = event->discovered.offers & NET_CAPS_ALL;
-    slot->offers_known = event->discovered.version >= 2;
-    slot->signed_build = event->discovered.signed_build;
-    slot->seen_at = now;
-}
-
-// With the lock held: asks the LAN now and then, keeps who answers.
+// With the lock held: asks the LAN now and then, keeps who answers
+// (net_discovery_list.h).
 static void discover(NetShareLink* link, double now)
 {
-    if (!link->discovery_ready)
+    if (link->discovery_ready)
     {
-        return;
+        net_discovery_list_update(&link->lan, &link->discovery, now);
     }
-    if (now >= link->next_discovery)
-    {
-        link->next_discovery = now + NET_SHARE_LINK_DISCOVERY_SECONDS;
-        net_host_discover_devices(&link->discovery);
-    }
-    NetEvent event;
-    while (net_host_poll(&link->discovery, &event))
-    {
-        if (event.type == NetEventType::discovered)
-        {
-            on_discovered(link, &event, now);
-        }
-    }
-    uint32_t kept = 0;
-    for (uint32_t i = 0; i < link->found_count; i++)
-    {
-        if (now - link->found[i].seen_at <= NET_SHARE_LINK_FOUND_SECONDS)
-        {
-            if (kept != i)
-            {
-                link->found[kept] = link->found[i];
-            }
-            kept++;
-        }
-    }
-    link->found_count = kept;
 }
 
 // --- The connection ---------------------------------------------------------
@@ -123,12 +45,28 @@ static void poll_client(NetShareLink* link)
             link->code_needed = true;
             link->code_retry = event.retry;
             break;
+        case NetClientEventType::unpaired:
+            // The host forgot us (the client dropped it from our list too);
+            // its `closed` follows and must not turn this into a plain
+            // "couldn't connect" (review n7): the user has to pair again.
+            link->unpaired_by_host = true;
+            link->refusal = NetClientRefusal::not_paired;
+            host_log(LogLevel::info, "Network: share: %s unpaired us", link->client.host.name);
+            break;
         case NetClientEventType::refused:
         case NetClientEventType::closed:
             net_share_client_disconnected(&link->share);
             link->state = NetShareLinkState::idle;
             link->code_needed = false;
-            if (link->closing)
+            if (link->unpaired_by_host)
+            {
+                // Even if we were closing at the same time: being forgotten
+                // is the news the user needs.
+                link->unpaired_by_host = false;
+                link->closing = false;
+                link->refusal = NetClientRefusal::not_paired;
+            }
+            else if (link->closing)
             {
                 link->closing = false;   // ours: not a failure
                 link->refusal = NetClientRefusal::none;
@@ -145,12 +83,11 @@ static void poll_client(NetShareLink* link)
             break;
         }
     }
-    // Through the beacon: once its addresses are known (run() looks them up).
-    bool waiting = link->connect_beacon && !link->resolved;
-    if (link->connect_pending && link->client.state == NetClientState::idle && !waiting)
+    if (link->connect_pending && link->client.state == NetClientState::idle)
     {
         link->connect_pending = false;
         link->closing = false;
+        link->unpaired_by_host = false;
         link->code_needed = false;
         link->code_retry = false;
         bool started = false;
@@ -160,23 +97,20 @@ static void poll_client(NetShareLink* link)
         }
         else
         {
+            // The client looks the beacon's name up on its own thread
+            // (`refused` beacon_unreachable if nothing can start).
             const char* name = link->connect_beacon_name.c_str();
-            net_client_set_signal(&link->client, net_signal_url(name).c_str(), net_signal_stun(name).c_str());
             if (link->connect_device >= 0)
             {
-                started = net_client_connect_beacon(&link->client, link->servers, link->server_count,
-                                                    static_cast<uint32_t>(link->connect_device));
+                started = net_client_connect_beacon_named(&link->client, name,
+                                                          static_cast<uint32_t>(link->connect_device));
             }
             else
             {
                 // The code our user typed, shown by the other device in
                 // GENERATE PAIRING CODE, which waits in the code's pairing room.
-                started = net_client_pair_beacon(&link->client, link->servers, link->server_count,
-                                                 link->connect_code.c_str());
+                started = net_client_pair_beacon_named(&link->client, name, link->connect_code.c_str());
             }
-            host_log(LogLevel::info, "Network: share: %s through %s (%u address(es))",
-                     link->connect_device >= 0 ? "connecting" : "pairing", name,
-                     static_cast<unsigned>(link->server_count));
         }
         link->state = started ? NetShareLinkState::connecting : NetShareLinkState::idle;
         link->refusal = started ? NetClientRefusal::none : NetClientRefusal::connection;
@@ -213,27 +147,6 @@ static void run(NetShareLink* link)
         {
             link->lock.unlock();
             return;
-        }
-        if (link->resolve_wanted)
-        {
-            // The beacon's name, looked up without the lock: DNS may block,
-            // and the frontend's calls mustn't wait for it.
-            link->resolve_wanted = false;
-            std::string name = link->connect_beacon_name;
-            link->lock.unlock();
-            NetAddress servers[NET_BEACON_MAX_SERVERS];
-            uint32_t count = net_address_resolve(name.c_str(), NET_BEACON_DEFAULT_PORT, servers);
-            link->lock.lock();
-            if (!link->resolve_wanted && link->connect_beacon_name == name)
-            {
-                // (A newer connect asked meanwhile looks up its own.)
-                for (uint32_t i = 0; i < count; i++)
-                {
-                    link->servers[i] = servers[i];
-                }
-                link->server_count = count;
-                link->resolved = true;
-            }
         }
         double now = net_seconds();
         if (!link->beacon.empty() && now >= link->presence_next)
@@ -291,8 +204,8 @@ bool net_share_link_start(NetShareLink* link, const NetKeypair* identity, const 
     net_share_client_start(&link->share, &link->folders);
     link->state = NetShareLinkState::idle;
     link->refusal = NetClientRefusal::none;
-    link->found_count = 0;
-    link->next_discovery = 0.0;
+    link->lan = NetDiscoveryList{};
+    net_discovery_list_set_own_key(&link->lan, link->client.our_key);
     link->running = true;
     link->thread = std::thread(run, link);
     return true;
@@ -346,6 +259,15 @@ bool net_share_link_started(const NetShareLink* link)
     return link->thread.joinable();
 }
 
+void net_share_link_set_name(NetShareLink* link, const char* name)
+{
+    std::lock_guard<std::mutex> guard(link->lock);
+    if (link->running)
+    {
+        net_client_set_name(&link->client, name);
+    }
+}
+
 void net_share_link_set_folders(NetShareLink* link, const NetShareFolderPaths* paths)
 {
     std::lock_guard<std::mutex> guard(link->lock);
@@ -391,17 +313,14 @@ bool net_share_link_connect(NetShareLink* link, NetAddress address, bool pair)
     return true;
 }
 
-// With the lock held: closes what runs, then a connect through `beacon`
-// once its addresses are looked up (the thread does both).
+// With the lock held: closes what runs, then a connect through `beacon` (the
+// thread starts it once the client is idle; the client looks the name up).
 static void connect_through_beacon(NetShareLink* link, const std::string* beacon)
 {
     close_current(link);
     link->connect_pending = true;
     link->connect_beacon = true;
     link->connect_beacon_name = *beacon;
-    link->resolve_wanted = true;
-    link->resolved = false;
-    link->server_count = 0;
     link->state = NetShareLinkState::connecting;
     link->refusal = NetClientRefusal::none;
 }
@@ -415,13 +334,24 @@ void net_share_link_set_beacon(NetShareLink* link, const char* server)
 bool net_share_link_connect_paired(NetShareLink* link, uint32_t device)
 {
     std::lock_guard<std::mutex> guard(link->lock);
-    if (!link->running || link->beacon.empty() || device >= link->client.trust.devices.size())
+    if (!link->running || device >= link->client.trust.devices.size())
+    {
+        return false;
+    }
+    // The beacon it was last reached through (net_devices.cfg, review n17: a
+    // device paired through a self-hosted beacon), else the setting.
+    std::string beacon = link->client.trust.devices[device].beacon;
+    if (beacon.empty())
+    {
+        beacon = link->beacon;
+    }
+    if (beacon.empty())
     {
         return false;
     }
     link->connect_device = static_cast<int32_t>(device);
     link->connect_code.clear();
-    connect_through_beacon(link, &link->beacon);
+    connect_through_beacon(link, &beacon);
     return true;
 }
 
@@ -489,13 +419,12 @@ void net_share_link_status(NetShareLink* link, NetShareLinkStatus* status)
                                     link->client.online.size() == link->client.trust.devices.size()
                                 ? link->client.online
                                 : std::vector<uint8_t>();
+    // Paired by key, never by name (every install may be called PICCOLO).
+    net_discovery_list_mark_paired(&link->lan, &link->client.trust);
     status->found.clear();
-    for (uint32_t i = 0; i < link->found_count; i++)
+    for (uint32_t i = 0; i < link->lan.count; i++)
     {
-        NetShareLinkFound found = link->found[i];
-        // Paired by key, never by name (every install may be called PICCOLO).
-        found.paired = found.key_id_known && net_trust_has_key_id(&link->client.trust, found.key_id);
-        status->found.push_back(found);
+        status->found.push_back(link->lan.found[i]);
     }
     status->paired.clear();
     for (size_t i = 0; i < link->client.trust.devices.size(); i++)
@@ -503,6 +432,9 @@ void net_share_link_status(NetShareLink* link, NetShareLinkStatus* status)
         status->paired.push_back(link->client.trust.devices[i].name);
     }
     status->paired_devices = link->client.trust.devices;
+    status->trust_readable = link->client.trust_readable;
+    status->forget_result = link->client.forget_result;
+    status->forget_count = link->client.forget_count;
 }
 
 // --- Paired hosts -----------------------------------------------------------
@@ -523,6 +455,20 @@ bool net_share_link_forget_host(NetShareLink* link, uint32_t device)
 {
     std::lock_guard<std::mutex> guard(link->lock);
     return link->running && net_client_unpair(&link->client, device);
+}
+
+bool net_share_link_forget_host_reachable(NetShareLink* link, uint32_t device)
+{
+    std::lock_guard<std::mutex> guard(link->lock);
+    if (!link->running || device >= link->client.trust.devices.size())
+    {
+        return false;
+    }
+    // Where it answers on the LAN now, by its key (never by its last address
+    // or its name): net_discovery_list.h.
+    int32_t found = net_discovery_list_find_key(&link->lan, link->client.trust.devices[device].key);
+    const NetAddress* address = found >= 0 ? &link->lan.found[found].address : nullptr;
+    return net_client_unpair_when_reachable(&link->client, device, address);
 }
 
 // --- The share client's calls -----------------------------------------------

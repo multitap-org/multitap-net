@@ -79,8 +79,30 @@ void net_client_set_verify_build(NetClient* client, NetVerifyBuildFn verify, voi
     client->verify_user = user;
 }
 
+// A name set while connected (net_client_set_name) is taken before the next
+// connection: the hello already carried the old one, and CPace's associated
+// data must stay the name the host saw.
+static void take_next_name(NetClient* client)
+{
+    if (!client->has_next_name || client->state != NetClientState::idle)
+    {
+        return;
+    }
+    std::memcpy(client->info.name, client->next_name.name, sizeof(client->info.name));
+    client->name = client->info.name;
+    client->has_next_name = false;
+}
+
+void net_client_set_name(NetClient* client, const char* name)
+{
+    net_device_info_set_name(&client->next_name, name);
+    client->has_next_name = true;
+    take_next_name(client);
+}
+
 void net_client_forget_secrets(NetClient* client)
 {
+    take_next_name(client);   // (called as each connection starts)
     crypto_wipe(client->isk, sizeof(client->isk));
     crypto_wipe(client->code, sizeof(client->code));
     net_cpace_wipe(&client->cpace);
@@ -91,6 +113,9 @@ void net_client_forget_secrets(NetClient* client)
 
 void net_client_destroy(NetClient* client)
 {
+    net_client_lookup_join(client);   // a beacon lookup still running (it writes into the client)
+    client->named_wanted = false;
+    crypto_wipe(client->named_code, sizeof(client->named_code));
     net_client_guest_done(client);
     net_keypair_wipe(&client->guest_identity);
     net_client_forget_secrets(client);
@@ -121,6 +146,78 @@ void net_client_refuse(NetClient* client, NetClientRefusal refusal, bool we_clos
     event->refusal = refusal;
 }
 
+const char* net_client_refusal_key(NetClientRefusal refusal)
+{
+    // No default: a new refusal must get its key here (the compiler says so).
+    switch (refusal)
+    {
+    case NetClientRefusal::none:
+        return "";
+    case NetClientRefusal::not_paired:
+        return "net_refused_not_paired";
+    case NetClientRefusal::pairing_closed:
+        return "net_refused_pairing_closed";
+    case NetClientRefusal::wrong_code:
+        return "net_refused_wrong_code";
+    case NetClientRefusal::refused:
+        return "net_refused_refused";
+    case NetClientRefusal::unknown_host:
+        return "net_refused_unknown_host";
+    case NetClientRefusal::connection:
+        return "net_refused_connection";
+    case NetClientRefusal::beacon_unreachable:
+        return "net_refused_beacon_unreachable";
+    case NetClientRefusal::host_offline:
+        return "net_refused_host_offline";
+    case NetClientRefusal::no_route:
+        return "net_refused_no_route";
+    case NetClientRefusal::guest_full:
+        return "net_refused_guest_full";
+    case NetClientRefusal::guest_link:
+        return "net_refused_guest_link";
+    case NetClientRefusal::guest_kicked:
+        return "net_refused_guest_kicked";
+    }
+    return "net_refused_connection";
+}
+
+const char* net_client_refusal_english(NetClientRefusal refusal)
+{
+    // Andrés's words where he gave them (n7: not_paired; u21: wrong_code),
+    // piccolo's for the rest (strings.txt share_refused_*), piccoletto's for
+    // the guest links (only it has them).
+    switch (refusal)
+    {
+    case NetClientRefusal::none:
+        return "";
+    case NetClientRefusal::not_paired:
+        return "DEVICE UNPAIRED, PAIR AGAIN";
+    case NetClientRefusal::pairing_closed:
+        return "IT ISN'T PAIRING NOW: OPEN PAIRING ON IT FIRST.";
+    case NetClientRefusal::wrong_code:
+        return "TOO MANY WRONG PAIRING ATTEMPTS";
+    case NetClientRefusal::refused:
+        return "COULDN'T CONNECT.";
+    case NetClientRefusal::unknown_host:
+        return "IT ISN'T THE PICCOLO WE PAIRED WITH.";
+    case NetClientRefusal::connection:
+        return "COULDN'T CONNECT.";
+    case NetClientRefusal::beacon_unreachable:
+        return "NO ANSWER FROM THE BEACON SERVER.";
+    case NetClientRefusal::host_offline:
+        return "IT ISN'T ONLINE (INTERNET ON THERE?).";
+    case NetClientRefusal::no_route:
+        return "THE NETWORKS DIDN'T LET US THROUGH.";
+    case NetClientRefusal::guest_full:
+        return "SESSION FULL: ALL SEATS ARE TAKEN";
+    case NetClientRefusal::guest_link:
+        return "THIS SESSION ENDED, OR THE HOST MADE A NEW LINK";
+    case NetClientRefusal::guest_kicked:
+        return "THE HOST REMOVED YOU FROM THIS SESSION";
+    }
+    return "COULDN'T CONNECT.";
+}
+
 // --- a direct connection ----------------------------------------------------
 
 bool net_client_connect(NetClient* client, NetAddress address, bool pair)
@@ -135,6 +232,8 @@ bool net_client_connect(NetClient* client, NetAddress address, bool pair)
     {
         return false;
     }
+    client->direct_address = address;   // kept in the host's record once it's ready
+    client->reach_beacon.clear();
     client->state = NetClientState::connecting;
     client->via_beacon = false;
     client->expect_key = false;
@@ -246,9 +345,15 @@ static void store_host(NetClient* client)
     {
         return;
     }
+    // How we reached it this time (review n17): directly, its address; through
+    // a beacon by name, that beacon. The other one is kept as it was.
+    bool direct = !client->via_beacon && client->direct_address.port != 0;
+    bool named = client->via_beacon && !client->reach_beacon.empty();
     const NetTrustedDevice* known = &client->trust.devices[static_cast<size_t>(client->device)];
     if (known->name == client->host.name && known->kind == client->host.kind &&
-        known->signed_build == client->host_signed && known->granted == client->caps)
+        known->signed_build == client->host_signed && known->granted == client->caps &&
+        (!direct || net_address_equal(known->address, client->direct_address)) &&
+        (!named || known->beacon == client->reach_beacon))
     {
         return;
     }
@@ -260,6 +365,14 @@ static void store_host(NetClient* client)
         record->kind = client->host.kind;
         record->signed_build = client->host_signed;
         record->granted = client->caps;
+        if (direct)
+        {
+            record->address = client->direct_address;
+        }
+        if (named)
+        {
+            record->beacon = client->reach_beacon;
+        }
     }
     edit_end(client);
 }
@@ -533,10 +646,15 @@ static void on_closed(NetClient* client, NetClientEvent* event)
     }
 }
 
-bool net_client_poll(NetClient* client, NetClientEvent* event)
+// One event of the connection (net_client_poll filters FORGET's own).
+static bool poll_event(NetClient* client, NetClientEvent* event)
 {
     *event = {};
     net_client_refresh_trust(client);
+    if (net_client_lookup_step(client, event))
+    {
+        return true;
+    }
     if (net_client_beacon_step(client, event) || net_client_signal_step(client, event))
     {
         return true;
@@ -632,6 +750,108 @@ bool net_client_poll(NetClient* client, NetClientEvent* event)
     return false;
 }
 
+// --- FORGET when the host can be told --------------------------------------
+
+// Our copy without the device with `key` (saved), if it is still there.
+static void forget_key(NetClient* client, const uint8_t* key)
+{
+    edit_begin(client);
+    int32_t found = net_trust_find(&client->trust, key);
+    if (found >= 0)
+    {
+        net_trust_remove(&client->trust, static_cast<uint32_t>(found));
+    }
+    edit_end(client);
+    remap_device(client);
+}
+
+// A FORGET ended (told the host, or only here).
+static void forget_ended(NetClient* client, NetClientForget result)
+{
+    client->forget_result = result;
+    client->forget_count++;
+}
+
+// An event of net_client_unpair_when_reachable's connection: it ends FORGET
+// and never reaches the frontend (true: swallowed).
+static bool unpair_step(NetClient* client, const NetClientEvent* event)
+{
+    if (client->unpair_phase == NetClientUnpair::connecting && event->type == NetClientEventType::ready)
+    {
+        bool same = event->device >= 0 &&
+                    crypto_verify32(client->trust.devices[static_cast<size_t>(event->device)].key, client->unpair_key) == 0;
+        if (same)
+        {
+            net_client_unpair(client, static_cast<uint32_t>(event->device));   // told; it closes
+            host_log(LogLevel::info, "Network: unpaired on both sides");
+        }
+        else
+        {
+            // The address answers as another paired device now (it changed
+            // hands): that one is told nothing; the one forgotten goes here only.
+            net_client_close(client);
+            forget_key(client, client->unpair_key);
+            host_log(LogLevel::info, "Network: another device answered there; forgotten here only");
+            forget_ended(client, NetClientForget::here_only);
+        }
+        client->unpair_phase = NetClientUnpair::closing;
+        return true;
+    }
+    if (event->type == NetClientEventType::refused || event->type == NetClientEventType::closed)
+    {
+        if (client->unpair_phase == NetClientUnpair::connecting)
+        {
+            // It couldn't be told (gone, or it forgot us already): only here.
+            forget_key(client, client->unpair_key);
+            host_log(LogLevel::info, "Network: couldn't tell the host; forgotten here only");
+            forget_ended(client, NetClientForget::here_only);
+        }
+        client->unpair_phase = NetClientUnpair::none;
+        crypto_wipe(client->unpair_key, sizeof(client->unpair_key));
+        return true;
+    }
+    return true;   // anything else of that connection (caps, messages) is no one's
+}
+
+bool net_client_poll(NetClient* client, NetClientEvent* event)
+{
+    while (poll_event(client, event))
+    {
+        if (client->unpair_phase == NetClientUnpair::none || !unpair_step(client, event))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool net_client_unpair_when_reachable(NetClient* client, uint32_t device, const NetAddress* address)
+{
+    if (device >= client->trust.devices.size())
+    {
+        return false;
+    }
+    bool connected = client->state == NetClientState::ready && client->device == static_cast<int32_t>(device);
+    if (connected || client->state != NetClientState::idle || address == nullptr || address->port == 0)
+    {
+        return net_client_unpair(client, device);   // told now if connected, else only here
+    }
+    std::memcpy(client->unpair_key, client->trust.devices[device].key, NET_KEY_SIZE);
+    client->forget_result = NetClientForget::none;   // running: its end is set when it ends
+    if (!net_client_connect(client, *address, false))
+    {
+        crypto_wipe(client->unpair_key, sizeof(client->unpair_key));
+        return net_client_unpair(client, device);
+    }
+    client->unpair_phase = NetClientUnpair::connecting;
+    return true;
+}
+
+bool net_client_unpairing(const NetClient* client)
+{
+    return client->unpair_phase != NetClientUnpair::none;
+}
+
 // --- the connection ---------------------------------------------------------
 
 bool net_client_send(NetClient* client, NetChannel channel, const uint8_t* data, size_t size)
@@ -651,6 +871,7 @@ void net_client_close(NetClient* client)
 {
     if (client->state == NetClientState::meeting)
     {
+        client->named_wanted = false;   // a beacon lookup's result is nobody's now
         net_beacon_client_stop(&client->beacon);
         net_signal_stop(&client->signal);
         client->via_signal = false;
@@ -673,7 +894,8 @@ bool net_client_unpair(NetClient* client, uint32_t device)
     }
     uint8_t key[NET_KEY_SIZE];
     std::memcpy(key, client->trust.devices[device].key, NET_KEY_SIZE);
-    if (client->state == NetClientState::ready && client->device == static_cast<int32_t>(device))
+    bool told = client->state == NetClientState::ready && client->device == static_cast<int32_t>(device);
+    if (told)
     {
         // Told first: the close waits for what's queued (disconnect_later).
         uint8_t unpair[1];
@@ -690,6 +912,7 @@ bool net_client_unpair(NetClient* client, uint32_t device)
     }
     edit_end(client);
     remap_device(client);
+    forget_ended(client, told ? NetClientForget::told : NetClientForget::here_only);
     return true;
 }
 

@@ -20,9 +20,11 @@
 // ours, so the host can't tie a guest to this device, and a host that kicked
 // us refuses the same key if we come back.
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "net_beacon.h"
@@ -61,6 +63,15 @@ enum class NetClientRefusal
     guest_kicked,     // guest: the host kicked us (and refuses us for the rest of its session)
 };
 
+// A stable key per refusal ("net_refused_not_paired"; "" for none): the key
+// both apps give its words in their strings table (localization_find), so
+// piccolo and piccoletto say the same thing, translated (review u20). The
+// key never changes once shipped; a new refusal gets a new key.
+const char* net_client_refusal_key(NetClientRefusal refusal);
+// The English words for that key (what the apps' tables carry as the English
+// text): for logs and for an app without a table. "" for none.
+const char* net_client_refusal_english(NetClientRefusal refusal);
+
 enum class NetClientEventType
 {
     none,
@@ -93,6 +104,42 @@ struct NetClientEvent
     NetGuestBye    guest_bye = NetGuestBye::none;
 };
 
+// A beacon's name looked up on a thread of its own (DNS blocks): for the
+// *_named calls. The thread writes `servers`, `count` and then `done`; the
+// client's owner reads them once `done` (and joins it).
+struct NetClientLookup
+{
+    std::thread       thread;
+    std::atomic<bool> done{false};
+    std::string       name;    // what it looks up (set before the thread starts)
+    NetAddress        servers[NET_BEACON_MAX_SERVERS];
+    uint32_t          count = 0;
+};
+
+// What a *_named call starts once its beacon's addresses are known.
+enum class NetClientNamedGoal : uint8_t
+{
+    connect,   // net_client_connect_beacon
+    pair,      // net_client_pair_beacon
+    guest,     // net_client_join_guest
+};
+
+// net_client_unpair_when_reachable's connection.
+enum class NetClientUnpair : uint8_t
+{
+    none,
+    connecting,   // to the host being forgotten, to tell it
+    closing,      // told (or the address answered as another device): its close is FORGET's too
+};
+
+// How the last FORGET ended (net_client_unpair, net_client_unpair_when_reachable).
+enum class NetClientForget : uint8_t
+{
+    none,        // no FORGET yet (or one still running)
+    told,        // the host was told: it forgot us too
+    here_only,   // it couldn't be told (not reachable, refused, another device answered): only our list
+};
+
 struct NetClient
 {
     NetSession     session;
@@ -116,6 +163,8 @@ struct NetClient
     std::vector<uint8_t> online_pending;   // this round's answers, OR'ed over the servers
     uint64_t       presence_base = 0;     // the round's first nonce (one per 8 hosts)
     bool           presence_answered = false;   // a beacon answered once (an old one never does: unknown)
+    NetAddress     presence_servers[NET_BEACON_MAX_SERVERS];   // the round's beacon: answers count only from it
+    uint32_t       presence_server_count = 0;
     bool           welcome_pending = false;   // paired (pair_result ok): `ready` waits for the welcome
     char           code[NET_PAIR_CODE_DIGITS + 1] = {};
     uint8_t        host_key[NET_KEY_SIZE] = {};
@@ -147,6 +196,30 @@ struct NetClient
     NetKeypair     home_identity;        // ours, put back when the guest connection ends
     NetGuestLevel  guest_level = NetGuestLevel::watch;
     NetGuestBye    guest_bye = NetGuestBye::none;   // what the host said before closing
+    // FORGET of a host that isn't connected but answers (net_client_unpair_when_reachable).
+    NetClientUnpair unpair_phase = NetClientUnpair::none;
+    // The last FORGET's end, and how many have ended (an app shows "REMOVE
+    // THIS DEVICE ON IT TOO" when one ends here_only).
+    NetClientForget forget_result = NetClientForget::none;
+    uint32_t       forget_count = 0;
+    uint8_t        unpair_key[NET_KEY_SIZE] = {};
+    // The *_named calls: state `meeting` while `lookup` runs for them.
+    NetClientLookup lookup;
+    bool           named_wanted = false;   // a *_named call waits for the lookup
+    std::string    named_beacon;
+    NetClientNamedGoal named_goal = NetClientNamedGoal::connect;
+    uint8_t        named_key[NET_KEY_SIZE] = {};   // connect: the host, by key (the list may change during the lookup)
+    bool           named_gone = false;   // connect: that host was forgotten meanwhile
+    char           named_code[NET_PAIR_CODE_DIGITS + 1] = {};
+    NetGuestLink   named_guest;
+    // How this connection reached the host, for its record (net_trust.h:
+    // address, beacon): net_client_connect's address, or a *_named call's beacon.
+    NetAddress     direct_address;
+    std::string    reach_beacon;
+    // net_client_set_name while a connection runs: its `name`, taken when the
+    // next one starts.
+    NetDeviceInfo  next_name;
+    bool           has_next_name = false;
 };
 
 // `info`: this device (its name is what the host shows). `trust_path`: the
@@ -155,6 +228,10 @@ bool net_client_create(NetClient* client, const NetKeypair* identity, const NetD
                        const char* trust_path);
 void net_client_destroy(NetClient* client);
 void net_client_set_verify_build(NetClient* client, NetVerifyBuildFn verify, void* user);
+// This device's name changed (SETTINGS): the hosts see it from the next
+// connection on (now if none runs; a connection that runs keeps the name its
+// hello carried: pairing binds it). Cut and cleaned as net_device_info_set_name.
+void net_client_set_name(NetClient* client, const char* name);
 
 // Connects to the host at `address`. `pair` false: it must know us (`ready`
 // or `refused` not_paired). `pair` true: if it doesn't know us we ask, and
@@ -184,6 +261,20 @@ bool net_client_pair_beacon(NetClient* client, const NetAddress* servers, uint32
 // net_client_connect_beacon. `ready` (guest) or `refused` follows.
 bool net_client_join_guest(NetClient* client, const NetGuestLink* link, const NetAddress* servers, uint32_t count);
 
+// The same three by the beacon's name ("name" or "name:port", the frontend's
+// setting or the one a host was paired through), looked up on the client's
+// own thread so the caller never waits for DNS (review n27: both apps had
+// their own lookup thread). The signaling is set from the name too
+// (net_client_set_signal with net_signal_url / net_signal_stun). The client
+// is `meeting` from the call on; net_client_close drops the lookup's result.
+// A lookup that fails still tries WebRTC through the signaling; if nothing
+// can start, `refused` beacon_unreachable. In a browser there is no lookup
+// (no UDP): WebRTC at once. False if the client isn't idle, `beacon` is empty
+// or the rest is wrong (as the calls above).
+bool net_client_connect_beacon_named(NetClient* client, const char* beacon, uint32_t device);
+bool net_client_pair_beacon_named(NetClient* client, const char* beacon, const char* code);
+bool net_client_join_guest_named(NetClient* client, const char* beacon, const NetGuestLink* link);
+
 // Asks the beacon which of our paired hosts are registered now (online
 // across the internet): `online` follows as the answers come in (polled with
 // net_client_poll). Any time, connected or not.
@@ -205,3 +296,19 @@ size_t net_client_pending(const NetClient* client);
 // connected to it now it's told (it forgets us too) and the connection
 // closes; if not, it's only forgotten here. False if there's no such host.
 bool net_client_unpair(NetClient* client, uint32_t device);
+
+// FORGET that tells the host whenever it can (review n15; piccoletto's rule,
+// docs/pairing.md: a one-sided forget leaves the other list wrong, and pairing
+// again then fails with unknown_host). Connected to it now: told at once
+// (net_client_unpair). Not connected, the client idle and `address` given
+// (where it answers now: a LAN discovery reply, null if none): we connect
+// there as a paired device, tell it, and forget it; if it can't be told (no
+// answer, refused, another device at that address) it's forgotten here only.
+// Otherwise only here. That connection's events never reach the caller (its
+// end shows as the list without the host: trust_generation moves on); while it
+// runs the client is busy (net_client_unpairing; net_client_connect fails).
+// False if there's no such host.
+bool net_client_unpair_when_reachable(NetClient* client, uint32_t device, const NetAddress* address);
+// Its end: forget_result and forget_count (told, or here only).
+// net_client_unpair_when_reachable's connection is running.
+bool net_client_unpairing(const NetClient* client);

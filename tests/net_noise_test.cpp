@@ -199,6 +199,41 @@ static void test_failures()
     check(!handshake(2, false), "tampered third message refused");
     check(!handshake(-1, true), "different prologues refused");
 
+    // Keys that are a low-order point (all zeros): every DH with one is zero
+    // whatever the secret, so two such "devices" agree on everything without
+    // knowing anything. Refused (review 2026-11-29, access A9).
+    {
+        NetKeypair statics[2];
+        NetKeypair ephemerals[2];
+        for (int i = 0; i < 2; i++)
+        {
+            net_keypair_generate(&statics[i]);
+            net_keypair_generate(&ephemerals[i]);
+            std::memset(statics[i].public_key, 0, NET_KEY_SIZE);
+            std::memset(ephemerals[i].public_key, 0, NET_KEY_SIZE);
+        }
+        const uint8_t prologue[] = {'v', '1'};
+        NetNoise initiator;
+        NetNoise responder;
+        net_noise_init(&initiator, NetNoiseRole::initiator, &statics[0], prologue, sizeof(prologue));
+        net_noise_init(&responder, NetNoiseRole::responder, &statics[1], prologue, sizeof(prologue));
+        net_noise_set_ephemeral(&initiator, &ephemerals[0]);
+        net_noise_set_ephemeral(&responder, &ephemerals[1]);
+        uint8_t out[512];
+        uint8_t payload[512];
+        bool all_read = true;
+        for (int i = 0; i < 3 && all_read; i++)
+        {
+            NetNoise* writer = i % 2 == 0 ? &initiator : &responder;
+            NetNoise* reader = i % 2 == 0 ? &responder : &initiator;
+            size_t size = 0;
+            size_t payload_size = 0;
+            all_read = net_noise_write(writer, nullptr, 0, out, sizeof(out), &size) &&
+                       net_noise_read(reader, out, size, payload, sizeof(payload), &payload_size);
+        }
+        check(!all_read && !net_noise_done(&responder) && !net_noise_done(&initiator), "low-order keys are refused");
+    }
+
     // Out of turn: the responder can't write first.
     NetKeypair key;
     net_keypair_generate(&key);

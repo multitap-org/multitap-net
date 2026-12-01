@@ -579,19 +579,32 @@ static void test_config(Fixture* fixture)
 }
 
 // Typed names Windows would resolve to a refused file, and device names
-// (review 2026-11-29, share A1): pure string checks, on every platform.
+// (review 2026-11-29, share A1): refused on Windows only (names-windows-only);
+// elsewhere "Mario Bros." is an ordinary name.
 static void test_windows_names(Fixture* fixture)
 {
     NetShareFolders* config_folders = &fixture->config_folders;
     uint64_t file_size = 0;
     uint64_t mtime = 0;
     std::string real_path;
-    const char* unsafe_names[] = {"net_identity.cfg.", "net_identity.cfg ", "net_identity.cfg. . ", ".", "x ", "CON", "con",
-                                  "Nul.txt", "aux.tar.gz", "COM1", "com9.x", "LPT5", "lpt1 .x", "PRN "};
+    const char* windows_names[] = {"net_identity.cfg.", "net_identity.cfg ", "net_identity.cfg. . ", "x ", "CON", "con",
+                                   "Nul.txt", "aux.tar.gz", "COM1", "com9.x", "LPT5", "lpt1 .x", "PRN ", "Mario Bros."};
+#if defined(_WIN32)
+    bool windows = true;
+#else
+    bool windows = false;
+#endif
+    for (size_t i = 0; i < sizeof(windows_names) / sizeof(windows_names[0]); i++)
+    {
+        std::string name = windows_names[i];
+        check(net_content_part_is_safe(&name) != windows,
+              "a trailing dot or space and a device name: refused on Windows, ordinary elsewhere");
+    }
+    const char* unsafe_names[] = {".", "..", "", "a:b", "a\\b"};
     for (size_t i = 0; i < sizeof(unsafe_names) / sizeof(unsafe_names[0]); i++)
     {
         std::string name = unsafe_names[i];
-        check(!net_content_part_is_safe(&name), "a trailing dot or space and a device name are refused");
+        check(!net_content_part_is_safe(&name), "'.', '..', empty, ':' and '\\' are refused everywhere");
     }
     const char* safe_names[] = {"net_identity.cfg", "console.gba", "COM0", "COM10", "LPT", "nullable", "a.b", "Metroid Fusion.gba"};
     for (size_t i = 0; i < sizeof(safe_names) / sizeof(safe_names[0]); i++)
@@ -599,9 +612,10 @@ static void test_windows_names(Fixture* fixture)
         std::string name = safe_names[i];
         check(net_content_part_is_safe(&name), "ordinary names are still safe");
     }
-    check(net_share_resolve_get(config_folders, "CONFIG/net_identity.cfg.", &real_path, &file_size, &mtime) ==
-              NetShareStatus::refused,
-          "a typed name with a trailing dot is refused before the disk");
+    NetShareStatus typed = net_share_resolve_get(config_folders, "CONFIG/net_identity.cfg.", &real_path, &file_size,
+                                                 &mtime);
+    check(windows ? typed == NetShareStatus::refused : typed == NetShareStatus::not_found,
+          "a typed name with a trailing dot: refused before the disk on Windows, simply not there elsewhere");
 }
 
 // A games folder that holds the settings folder doesn't serve the files
@@ -974,6 +988,83 @@ static void test_link_presence(Fixture* fixture)
     }
 }
 
+// Two devices putting the same new file at once (review 2026-11-29, share
+// A9): the second is answered busy instead of sharing the first's part file.
+static void test_put_same_target(Fixture* fixture)
+{
+    NetShareHost* host = new NetShareHost();
+    NetAccess* access = new NetAccess();
+    net_share_host_start(host);
+    net_share_host_set_folders(host, &fixture->paths);
+    fake_peer(access, 0, 30);
+    fake_peer(access, 1, 31);
+    uint8_t request[256];
+    for (uint32_t peer = 0; peer < 2; peer++)
+    {
+        size_t size = net_share_write_put_request(request, sizeof(request), 40 + peer, 1000, 0, 0, "roms/gba/same.bin");
+        NetAccessEvent event;
+        event_for(&event, peer, static_cast<uint8_t>(30 + peer), request, size);
+        check(net_share_host_handle(host, access, &event), "same target: a put is the share's");
+        check(pump_until_idle(host, access), "same target: the put is answered");
+    }
+    check(copy_taken_by(host, 0), "same target: the first put receives");
+    check(!copy_taken_by(host, 1), "same target: the second is answered busy, its engine let go");
+    net_share_host_stop(host);
+    delete access;
+    delete host;
+}
+
+// A disconnect while the copy's worker is stuck in the disk (review
+// 2026-11-29, share A8): it returns at once (it runs under the link's lock,
+// on the UI thread), and the next copy starts once the worker let go (the
+// engine isn't left taken for good).
+static void test_client_disconnect_busy(Fixture* fixture)
+{
+    NetShareClient* share_client = new NetShareClient();
+    net_share_client_start(share_client, &fixture->folders);
+    uint8_t wire[NET_LINK_MAX_PAYLOAD];
+    NetChannel wire_channel = NetChannel::control;
+    uint32_t id = net_share_client_copy(share_client, false, "roms/gba/Busy.gba", "roms/x.gba", 10, 0, 0);
+    net_share_client_take(share_client, true, wire, sizeof(wire), &wire_channel);
+    size_t ready = net_share_write_get_ready(wire, sizeof(wire), id, NetShareStatus::ok, 10, 0);
+    net_share_client_handle(share_client, wire, ready);
+    check(share_client->step == NetShareClientStep::copying, "busy disconnect: copying");
+    // The worker stuck in a slow disk, as the engine sees it: its copy ended
+    // (cancelled here), and it still reads as busy.
+    net_share_engine_cancel(&share_client->engine);
+    bool worker_idle = false;
+    for (int i = 0; i < 200 && !worker_idle; i++)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        std::lock_guard<std::mutex> guard(share_client->engine.lock);
+        worker_idle = share_client->engine.finished && !share_client->engine.worker_busy;
+    }
+    check(worker_idle, "busy disconnect: the copy's worker is done");
+    {
+        std::lock_guard<std::mutex> guard(share_client->engine.lock);
+        share_client->engine.worker_busy = true;
+    }
+    std::chrono::steady_clock::time_point before = std::chrono::steady_clock::now();
+    net_share_client_disconnected(share_client);
+    double waited = std::chrono::duration<double>(std::chrono::steady_clock::now() - before).count();
+    check(waited < 0.5, "busy disconnect: returns at once, the worker not waited for");
+    check(share_client->step == NetShareClientStep::idle, "busy disconnect: the copy is over for the frontend");
+    uint32_t next = net_share_client_copy(share_client, false, "roms/gba/Next.gba", "roms/y.gba", 10, 0, 0);
+    check(net_share_client_take(share_client, true, wire, sizeof(wire), &wire_channel) == 0,
+          "busy disconnect: the next copy waits while the engine is held");
+    {
+        std::lock_guard<std::mutex> guard(share_client->engine.lock);
+        share_client->engine.worker_busy = false;   // the disk came back
+    }
+    size_t asked = net_share_client_take(share_client, true, wire, sizeof(wire), &wire_channel);
+    check(asked > 0 && wire[0] == static_cast<uint8_t>(NetShareMessage::get_request) &&
+              share_client->current.id == next,
+          "busy disconnect: then it starts (the engine was cleared)");
+    net_share_client_disconnected(share_client);
+    net_share_client_stop(share_client);
+    delete share_client;
+}
+
 // The file manager (2026-12-01): rename, delete, new folder, on disk, through
 // the host's worker and through the client's queue. In roms/fm, a folder of
 // its own.
@@ -1149,9 +1240,11 @@ int main(int argc, char** argv)
     test_settings_inside_games(&fixture);
     test_client_listed_size(&fixture);
     test_client_list_cap(&fixture);
+    test_client_disconnect_busy(&fixture);
     test_host_gate(&fixture);
     test_worker(&fixture);
     test_stop_in_worker(&fixture);
+    test_put_same_target(&fixture);
     test_link_presence(&fixture);
     test_file_manager(&fixture);
 

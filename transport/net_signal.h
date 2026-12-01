@@ -39,6 +39,13 @@ constexpr double NET_SIGNAL_CLIENT_SECONDS = 8.0;    // the client: no JOINED by
 constexpr uint32_t NET_SIGNAL_MAX_ROOMS = 64;        // the server's limit per socket
 constexpr size_t NET_SIGNAL_KEY_SIZE = 32;
 constexpr size_t NET_SIGNAL_OVERHEAD = 24 + 16;      // nonce + MAC on every blob
+// The host remembers the nonces of the last offers it took (review 2026-11-29,
+// transport A6): whoever carries the blobs (the beacon, or anyone who sees
+// its WebSocket) could replay a sealed offer forever, each one taking a peer
+// place until NET_RTC_CONNECT_SECONDS. A replayed offer (same nonce) is
+// dropped, and a new offer replaces the room's peer that hasn't come up yet
+// instead of taking one more (one waiting WebRTC peer per room, or per guest).
+constexpr uint32_t NET_SIGNAL_SEEN_OFFERS = 256;
 
 // The default signaling URL for a beacon name ("beacon.get-piccolo.app" ->
 // "wss://beacon.get-piccolo.app/signal"); a text with "://" is taken as it is.
@@ -96,6 +103,9 @@ struct NetSignal
     NetSignalFailure failure = NetSignalFailure::none;
     uint8_t       out[BEACON_SIGNALING_MAX_SIZE] = {};
     uint8_t       plain[BEACON_SIGNALING_MAX_BLOB] = {};
+    uint8_t       seen_offers[NET_SIGNAL_SEEN_OFFERS][24] = {};   // nonces of the offers taken (a ring)
+    uint32_t      seen_count = 0;
+    uint32_t      seen_next = 0;
 };
 
 // The host: `url` "" stops. The rooms: one per paired device, from our key
@@ -126,6 +136,9 @@ void net_signal_stop(NetSignal* signal);
 // Every poll: the socket, the beacon's messages (starting WebRTC peers in
 // `session`), the host's keepalive JOINs, the client's deadline.
 void net_signal_update(NetSignal* signal, NetSession* session, double now);
+// One message from the beacon's socket (net_signal_update reads them; tests
+// feed it).
+void net_signal_receive(NetSignal* signal, NetSession* session, const uint8_t* data, size_t size);
 // A `signal` event from the session (a blob for the other side of `peer`).
 void net_signal_outgoing(NetSignal* signal, uint32_t peer, const uint8_t* blob, size_t size);
 // The session closed `peer`: its room no longer points to it.

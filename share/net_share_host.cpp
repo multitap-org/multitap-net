@@ -636,6 +636,30 @@ static void jobs_drop_stale(NetShareHost* share, NetAccess* access)
     }
 }
 
+// Another copy is receiving into `part` or `target` now (review 2026-11-29,
+// share A9): two puts to one file would share its part file, the second
+// resuming from the first's half and both ending in a mismatch.
+static bool put_target_in_use(NetShareHost* share, const NetShareHostCopy* self, const std::string* part,
+                              const std::string* target)
+{
+    for (uint32_t i = 0; i < NET_SHARE_HOST_MAX_COPIES; i++)
+    {
+        NetShareHostCopy* other = &share->copies[i];
+        if (other == self || other->peer == NET_NO_PEER || other->pending)
+        {
+            continue;
+        }
+        NetShareEngine* engine = &other->engine;
+        std::lock_guard<std::mutex> guard(engine->lock);   // (its worker ends the copy)
+        if (engine->role == NetShareRole::receiver && !engine->finished &&
+            (engine->path == *part || engine->target == *target))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 // The answer for a get or put the worker prepared: the engine begins now (the
 // network thread owns it) and the device is told. `pending` copy of the peer.
 static void job_finish_copy(NetShareHost* share, NetAccess* access, const NetShareJob* job)
@@ -647,6 +671,11 @@ static void job_finish_copy(NetShareHost* share, NetAccess* access, const NetSha
     }
     NetShareStatus status = job->status;
     bool get = job->kind == NetShareJobKind::get;
+    if (status == NetShareStatus::ok && !get && put_target_in_use(share, copy, &job->real_path, &job->target))
+    {
+        host_log(LogLevel::info, "Network: share: %s is being received already: put answered busy", job->path.c_str());
+        status = NetShareStatus::busy;
+    }
     if (status == NetShareStatus::ok)
     {
         bool begun = get ? net_share_engine_send(&copy->engine, job->id, job->real_path.c_str(), job->out_size, job->offset)

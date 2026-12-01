@@ -227,12 +227,19 @@ static bool decrypt_and_hash(NetNoise* noise, const uint8_t* data, size_t size, 
     return true;
 }
 
-static void dh_mix(NetNoise* noise, const uint8_t* secret, const uint8_t* public_key)
+// False when the result is all zeros: the other key is a low-order point
+// (review 2026-11-29, access A9). Such a key gives the same shared secret
+// whatever our secret is, so a device pairing with one could be impersonated
+// by anyone; X25519 says to refuse it (RFC 7748, 6.1), as CPace already does.
+static bool dh_mix(NetNoise* noise, const uint8_t* secret, const uint8_t* public_key)
 {
+    static const uint8_t ZERO[NET_KEY_SIZE] = {};
     uint8_t shared[NET_KEY_SIZE];
     crypto_x25519(shared, secret, public_key);
+    bool usable = crypto_verify32(shared, ZERO) != 0;
     mix_key(noise, shared, sizeof(shared));
     crypto_wipe(shared, sizeof(shared));
+    return usable;
 }
 
 // ---------------------------------------------------------------------------
@@ -305,17 +312,26 @@ bool net_noise_write(NetNoise* noise, const uint8_t* payload, size_t payload_siz
     if (noise->message == 1)
     {
         // ee, s, es (responder)
-        dh_mix(noise, noise->e.secret, noise->re);
+        if (!dh_mix(noise, noise->e.secret, noise->re))
+        {
+            return fail(noise);
+        }
         encrypt_and_hash(noise, noise->s.public_key, NET_KEY_SIZE, out + used, &written);
         used += written;
-        dh_mix(noise, noise->s.secret, noise->re);
+        if (!dh_mix(noise, noise->s.secret, noise->re))
+        {
+            return fail(noise);
+        }
     }
     if (noise->message == 2)
     {
         // s, se (initiator)
         encrypt_and_hash(noise, noise->s.public_key, NET_KEY_SIZE, out + used, &written);
         used += written;
-        dh_mix(noise, noise->s.secret, noise->re);
+        if (!dh_mix(noise, noise->s.secret, noise->re))
+        {
+            return fail(noise);
+        }
     }
     encrypt_and_hash(noise, payload, payload_size, out + used, &written);
     used += written;
@@ -352,7 +368,10 @@ bool net_noise_read(NetNoise* noise, const uint8_t* message, size_t size, uint8_
     if (noise->message == 1)
     {
         // ee, s, es (initiator reading the responder's)
-        dh_mix(noise, noise->e.secret, noise->re);
+        if (!dh_mix(noise, noise->e.secret, noise->re))
+        {
+            return fail(noise);
+        }
         if (size < used + NET_KEY_SIZE + NET_MAC_SIZE ||
             !decrypt_and_hash(noise, message + used, NET_KEY_SIZE + NET_MAC_SIZE, static_key, &read))
         {
@@ -360,7 +379,10 @@ bool net_noise_read(NetNoise* noise, const uint8_t* message, size_t size, uint8_
         }
         std::memcpy(noise->rs, static_key, NET_KEY_SIZE);
         used += NET_KEY_SIZE + NET_MAC_SIZE;
-        dh_mix(noise, noise->e.secret, noise->rs);
+        if (!dh_mix(noise, noise->e.secret, noise->rs))
+        {
+            return fail(noise);
+        }
     }
     if (noise->message == 2)
     {
@@ -372,7 +394,10 @@ bool net_noise_read(NetNoise* noise, const uint8_t* message, size_t size, uint8_
         }
         std::memcpy(noise->rs, static_key, NET_KEY_SIZE);
         used = NET_KEY_SIZE + NET_MAC_SIZE;
-        dh_mix(noise, noise->e.secret, noise->rs);
+        if (!dh_mix(noise, noise->e.secret, noise->rs))
+        {
+            return fail(noise);
+        }
     }
     size_t rest = size - used;
     size_t plain_size = noise->cipher.has_key ? (rest >= NET_MAC_SIZE ? rest - NET_MAC_SIZE : 0) : rest;

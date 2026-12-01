@@ -13,6 +13,8 @@
 
 #include "net_access.h"
 #include "net_client.h"
+#include "net_discovery_list.h"
+#include "net_share_link.h"
 #include "net_trust.h"
 #include "host_fs.h"
 
@@ -494,6 +496,118 @@ static void test_unreadable_trust(const char* folder)
     delete client;
 }
 
+// The share link says when its paired-devices file couldn't be read (review
+// n14): PAIR can tell the user with networking off, when there is no NetAccess.
+static void test_link_trust_unreadable(const char* folder)
+{
+    std::string path = std::string(folder) + "/link_unreadable_devices.cfg";
+    std::remove(path.c_str());
+    remove_folder(path.c_str());
+    NetKeypair key;
+    net_keypair_generate(&key);
+    NetDeviceInfo info = make_info("LINK", NetAppKind::piccolo, NET_CAPS_ALL, NET_CAPS_ALL);
+    NetShareLinkStatus status;
+
+    NetShareLink* link = new NetShareLink();
+    check(net_share_link_start(link, &key, &info, path.c_str()), "trust status: link started");
+    net_share_link_status(link, &status);
+    check(status.trust_readable, "trust status: a missing file reads (an empty list)");
+    net_share_link_stop(link);
+    delete link;
+
+    check(host_fs_make_directories(path.c_str()), "trust status: the file is something unreadable");
+    link = new NetShareLink();
+    check(net_share_link_start(link, &key, &info, path.c_str()), "trust status: link started again");
+    net_share_link_status(link, &status);
+    check(!status.trust_readable, "trust status: an unreadable file is said");
+    net_share_link_stop(link);
+    delete link;
+    remove_folder(path.c_str());
+}
+
+// net_open_identity (review n12): the identity made once and found again, the
+// old hosts list merged into the paired list, never into an unreadable one.
+static void test_open_identity(const char* folder)
+{
+    std::string dir = std::string(folder) + "/open_identity";
+    host_fs_make_directories(dir.c_str());
+    std::string devices = dir + "/net_devices.cfg";
+    std::string hosts = dir + "/net_hosts.cfg";
+    std::remove((dir + "/net_identity.cfg").c_str());
+    std::remove(devices.c_str());
+    remove_folder(devices.c_str());
+    std::remove((hosts + ".old").c_str());
+    const char* hosts_text = "[device:0505050505050505050505050505050505050505050505050505050505050505]\nname = E\n";
+    host_fs_write_file(hosts.c_str(), hosts_text, std::strlen(hosts_text));
+
+    // An unreadable paired list (a folder in its place): no merge.
+    check(host_fs_make_directories(devices.c_str()), "open identity: the list is unreadable");
+    NetKeypair first;
+    std::string devices_path;
+    check(net_open_identity(dir.c_str(), &first, &devices_path) && devices_path == devices,
+          "open identity: made, and the list's path given");
+    check(host_fs_exists(hosts.c_str()), "open identity: the old hosts list waits for a readable list");
+    remove_folder(devices.c_str());
+
+    NetKeypair again;
+    check(net_open_identity(dir.c_str(), &again, &devices_path), "open identity: opened again");
+    check(std::memcmp(first.public_key, again.public_key, NET_KEY_SIZE) == 0, "open identity: the same key");
+    NetTrust trust;
+    check(net_trust_load(&trust, devices.c_str()) && trust.devices.size() == 1 && trust.devices[0].name == "E",
+          "open identity: the old hosts list merged into the paired list");
+    check(!host_fs_exists(hosts.c_str()) && host_fs_exists((hosts + ".old").c_str()),
+          "open identity: and renamed .old");
+}
+
+// The paired list's per-device address and beacon (review n17): written only
+// when known, read back; a file without them (older builds) reads as before;
+// a host name in `address` is not looked up.
+static void test_trust_reach(const char* folder)
+{
+    std::string path = std::string(folder) + "/reach_devices.cfg";
+    NetTrust trust;
+    uint8_t a[NET_KEY_SIZE] = {0xa};
+    uint8_t b[NET_KEY_SIZE] = {0xb};
+    uint8_t c[NET_KEY_SIZE] = {0xc};
+    net_trust_add(&trust, a, "A");
+    net_trust_add(&trust, b, "B");
+    net_trust_add(&trust, c, "C");
+    net_address_from_text("192.168.1.10", 55420, &trust.devices[0].address);
+    trust.devices[0].beacon = "beacon.example.org:55430";
+    net_address_from_text("2001:db8::5", 55421, &trust.devices[1].address);
+    check(net_trust_save(&trust, path.c_str()), "reach: saved");
+    NetTrust back;
+    check(net_trust_load(&back, path.c_str()) && back.devices.size() == 3, "reach: read back");
+    check(net_address_equal(back.devices[0].address, trust.devices[0].address) &&
+              back.devices[0].beacon == "beacon.example.org:55430",
+          "reach: an IPv4 address and a beacon");
+    check(net_address_equal(back.devices[1].address, trust.devices[1].address) && back.devices[1].beacon.empty(),
+          "reach: an IPv6 address, no beacon");
+    check(back.devices[2].address.port == 0 && back.devices[2].beacon.empty(), "reach: neither");
+    std::string text;
+    uint8_t* bytes = nullptr;
+    size_t byte_count = 0;
+    if (host_fs_read_file(path.c_str(), &bytes, &byte_count))
+    {
+        text.assign(reinterpret_cast<const char*>(bytes), byte_count);
+        delete[] bytes;
+    }
+    size_t c_section = text.find("[device:0c");
+    check(c_section != std::string::npos && text.find("address", c_section) == std::string::npos &&
+              text.find("beacon", c_section) == std::string::npos,
+          "reach: nothing written for a device with neither");
+
+    const char* old_text = "[device:0101010101010101010101010101010101010101010101010101010101010101]\nname = OLD\n"
+                           "grants = gamepad\n"
+                           "[device:0202020202020202020202020202020202020202020202020202020202020202]\nname = NAME\n"
+                           "address = example.invalid\nport = 55420\n";
+    host_fs_write_file(path.c_str(), old_text, std::strlen(old_text));
+    check(net_trust_load(&back, path.c_str()) && back.devices.size() == 2 && back.devices[0].address.port == 0 &&
+              back.devices[0].grants == NET_CAP_GAMEPAD,
+          "reach: an older file reads as before");
+    check(back.devices[1].address.port == 0, "reach: a name in address is not looked up");
+}
+
 static void test_pairing(const char* folder)
 {
     std::string host_trust = std::string(folder) + "/host_devices.cfg";
@@ -903,6 +1017,8 @@ static void test_pairing(const char* folder)
     pump_while(loop, &loop->host_code_expired, true);
     check(loop->host_code_expired && !loop->host.showing, "the shown code expires after 5 minutes");
     check(NET_ACCESS_REQUEST_SECONDS == 300.0, "requests and shown codes wait 5 minutes");
+    check(NET_PAIR_WAIT_SECONDS == 300 && NET_ACCESS_REQUEST_SECONDS == NET_PAIR_WAIT_SECONDS,
+          "every pairing wait is the one constant");
 
     net_client_destroy(&loop->client);
     net_access_destroy(&loop->host);
@@ -1111,22 +1227,367 @@ static void test_waiting_limits(const char* folder)
     delete loop;
 }
 
+// Polls the host (as its frontend would) for `milliseconds`, or until the
+// link's status says `state`.
+static void link_pump_until(NetAccess* host, NetShareLink* link, NetShareLinkState state, int milliseconds,
+                            NetShareLinkStatus* status)
+{
+    for (int i = 0; i < milliseconds / 10; i++)
+    {
+        NetAccessEvent event;
+        while (net_access_poll(host, &event))
+        {
+        }
+        net_share_link_status(link, status);
+        if (status->state == state)
+        {
+            return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+}
+
+// The host unpairs a connected link (review n7): the link's refusal is
+// not_paired after the connection closes, not "connection".
+static void test_link_unpaired(const char* folder)
+{
+    std::string host_trust = std::string(folder) + "/link_host_devices.cfg";
+    std::string client_trust = std::string(folder) + "/link_client_devices.cfg";
+    std::remove(host_trust.c_str());
+    std::remove(client_trust.c_str());
+    NetKeypair host_key;
+    NetKeypair client_key;
+    net_keypair_generate(&host_key);
+    net_keypair_generate(&client_key);
+    // Paired already, both ways.
+    NetTrust trust;
+    net_trust_add(&trust, client_key.public_key, "LINK CLIENT");
+    trust.devices[0].grants = NET_CAP_SHARE;
+    check(net_trust_save(&trust, host_trust.c_str()), "link: host list written");
+    trust.devices.clear();
+    net_trust_add(&trust, host_key.public_key, "LINK HOST");
+    check(net_trust_save(&trust, client_trust.c_str()), "link: client list written");
+
+    NetDeviceInfo host_info = make_info("LINK HOST", NetAppKind::piccolo, NET_CAPS_ALL, NET_CAPS_ALL);
+    NetDeviceInfo client_info = make_info("LINK CLIENT", NetAppKind::piccolo, NET_CAPS_ALL, NET_CAPS_ALL);
+    NetAccess* host = new NetAccess();
+    NetShareLink* link = new NetShareLink();
+    check(net_access_create(host, 0, &host_info, &host_key, host_trust.c_str()), "link: host created");
+    check(net_share_link_start(link, &client_key, &client_info, client_trust.c_str()), "link: started");
+    NetAddress address;
+    net_address_from_text("127.0.0.1", net_host_port(&host->session.host), &address);
+    NetShareLinkStatus status;
+    net_share_link_set_name(link, "LINK RENAMED");   // SETTINGS after the link started (review b1)
+    check(net_share_link_connect(link, address, false), "link: connect asked");
+    link_pump_until(host, link, NetShareLinkState::ready, 3000, &status);
+    check(status.state == NetShareLinkState::ready, "link: connected to the paired host");
+    link_pump_until(host, link, NetShareLinkState::off, 200, &status);
+    check(host->trust.devices.size() == 1 && host->trust.devices[0].name == "LINK RENAMED",
+          "link: the host sees the name set after the link started");
+    net_share_link_set_name(link, "RENAMED AGAIN");
+    link->lock.lock();
+    check(std::strcmp(link->client.info.name, "LINK RENAMED") == 0,
+          "link: a name set while connected waits for the next connection");
+    link->lock.unlock();
+    link->lock.lock();
+    check(link->client.trust.devices.size() == 1 &&
+              net_address_equal(link->client.trust.devices[0].address, address) &&
+              link->client.trust.devices[0].beacon.empty(),
+          "link: the host's record keeps the address it was reached at (n17)");
+    link->lock.unlock();
+    NetTrust on_disk;
+    check(net_trust_load(&on_disk, client_trust.c_str()) && on_disk.devices.size() == 1 &&
+              net_address_equal(on_disk.devices[0].address, address),
+          "link: and so does the file");
+
+    net_access_remove_device(host, 0);
+    link_pump_until(host, link, NetShareLinkState::idle, 3000, &status);
+    check(status.state == NetShareLinkState::idle && status.refusal == NetClientRefusal::not_paired,
+          "link: unpaired by the host while connected: not_paired, kept over the close");
+    check(status.paired.empty(), "link: and the host is gone from our list");
+    link_pump_until(host, link, NetShareLinkState::off, 300, &status);
+    check(status.refusal == NetClientRefusal::not_paired, "link: still not_paired later");
+
+    // A paired device's own beacon (n17): used when the setting is empty.
+    NetTrust beacon_list;
+    net_trust_add(&beacon_list, host_key.public_key, "LINK HOST");
+    beacon_list.devices[0].beacon = "beacon.invalid.";
+    check(net_trust_save(&beacon_list, client_trust.c_str()), "link: a record with its beacon");
+    link_pump_until(host, link, NetShareLinkState::off, 100, &status);
+    check(status.paired.size() == 1, "link: it reloaded the list");
+    check(net_share_link_connect_paired(link, 0), "link: connects through the device's own beacon, none set");
+    net_share_link_disconnect(link);
+
+    net_share_link_stop(link);
+    net_access_destroy(host);
+    delete link;
+    delete host;
+}
+
+// Every refusal has its own key and English words (review u20); none has none.
+static void test_refusal_keys()
+{
+    const uint32_t count = static_cast<uint32_t>(NetClientRefusal::guest_kicked) + 1;
+    bool all = true;
+    bool distinct = true;
+    for (uint32_t i = 1; i < count; i++)
+    {
+        NetClientRefusal refusal = static_cast<NetClientRefusal>(i);
+        const char* key = net_client_refusal_key(refusal);
+        all = all && std::strncmp(key, "net_refused_", 12) == 0 && net_client_refusal_english(refusal)[0] != '\0';
+        for (uint32_t j = 1; j < i; j++)
+        {
+            distinct = distinct && std::strcmp(key, net_client_refusal_key(static_cast<NetClientRefusal>(j))) != 0;
+        }
+    }
+    check(all, "every refusal has a key and English words");
+    check(distinct, "no two refusals share a key");
+    check(net_client_refusal_key(NetClientRefusal::none)[0] == '\0' &&
+              net_client_refusal_english(NetClientRefusal::none)[0] == '\0',
+          "none has no key");
+    check(std::strcmp(net_client_refusal_english(NetClientRefusal::not_paired), "DEVICE UNPAIRED, PAIR AGAIN") == 0 &&
+              std::strcmp(net_client_refusal_english(NetClientRefusal::wrong_code),
+                          "TOO MANY WRONG PAIRING ATTEMPTS") == 0,
+          "Andrés's words for not_paired and wrong_code");
+}
+
+// What each kind offers and uses, and the English words (review n19).
+static void test_kind_tables()
+{
+    check(net_app_kind_offers(NetAppKind::piccolo) == NET_CAPS_ALL &&
+              net_app_kind_uses(NetAppKind::piccolo) == (NET_CAP_SHARE | NET_CAP_SETTINGS),
+          "piccolo offers everything, uses FILE TRANSFER and SETTINGS");
+    check(net_app_kind_offers(NetAppKind::piccoletto) == 0 &&
+              net_app_kind_uses(NetAppKind::piccoletto) == (NET_CAP_GAMEPAD | NET_CAP_STREAM | NET_CAP_SETTINGS),
+          "piccoletto offers nothing, uses GAMEPAD, REMOTE PLAY and SETTINGS");
+    check(net_app_kind_offers(NetAppKind::piccolino) == (NET_CAP_SHARE | NET_CAP_SETTINGS) &&
+              net_app_kind_uses(NetAppKind::piccolino) == 0,
+          "piccolino offers FILE TRANSFER and SETTINGS, uses nothing");
+    check(std::strcmp(net_app_kind_label(NetAppKind::piccoletto), "PICCOLETTO") == 0, "kind label");
+    check(std::strcmp(net_cap_label(NET_CAP_STREAM), "REMOTE PLAY") == 0 &&
+              std::strcmp(net_cap_label(NET_CAP_SHARE), "FILE TRANSFER") == 0 &&
+              std::strcmp(net_cap_label(NET_CAP_GAMEPAD | NET_CAP_STREAM), "-") == 0,
+          "one capability's label; more than one bit is none");
+    check(net_caps_label(NET_CAP_GAMEPAD | NET_CAP_STREAM | NET_CAP_SETTINGS) == "GAMEPAD, REMOTE PLAY, SETTINGS" &&
+              net_caps_label(0) == "-",
+          "a set's label in bit order, '-' for none");
+}
+
+// FORGET tells a host that isn't connected but answers (review n15): the
+// client connects, tells it and forgets it, and none of that connection's
+// events reach the caller; a host that doesn't answer is forgotten here only.
+static void test_unpair_when_reachable(const char* folder)
+{
+    std::string host_trust = std::string(folder) + "/reach_host_devices.cfg";
+    std::string client_trust = std::string(folder) + "/reach_client_devices.cfg";
+    std::remove(host_trust.c_str());
+    std::remove(client_trust.c_str());
+    NetKeypair host_key;
+    NetKeypair client_key;
+    net_keypair_generate(&host_key);
+    net_keypair_generate(&client_key);
+    NetTrust trust;
+    net_trust_add(&trust, client_key.public_key, "REACH CLIENT");
+    trust.devices[0].grants = NET_CAP_GAMEPAD;
+    check(net_trust_save(&trust, host_trust.c_str()), "reach: host list written");
+    trust.devices.clear();
+    net_trust_add(&trust, host_key.public_key, "REACH HOST");
+    uint8_t other_key[NET_KEY_SIZE] = {9};
+    net_trust_add(&trust, other_key, "OFF");
+    check(net_trust_save(&trust, client_trust.c_str()), "reach: client list written");
+
+    NetDeviceInfo host_info = make_info("REACH HOST", NetAppKind::piccolo, NET_CAPS_ALL, NET_CAPS_ALL);
+    NetDeviceInfo client_info = make_info("REACH CLIENT", NetAppKind::piccoletto, 0, NET_CAP_GAMEPAD);
+    NetAccess* host = new NetAccess();
+    NetClient* client = new NetClient();
+    check(net_access_create(host, 0, &host_info, &host_key, host_trust.c_str()), "reach: host created");
+    check(net_client_create(client, &client_key, &client_info, client_trust.c_str()), "reach: client created");
+    NetAddress address;
+    net_address_from_text("127.0.0.1", net_host_port(&host->session.host), &address);
+
+    check(net_client_unpair_when_reachable(client, 0, &address) && net_client_unpairing(client),
+          "reach: FORGET connects to tell the host");
+    check(!net_client_connect(client, address, false), "reach: the client is busy meanwhile");
+    uint32_t caller_events = 0;
+    for (int i = 0; i < 300 && (net_client_unpairing(client) || !host->trust.devices.empty()); i++)
+    {
+        NetAccessEvent host_event;
+        while (net_access_poll(host, &host_event))
+        {
+        }
+        NetClientEvent event;
+        while (net_client_poll(client, &event))
+        {
+            caller_events++;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    check(!net_client_unpairing(client) && client->state == NetClientState::idle, "reach: done, the client idle");
+    check(host->trust.devices.empty(), "reach: the host was told and forgot us");
+    check(client->forget_result == NetClientForget::told && client->forget_count == 1, "reach: the result says told");
+    check(client->trust.devices.size() == 1 && client->trust.devices[0].name == "OFF", "reach: forgotten here too");
+    check(caller_events == 0, "reach: none of FORGET's events reached the caller");
+
+    // A host that doesn't answer (nothing listens there): only here.
+    NetAddress nobody;
+    net_address_from_text("127.0.0.1", 9, &nobody);
+    check(net_client_unpair_when_reachable(client, 0, &nobody), "reach: FORGET of a host that doesn't answer");
+    for (int i = 0; i < 1000 && net_client_unpairing(client); i++)
+    {
+        NetClientEvent event;
+        while (net_client_poll(client, &event))
+        {
+            caller_events++;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    check(!net_client_unpairing(client) && client->trust.devices.empty() && caller_events == 0,
+          "reach: no answer: forgotten here only, silently");
+    check(client->forget_result == NetClientForget::here_only && client->forget_count == 2,
+          "reach: the result says only here when it doesn't answer");
+    check(net_client_unpair_when_reachable(client, 0, nullptr) == false, "reach: no such host");
+
+    // Through the link: the host's LAN address comes from the discovery
+    // list, by its key (here put in by hand: the host listens on no default port).
+    trust.devices.clear();
+    net_trust_add(&trust, client_key.public_key, "REACH CLIENT");
+    check(net_trust_save(&trust, host_trust.c_str()), "reach: host list written again");
+    trust.devices.clear();
+    net_trust_add(&trust, host_key.public_key, "REACH HOST");
+    check(net_trust_save(&trust, client_trust.c_str()), "reach: client list written again");
+    NetShareLink* link = new NetShareLink();
+    check(net_share_link_start(link, &client_key, &client_info, client_trust.c_str()), "reach: link started");
+    link->lock.lock();
+    link->lan.count = 1;
+    link->lan.found[0] = NetFoundDevice{};
+    link->lan.found[0].address = address;
+    std::memcpy(link->lan.found[0].key_id, host_key.public_key, NET_DISCOVERY_KEY_ID_SIZE);
+    link->lan.found[0].key_id_known = true;
+    link->lan.found[0].seen_at = 1e12;   // never expires in this test
+    link->lock.unlock();
+    for (int i = 0; i < 50 && host->trust.devices.size() != 1; i++)
+    {
+        NetAccessEvent host_event;
+        while (net_access_poll(host, &host_event))
+        {
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    check(net_share_link_forget_host_reachable(link, 0), "reach: the link's FORGET");
+    for (int i = 0; i < 300 && !host->trust.devices.empty(); i++)
+    {
+        NetAccessEvent host_event;
+        while (net_access_poll(host, &host_event))
+        {
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    check(host->trust.devices.empty(), "reach: the link told the host, found by key in the LAN list");
+    NetShareLinkStatus link_status;
+    net_share_link_status(link, &link_status);
+    check(link_status.forget_result == NetClientForget::told && link_status.forget_count == 1,
+          "reach: the link's status says told");
+    check(link_status.paired.empty() && link_status.refusal == NetClientRefusal::none,
+          "reach: forgotten here too, and the link shows no failure");
+    net_share_link_stop(link);
+    delete link;
+
+    net_client_destroy(client);
+    net_access_destroy(host);
+    delete client;
+    delete host;
+}
+
+// A discovery reply from `ip`:`port` as the client's host reports it.
+static NetEvent discovery_event(const char* ip, uint16_t port, const char* name, const uint8_t* key, uint8_t version)
+{
+    NetEvent event;
+    event.type = NetEventType::discovered;
+    net_address_from_text(ip, 40000, &event.address);
+    event.discovered.version = version;
+    event.discovered.port = port;
+    event.discovered.kind = static_cast<uint8_t>(NetAppKind::piccolo);
+    event.discovered.offers = NET_CAPS_ALL;
+    std::snprintf(event.discovered.name, sizeof(event.discovered.name), "%s", name);
+    if (key != nullptr && version >= 3)
+    {
+        std::memcpy(event.discovered.key_id, key, NET_DISCOVERY_KEY_ID_SIZE);
+        event.discovered.key_id_known = true;
+    }
+    return event;
+}
+
+// The LAN list (review n10): kept by address, our own reply dropped, a v2
+// reply after a v3 one keeps the key id, a paired device is paired by key id
+// wherever it answers from (DHCP), never by address or name, gone after
+// NET_DISCOVERY_LIST_GONE_SECONDS.
+static void test_discovery_list()
+{
+    uint8_t own[NET_KEY_SIZE] = {1, 1, 1, 1, 1, 1, 1, 1, 1};
+    uint8_t paired_key[NET_KEY_SIZE] = {2, 2, 2, 2, 2, 2, 2, 2, 2};
+    uint8_t other_key[NET_KEY_SIZE] = {3, 3, 3, 3, 3, 3, 3, 3, 3};
+    NetTrust trust;
+    net_trust_add(&trust, paired_key, "PICCOLO");
+    NetDiscoveryList* list = new NetDiscoveryList();
+    net_discovery_list_set_own_key(list, own);
+
+    NetEvent event = discovery_event("192.168.1.5", 55420, "PICCOLO", own, 3);
+    check(!net_discovery_list_take(list, &event, 1.0) && list->count == 0, "list: our own reply isn't listed");
+    event = discovery_event("192.168.1.10", 55420, "PICCOLO", paired_key, 3);
+    check(net_discovery_list_take(list, &event, 1.0) && list->count == 1, "list: a reply is kept");
+    event = discovery_event("192.168.1.10", 55420, "PICCOLO", nullptr, 2);
+    net_discovery_list_take(list, &event, 1.5);
+    check(list->count == 1 && list->found[0].key_id_known, "list: its v2 reply keeps the key id of the v3 one");
+    event = discovery_event("192.168.1.11", 55420, "PICCOLO", other_key, 3);
+    net_discovery_list_take(list, &event, 2.0);
+    net_discovery_list_mark_paired(list, &trust);
+    check(list->count == 2 && list->found[0].paired && !list->found[1].paired,
+          "list: paired by key id, not by name (both are PICCOLO)");
+    NetAddress at;
+    net_address_from_text("192.168.1.11", 55420, &at);
+    check(net_discovery_list_find_address(list, &at) == 1, "list: found by address");
+    check(net_discovery_list_find_key(list, paired_key) == 0, "list: a paired device's entry by its key");
+
+    // DHCP: the paired device now answers from another address, and the
+    // other device took its old one.
+    event = discovery_event("192.168.1.20", 55420, "PICCOLO", paired_key, 3);
+    net_discovery_list_take(list, &event, 9.0);
+    event = discovery_event("192.168.1.10", 55420, "PICCOLO", other_key, 3);
+    net_discovery_list_take(list, &event, 9.0);
+    net_discovery_list_mark_paired(list, &trust);
+    check(list->found[0].paired == false && list->found[2].paired, "list: the old address isn't paired any more, the new one is");
+    check(net_discovery_list_find_key(list, paired_key) == 2, "list: the paired device's entry follows its key");
+
+    net_discovery_list_expire(list, 2.0 + NET_DISCOVERY_LIST_GONE_SECONDS + 0.5);
+    check(list->count == 2 && net_discovery_list_find_address(list, &at) == -1,
+          "list: a device not heard from for the gone time is dropped");
+    delete list;
+}
+
 int main(int argc, char** argv)
 {
     test_caps();
+    test_refusal_keys();
+    test_kind_tables();
     if (!net_init())
     {
         std::printf("FAIL net_init\n");
         return 1;
     }
     test_pair_codes();
+    test_discovery_list();   // after net_init: Windows reads addresses through Winsock
     if (argc > 1)
     {
         host_fs_make_directories(argv[1]);
         test_trust_files(argv[1]);
         test_unreadable_trust(argv[1]);
+        test_open_identity(argv[1]);
+        test_trust_reach(argv[1]);
         test_pairing(argv[1]);
         test_waiting_limits(argv[1]);
+        test_link_unpaired(argv[1]);
+        test_link_trust_unreadable(argv[1]);
+        test_unpair_when_reachable(argv[1]);
     }
     else
     {

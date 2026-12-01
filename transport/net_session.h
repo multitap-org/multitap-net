@@ -21,6 +21,19 @@
 #include "net_link.h"
 
 constexpr double NET_SESSION_HANDSHAKE_SECONDS = 5.0;
+// Connections from one IP address (pending table, per-address-limit; review
+// 2026-11-29, access A5's rest): at most this many may sit in the handshake
+// at once (each holds a peer place up to NET_SESSION_HANDSHAKE_SECONDS: one
+// address could otherwise fill all NET_MAX_PEERS, 5 s at a time, again and
+// again), and at most NET_SESSION_ATTEMPTS_PER_ADDRESS new connections per
+// NET_SESSION_ATTEMPT_WINDOW_SECONDS (a reconnect loop). Generous on purpose:
+// the phones of one household come from one public address across the
+// internet. Loopback is exempt (one machine is one user; the tests connect a
+// lot), and so is WebRTC (the beacon's signaling already paces it).
+constexpr uint32_t NET_SESSION_HANDSHAKES_PER_ADDRESS = 4;
+constexpr uint32_t NET_SESSION_ATTEMPTS_PER_ADDRESS = 16;
+constexpr double   NET_SESSION_ATTEMPT_WINDOW_SECONDS = 10.0;
+constexpr uint32_t NET_SESSION_RECENT_ADDRESSES = 32;   // addresses whose attempts are counted
 
 struct NetSessionPeer
 {
@@ -28,7 +41,16 @@ struct NetSessionPeer
     bool    initiator = false;     // we connected to them
     bool    secured_reported = false;
     double  connected_at = 0.0;    // seconds (steady clock), for the handshake deadline
+    NetAddress address;            // where it connected from (the per-address limits)
     NetLink link;
+};
+
+// New connections from one address in the current window.
+struct NetSessionAttempts
+{
+    uint8_t  ip[16] = {};
+    double   window_start = 0.0;
+    uint32_t count = 0;
 };
 
 enum class NetSessionEventType
@@ -65,6 +87,8 @@ struct NetSession
     std::vector<uint8_t> wire;         // sealed packets / handshake replies
     std::vector<uint8_t> payload;      // opened messages
     double         handshake_seconds = NET_SESSION_HANDSHAKE_SECONDS;   // tests shorten it
+    NetSessionAttempts recent[NET_SESSION_RECENT_ADDRESSES];
+    bool           limit_loopback = false;   // tests set it to check the per-address limits on loopback
 };
 
 // `identity` is copied (and wiped on destroy).

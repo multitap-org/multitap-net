@@ -23,6 +23,7 @@
 #include <unistd.h>
 
 #include "host_fs.h"
+#include "monocypher.h"
 #include "net_access.h"
 #include "net_client.h"
 #include "net_session.h"
@@ -158,6 +159,73 @@ static bool access_rooms_joined(NetAccess* access, int milliseconds)
     return false;
 }
 
+// A sealed offer for `room` as a client seals it (FROM_CLIENT = 2 in the
+// associated data), in a SIGNAL message.
+static uint32_t sealed_offer(const NetSignalRoom* room, const uint8_t* nonce, uint8_t* out, size_t capacity)
+{
+    const char offer[] = "doffer\0v=0 fake";   // 'd', the type "offer" and its NUL, then the SDP
+    size_t plain_size = sizeof(offer) - 1;
+    uint8_t sealed[NET_SIGNAL_OVERHEAD + 64];
+    std::memcpy(sealed, nonce, 24);
+    uint8_t from = 2;
+    crypto_aead_lock(sealed + 40, sealed + 24, room->key, sealed, &from, 1,
+                     reinterpret_cast<const uint8_t*>(offer), plain_size);
+    BeaconSignalingMessage message;
+    message.type = BeaconSignalingType::SIGNAL;
+    message.room = room->room;
+    message.blob = sealed;
+    message.blob_size = static_cast<uint32_t>(NET_SIGNAL_OVERHEAD + plain_size);
+    return beacon_signaling_encode(&message, out, capacity);
+}
+
+// Replayed offers (review 2026-11-29, transport A6): the same sealed offer
+// again is dropped, and a new offer replaces the room's waiting peer instead
+// of taking another place. No beacon needed: the messages are fed in.
+static void test_offer_replay()
+{
+    NetKeypair host_key;
+    NetKeypair device_key;
+    net_keypair_generate(&host_key);
+    net_keypair_generate(&device_key);
+    NetSession* session = new NetSession();
+    NetSignal* signal = new NetSignal();
+    check(net_session_create_listener(session, 0, "REPLAY HOST", &host_key) && net_session_enable_rtc(session, nullptr),
+          "replay: host session with WebRTC");
+    uint8_t keys[1][NET_KEY_SIZE];
+    std::memcpy(keys[0], device_key.public_key, NET_KEY_SIZE);
+    net_signal_host_start(signal, "ws://127.0.0.1:9/signal");   // never opened: messages are fed by hand
+    net_signal_host_set_rooms(signal, &host_key, keys, 1, nullptr);
+    check(signal->rooms.size() == 1, "replay: one room");
+    uint8_t message[BEACON_SIGNALING_MAX_SIZE];
+    uint8_t nonce[24] = {1, 2, 3};
+    uint32_t size = sealed_offer(&signal->rooms[0], nonce, message, sizeof(message));
+    net_signal_receive(signal, session, message, size);
+    uint32_t first = signal->rooms[0].peer;
+    check(first != NET_NO_PEER, "replay: the offer started a peer");
+    net_signal_receive(signal, session, message, size);
+    net_signal_receive(signal, session, message, size);
+    check(signal->rooms[0].peer == first, "replay: the same offer again is dropped (the room keeps its peer)");
+    uint32_t free_before = net_host_free_slots(&session->host);
+    nonce[0] = 9;
+    size = sealed_offer(&signal->rooms[0], nonce, message, sizeof(message));
+    net_signal_receive(signal, session, message, size);
+    check(signal->rooms[0].peer != NET_NO_PEER, "replay: a new offer starts a new peer");
+    for (int i = 0; i < 100 && net_host_free_slots(&session->host) < free_before; i++)
+    {
+        NetSessionEvent event;
+        while (net_session_poll(session, &event))
+        {
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    check(net_host_free_slots(&session->host) >= free_before,
+          "replay: and the waiting one it replaces gives its place back");
+    net_signal_stop(signal);
+    net_session_destroy(session);
+    delete signal;
+    delete session;
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 3)
@@ -189,6 +257,7 @@ int main(int argc, char** argv)
     std::string url = "ws://127.0.0.1:" + signal_text + "/signal";
 
     net_init();
+    test_offer_replay();
     Side* host = new Side();
     Side* client = new Side();
     NetKeypair host_key;

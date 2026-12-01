@@ -5,6 +5,7 @@
 #include "net_trust.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <atomic>
 #include <ctime>
@@ -150,6 +151,75 @@ bool net_app_kind_parse(const char* name, NetAppKind* kind)
     return false;
 }
 
+// The words on the pairing page (Andrés, 2026-11-25): STREAM shows as REMOTE
+// PLAY, SHARE as FILE TRANSFER.
+static constexpr const char* CAP_LABELS[NET_CAP_COUNT] = {"GAMEPAD", "REMOTE PLAY", "SETTINGS", "FILE TRANSFER"};
+static constexpr const char* KIND_LABELS[NET_APP_KIND_COUNT] = {"PICCOLO", "PICCOLETTO", "PICCOLINO"};
+
+NetCaps net_app_kind_offers(NetAppKind kind)
+{
+    switch (kind)
+    {
+    case NetAppKind::piccolo:
+        return NET_CAPS_ALL;
+    case NetAppKind::piccoletto:
+        return 0;
+    case NetAppKind::piccolino:
+        return NET_CAP_SHARE | NET_CAP_SETTINGS;
+    }
+    return 0;
+}
+
+NetCaps net_app_kind_uses(NetAppKind kind)
+{
+    switch (kind)
+    {
+    case NetAppKind::piccolo:
+        return NET_CAP_SHARE | NET_CAP_SETTINGS;
+    case NetAppKind::piccoletto:
+        return NET_CAP_GAMEPAD | NET_CAP_STREAM | NET_CAP_SETTINGS;
+    case NetAppKind::piccolino:
+        return 0;
+    }
+    return 0;
+}
+
+const char* net_app_kind_label(NetAppKind kind)
+{
+    uint32_t index = static_cast<uint32_t>(kind);
+    return index < NET_APP_KIND_COUNT ? KIND_LABELS[index] : KIND_LABELS[0];
+}
+
+const char* net_cap_label(NetCaps cap)
+{
+    for (uint32_t i = 0; i < NET_CAP_COUNT; i++)
+    {
+        if (cap == (1u << i))
+        {
+            return CAP_LABELS[i];
+        }
+    }
+    return "-";
+}
+
+std::string net_caps_label(NetCaps caps)
+{
+    std::string out;
+    for (uint32_t i = 0; i < NET_CAP_COUNT; i++)
+    {
+        if ((caps & (1u << i)) == 0)
+        {
+            continue;
+        }
+        if (!out.empty())
+        {
+            out += ", ";
+        }
+        out += CAP_LABELS[i];
+    }
+    return out.empty() ? std::string("-") : out;
+}
+
 // --- hex --------------------------------------------------------------------
 
 static int32_t hex_value(char c)
@@ -239,14 +309,19 @@ static std::string clean_name(const char* name)
 static std::string today()
 {
     std::time_t now = std::time(nullptr);
-    // std::localtime isn't thread-safe; callers hold the trust file lock
-    // (net_access / net_client edit under it), which keeps them from each
-    // other, not from other users of localtime in the process.
-    std::tm* local = std::localtime(&now);
+    // The reentrant forms (review 2026-11-29, access A11): this runs on the
+    // NetService and client threads, and std::localtime shares one buffer
+    // with every other caller in the process.
+    std::tm local = {};
+#if defined(_WIN32)
+    bool ok = localtime_s(&local, &now) == 0;
+#else
+    bool ok = localtime_r(&now, &local) != nullptr;
+#endif
     char text[16] = "";
-    if (local != nullptr)
+    if (ok)
     {
-        std::strftime(text, sizeof(text), "%Y-%m-%d", local);
+        std::strftime(text, sizeof(text), "%Y-%m-%d", &local);
     }
     return text;
 }
@@ -368,6 +443,37 @@ void net_trust_remove(NetTrust* trust, uint32_t index)
 
 static constexpr const char* DEVICE_PREFIX = "device:";
 
+// An IP address as net_address_to_text writes it (digits, hex, '.', ':',
+// '[', ']', '%' and an interface name after it), not a host name.
+static bool address_is_literal(const char* text)
+{
+    bool after_scope = false;
+    bool has_colon_or_dot = false;
+    for (const char* at = text; *at != '\0'; at++)
+    {
+        char c = *at;
+        if (c == '%')
+        {
+            after_scope = true;
+            continue;
+        }
+        if (after_scope)
+        {
+            continue;   // fe80::1%wlan0
+        }
+        bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        if (c == '.' || c == ':')
+        {
+            has_colon_or_dot = true;
+        }
+        else if (!hex && c != '[' && c != ']')
+        {
+            return false;
+        }
+    }
+    return has_colon_or_dot;
+}
+
 // One file's devices, appended to `devices` (no duplicates check: callers do that).
 static bool load_devices(const char* path, std::vector<NetTrustedDevice>* devices)
 {
@@ -430,6 +536,21 @@ static bool load_devices(const char* path, std::vector<NetTrustedDevice>* device
         }
         device.signed_build = signed_build != nullptr && std::strcmp(signed_build, "true") == 0;
         device.paired = paired != nullptr ? paired : "";
+        const char* address = settings_file_get(&file, section, "address");
+        const char* port = settings_file_get(&file, section, "port");
+        if (address != nullptr && port != nullptr)
+        {
+            long number = std::strtol(port, nullptr, 10);
+            NetAddress parsed;
+            // A literal address only: a name here would make loading wait for DNS.
+            if (number > 0 && number <= 65535 && address_is_literal(address) &&
+                net_address_from_text(address, static_cast<uint16_t>(number), &parsed))
+            {
+                device.address = parsed;
+            }
+        }
+        const char* beacon = settings_file_get(&file, section, "beacon");
+        device.beacon = beacon != nullptr ? beacon : "";
         devices->push_back(device);
     }
     return true;
@@ -470,6 +591,27 @@ bool net_trust_save(const NetTrust* trust, const char* path)
         settings_file_set(&file, section.c_str(), "granted", net_caps_name(device->granted).c_str());
         settings_file_set(&file, section.c_str(), "signed", device->signed_build ? "true" : "false");
         settings_file_set(&file, section.c_str(), "paired", device->paired.c_str());
+        if (device->address.port != 0)
+        {
+            // net_address_to_text writes "a.b.c.d:port" or "[ipv6%scope]:port":
+            // the last ':' is the port's in both; the rest reads back with
+            // net_address_from_text (the same keys piccoletto's hosts.cfg had).
+            char address[96];
+            net_address_to_text(device->address, address, sizeof(address));
+            char* colon = std::strrchr(address, ':');
+            if (colon != nullptr)
+            {
+                *colon = '\0';
+            }
+            char port[8];
+            std::snprintf(port, sizeof(port), "%u", static_cast<unsigned>(device->address.port));
+            settings_file_set(&file, section.c_str(), "address", address);
+            settings_file_set(&file, section.c_str(), "port", port);
+        }
+        if (!device->beacon.empty())
+        {
+            settings_file_set(&file, section.c_str(), "beacon", device->beacon.c_str());
+        }
     }
     bool saved = settings_file_save(&file, path, "Paired devices (a device is its key; the name is only shown)");
     trust_generation.fetch_add(1);
@@ -532,5 +674,40 @@ bool net_trust_merge_old_hosts(NetTrust* trust, const char* path, const char* ol
         host_log(LogLevel::warning, "Network: merged %s but couldn't rename it", old_hosts_path);
     }
     host_log(LogLevel::info, "Network: %s merged into %s", old_hosts_path, path);
+    return true;
+}
+
+bool net_trust_merge_old_hosts_file(const char* path, const char* old_hosts_path)
+{
+    NetTrust trust;
+    bool merged = false;
+    net_trust_file_lock();
+    // A list that is there but unreadable is not an empty one: merging into
+    // it would save over every pairing. The merge waits for a start where the
+    // file reads.
+    if (net_trust_load(&trust, path))
+    {
+        merged = net_trust_merge_old_hosts(&trust, path, old_hosts_path);
+    }
+    else
+    {
+        host_log(LogLevel::warning, "Network: %s is unreadable; the old hosts list waits", path);
+    }
+    net_trust_file_unlock();
+    return merged;
+}
+
+bool net_open_identity(const char* settings_dir, NetKeypair* identity, std::string* devices_path)
+{
+    std::string dir = settings_dir;
+    std::string identity_path = dir + "/" + NET_IDENTITY_FILE;
+    if (!net_identity_load_or_create(identity_path.c_str(), identity))
+    {
+        host_log(LogLevel::error, "Network: no identity at %s", identity_path.c_str());
+        return false;
+    }
+    *devices_path = dir + "/" + NET_DEVICES_FILE;
+    std::string old_hosts = dir + "/" + NET_OLD_HOSTS_FILE;
+    net_trust_merge_old_hosts_file(devices_path->c_str(), old_hosts.c_str());
     return true;
 }

@@ -54,6 +54,93 @@ static void peer_fail(NetSession* session, uint32_t index, const char* why)
     net_host_disconnect(&session->host, index);
 }
 
+static bool is_loopback(const NetAddress* address)
+{
+    static const uint8_t V4_MAPPED[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+    static const uint8_t V6_LOOPBACK[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+    if (std::memcmp(address->ip, V4_MAPPED, sizeof(V4_MAPPED)) == 0)
+    {
+        return address->ip[12] == 127;
+    }
+    return std::memcmp(address->ip, V6_LOOPBACK, sizeof(V6_LOOPBACK)) == 0;
+}
+
+static bool is_unset(const NetAddress* address)
+{
+    static const uint8_t ZERO[16] = {};
+    return std::memcmp(address->ip, ZERO, sizeof(ZERO)) == 0;
+}
+
+// Counts a new connection from `address`; false when that address is over
+// NET_SESSION_ATTEMPTS_PER_ADDRESS in the window. The oldest entry makes room.
+static bool count_attempt(NetSession* session, const NetAddress* address, double now)
+{
+    NetSessionAttempts* entry = nullptr;
+    NetSessionAttempts* unused = nullptr;
+    NetSessionAttempts* oldest = nullptr;
+    for (uint32_t i = 0; i < NET_SESSION_RECENT_ADDRESSES && entry == nullptr; i++)
+    {
+        NetSessionAttempts* candidate = &session->recent[i];
+        if (candidate->count == 0)
+        {
+            unused = unused == nullptr ? candidate : unused;
+        }
+        else if (std::memcmp(candidate->ip, address->ip, sizeof(candidate->ip)) == 0)
+        {
+            entry = candidate;
+        }
+        else if (oldest == nullptr || candidate->window_start < oldest->window_start)
+        {
+            oldest = candidate;
+        }
+    }
+    if (entry == nullptr)
+    {
+        entry = unused != nullptr ? unused : oldest;
+        entry->count = 0;
+    }
+    if (entry->count == 0 || now - entry->window_start > NET_SESSION_ATTEMPT_WINDOW_SECONDS)
+    {
+        std::memcpy(entry->ip, address->ip, sizeof(entry->ip));
+        entry->window_start = now;
+        entry->count = 0;
+    }
+    entry->count++;
+    return entry->count <= NET_SESSION_ATTEMPTS_PER_ADDRESS;
+}
+
+// A connection someone made to us, within the per-address limits? (Ours to
+// others, loopback unless a test asks, and WebRTC peers are not limited.)
+static bool within_address_limits(NetSession* session, uint32_t index, const NetAddress* address, double now,
+                                  const char** why)
+{
+    if (is_unset(address) || (is_loopback(address) && !session->limit_loopback))
+    {
+        return true;
+    }
+    if (!count_attempt(session, address, now))
+    {
+        *why = "too many connections from one address";
+        return false;
+    }
+    uint32_t handshaking = 0;
+    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+    {
+        const NetSessionPeer* other = &session->peers[i];
+        if (i != index && other->connected && !other->initiator && other->link.state == NetLinkState::handshaking &&
+            std::memcmp(other->address.ip, address->ip, sizeof(address->ip)) == 0)
+        {
+            handshaking++;
+        }
+    }
+    if (handshaking >= NET_SESSION_HANDSHAKES_PER_ADDRESS)
+    {
+        *why = "too many handshakes from one address";
+        return false;
+    }
+    return true;
+}
+
 static void on_connected(NetSession* session, const NetEvent* net)
 {
     NetSessionPeer* peer = peer_get(session, net->peer);
@@ -66,7 +153,14 @@ static void on_connected(NetSession* session, const NetEvent* net)
     peer->connected = true;
     peer->initiator = initiator;
     peer->connected_at = net_seconds();
+    peer->address = net->address;
     net_link_init(&peer->link, initiator ? NetNoiseRole::initiator : NetNoiseRole::responder, &session->identity);
+    const char* why = nullptr;
+    if (!initiator && !within_address_limits(session, net->peer, &net->address, peer->connected_at, &why))
+    {
+        peer_fail(session, net->peer, why);
+        return;
+    }
     if (initiator)
     {
         size_t size = 0;
