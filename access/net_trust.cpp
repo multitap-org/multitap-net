@@ -309,14 +309,19 @@ static std::string clean_name(const char* name)
 static std::string today()
 {
     std::time_t now = std::time(nullptr);
-    // std::localtime isn't thread-safe; callers hold the trust file lock
-    // (net_access / net_client edit under it), which keeps them from each
-    // other, not from other users of localtime in the process.
-    std::tm* local = std::localtime(&now);
+    // The reentrant forms (review 2026-11-29, access A11): this runs on the
+    // NetService and client threads, and std::localtime shares one buffer
+    // with every other caller in the process.
+    std::tm local = {};
+#if defined(_WIN32)
+    bool ok = localtime_s(&local, &now) == 0;
+#else
+    bool ok = localtime_r(&now, &local) != nullptr;
+#endif
     char text[16] = "";
-    if (local != nullptr)
+    if (ok)
     {
-        std::strftime(text, sizeof(text), "%Y-%m-%d", local);
+        std::strftime(text, sizeof(text), "%Y-%m-%d", &local);
     }
     return text;
 }
