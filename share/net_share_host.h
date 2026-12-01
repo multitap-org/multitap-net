@@ -41,6 +41,12 @@
 constexpr size_t   NET_SHARE_HOST_PENDING = 128 * 1024;   // bytes in flight past which chunks wait
 constexpr uint32_t NET_SHARE_HOST_MAX_COPIES = 4;         // devices copying at once (each its own engine)
 
+// A copy where nothing moves ends `timed_out` (net_share_engine.h) after
+// NET_SHARE_IDLE_TIMEOUT plus this on the host: the device, when it's still
+// there, times out first and tells it (it reports TIMED OUT); this frees the
+// engine of one that went quiet.
+constexpr double NET_SHARE_HOST_IDLE_GRACE = 10.0;   // seconds
+
 // Requests a peer may have waiting for the worker (queued, running, or done and
 // not yet sent), and all peers together. Over either, the request is answered
 // at once with `busy` (list_result / get_ready / put_ready: the device asks

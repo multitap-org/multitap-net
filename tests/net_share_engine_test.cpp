@@ -5,7 +5,10 @@
 // nothing is sent while the transport says no; a copy cancelled halfway
 // resumes from its part file; a byte changed on the way is caught by the hash
 // (the part thrown away, nothing put in place); a file shorter than announced
-// fails the sender; chunks out of order are refused; empty files copy.
+// fails the sender; chunks out of order are refused; empty files copy; a
+// copy where nothing moves for the idle limit ends `timed_out` on the side
+// that counts it, which then cancels the other (and anything moving restarts
+// the count).
 //
 // Usage: multitap_net_share_engine_test <scratch folder>
 // Exit code 0 = all checks passed. Each failure is printed.
@@ -419,6 +422,72 @@ int main(int argc, char** argv)
         NetShareProgress b;
         net_share_engine_progress(&receiver, &b);
         check(b.finished && b.status == NetShareStatus::failed, "and the copy fails");
+        clear_both(&sender, &receiver);
+        net_share_discard_put(part.c_str());
+    }
+
+    // Nothing moves (the sender is held back): the receiver times out.
+    {
+        std::string source = local + "/stall.bin";
+        make_file(&source, 100000, 6);
+        Wire wire;
+        Run run;
+        check(begin_copy(&folders, &sender, &receiver, 10, &source, 100000, "games/stall.bin", 0, &target, &part,
+                         &offset),
+              "stalled copy begins");
+        pump(&sender, &receiver, &wire, &run, true, 1);   // one chunk through
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));   // the receiver's worker writes it
+        check(!net_share_engine_check_idle(&receiver, 1000.0, NET_SHARE_IDLE_TIMEOUT), "the count starts");
+        check(!net_share_engine_check_idle(&receiver, 1000.0 + NET_SHARE_IDLE_TIMEOUT - 1.0, NET_SHARE_IDLE_TIMEOUT),
+              "not timed out before the limit");
+        pump(&sender, &receiver, &wire, &run, true, 1);   // something moves: the count starts again
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        double moved_at = 1000.0 + NET_SHARE_IDLE_TIMEOUT - 1.0;
+        check(!net_share_engine_check_idle(&receiver, moved_at, NET_SHARE_IDLE_TIMEOUT), "a chunk restarts the count");
+        check(!net_share_engine_check_idle(&receiver, moved_at + NET_SHARE_IDLE_TIMEOUT - 1.0, NET_SHARE_IDLE_TIMEOUT),
+              "counted from the last chunk");
+        check(net_share_engine_check_idle(&receiver, moved_at + NET_SHARE_IDLE_TIMEOUT, NET_SHARE_IDLE_TIMEOUT),
+              "nothing moved for the limit: timed out");
+        check(!net_share_engine_check_idle(&receiver, moved_at + 2 * NET_SHARE_IDLE_TIMEOUT, NET_SHARE_IDLE_TIMEOUT),
+              "only once");
+        NetShareProgress b;
+        net_share_engine_progress(&receiver, &b);
+        check(b.finished && b.status == NetShareStatus::timed_out, "the receiver's copy ends timed_out");
+        uint8_t out[NET_LINK_MAX_PAYLOAD];
+        size_t size = 0;
+        bool told = false;
+        while ((size = net_share_engine_take(&receiver, true, out, sizeof(out))) > 0)
+        {
+            told = told || out[0] == static_cast<uint8_t>(NetShareMessage::cancel);
+            check(out[0] != static_cast<uint8_t>(NetShareMessage::result), "no result after a timeout");
+        }
+        check(told, "the receiver tells the sender with a cancel");
+        net_share_engine_cancel(&sender);
+        clear_both(&sender, &receiver);
+        check(host_fs_exists(part.c_str()) && !host_fs_exists(target.c_str()), "timed out: part kept to resume");
+        net_share_discard_put(part.c_str());
+    }
+
+    // The receiver goes quiet: the sender times out and cancels.
+    {
+        std::string source = local + "/quiet.bin";
+        make_file(&source, 100000, 7);
+        Wire wire;
+        Run run;
+        check(begin_copy(&folders, &sender, &receiver, 11, &source, 100000, "games/quiet.bin", 0, &target, &part,
+                         &offset),
+              "quiet copy begins");
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));   // the sender's worker reads the file
+        check(!net_share_engine_check_idle(&sender, 50.0, NET_SHARE_IDLE_TIMEOUT), "sender: the count starts");
+        check(net_share_engine_check_idle(&sender, 50.0 + NET_SHARE_IDLE_TIMEOUT, NET_SHARE_IDLE_TIMEOUT),
+              "sender: timed out");
+        uint8_t out[NET_LINK_MAX_PAYLOAD];
+        size_t size = net_share_engine_take(&sender, true, out, sizeof(out));
+        check(size > 0 && out[0] == static_cast<uint8_t>(NetShareMessage::cancel), "the sender cancels");
+        NetShareProgress a;
+        net_share_engine_progress(&sender, &a);
+        check(a.finished && a.status == NetShareStatus::timed_out, "the sender's copy ends timed_out");
+        net_share_engine_cancel(&receiver);
         clear_both(&sender, &receiver);
         net_share_discard_put(part.c_str());
     }

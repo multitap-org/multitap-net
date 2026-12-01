@@ -411,6 +411,11 @@ size_t net_share_client_take(NetShareClient* client, bool may_send, uint8_t* out
     {
         return 0;
     }
+    if (net_share_engine_check_idle(&client->engine, net_seconds(), NET_SHARE_IDLE_TIMEOUT))
+    {
+        host_log(LogLevel::warning, "Network: share: %s stalled for %.0f s, stopped (timed out)",
+                 client->current.remote.c_str(), NET_SHARE_IDLE_TIMEOUT);
+    }
     size_t size = net_share_engine_take(&client->engine, may_send, out, capacity);
     if (size > 0)
     {
