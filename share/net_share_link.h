@@ -54,7 +54,9 @@ enum class NetShareLinkState : uint8_t
 struct NetShareLinkStatus
 {
     NetShareLinkState state = NetShareLinkState::off;
-    NetClientRefusal  refusal = NetClientRefusal::none;   // why the last try ended
+    // Why the last try (or connection) ended: not_paired too when the host
+    // unpaired us while connected (it stays after the connection closes).
+    NetClientRefusal  refusal = NetClientRefusal::none;
     NetCaps           caps = 0;            // ready: what the host lets us use there
     std::string       host_name;           // ready, or code_needed: the host's name
     NetAppKind     host_kind = NetAppKind::piccolo;
@@ -89,6 +91,9 @@ struct NetShareLink
     // A close is polite (ENet sends what's queued first): a connect asked
     // meanwhile waits until the old connection is gone.
     bool        closing = false;
+    // The host unpaired us on this connection: the `closed` that follows keeps
+    // refusal not_paired (cleared when the next connect starts).
+    bool        unpaired_by_host = false;
     bool        connect_pending = false;
     NetAddress  connect_address;
     bool        connect_pair = false;   // the pending LAN connect may pair

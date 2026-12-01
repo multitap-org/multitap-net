@@ -13,6 +13,7 @@
 
 #include "net_access.h"
 #include "net_client.h"
+#include "net_share_link.h"
 #include "net_trust.h"
 #include "host_fs.h"
 
@@ -1113,6 +1114,74 @@ static void test_waiting_limits(const char* folder)
     delete loop;
 }
 
+// Polls the host (as its frontend would) for `milliseconds`, or until the
+// link's status says `state`.
+static void link_pump_until(NetAccess* host, NetShareLink* link, NetShareLinkState state, int milliseconds,
+                            NetShareLinkStatus* status)
+{
+    for (int i = 0; i < milliseconds / 10; i++)
+    {
+        NetAccessEvent event;
+        while (net_access_poll(host, &event))
+        {
+        }
+        net_share_link_status(link, status);
+        if (status->state == state)
+        {
+            return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+}
+
+// The host unpairs a connected link (review n7): the link's refusal is
+// not_paired after the connection closes, not "connection".
+static void test_link_unpaired(const char* folder)
+{
+    std::string host_trust = std::string(folder) + "/link_host_devices.cfg";
+    std::string client_trust = std::string(folder) + "/link_client_devices.cfg";
+    std::remove(host_trust.c_str());
+    std::remove(client_trust.c_str());
+    NetKeypair host_key;
+    NetKeypair client_key;
+    net_keypair_generate(&host_key);
+    net_keypair_generate(&client_key);
+    // Paired already, both ways.
+    NetTrust trust;
+    net_trust_add(&trust, client_key.public_key, "LINK CLIENT");
+    trust.devices[0].grants = NET_CAP_SHARE;
+    check(net_trust_save(&trust, host_trust.c_str()), "link: host list written");
+    trust.devices.clear();
+    net_trust_add(&trust, host_key.public_key, "LINK HOST");
+    check(net_trust_save(&trust, client_trust.c_str()), "link: client list written");
+
+    NetDeviceInfo host_info = make_info("LINK HOST", NetAppKind::piccolo, NET_CAPS_ALL, NET_CAPS_ALL);
+    NetDeviceInfo client_info = make_info("LINK CLIENT", NetAppKind::piccolo, NET_CAPS_ALL, NET_CAPS_ALL);
+    NetAccess* host = new NetAccess();
+    NetShareLink* link = new NetShareLink();
+    check(net_access_create(host, 0, &host_info, &host_key, host_trust.c_str()), "link: host created");
+    check(net_share_link_start(link, &client_key, &client_info, client_trust.c_str()), "link: started");
+    NetAddress address;
+    net_address_from_text("127.0.0.1", net_host_port(&host->session.host), &address);
+    NetShareLinkStatus status;
+    check(net_share_link_connect(link, address, false), "link: connect asked");
+    link_pump_until(host, link, NetShareLinkState::ready, 3000, &status);
+    check(status.state == NetShareLinkState::ready, "link: connected to the paired host");
+
+    net_access_remove_device(host, 0);
+    link_pump_until(host, link, NetShareLinkState::idle, 3000, &status);
+    check(status.state == NetShareLinkState::idle && status.refusal == NetClientRefusal::not_paired,
+          "link: unpaired by the host while connected: not_paired, kept over the close");
+    check(status.paired.empty(), "link: and the host is gone from our list");
+    link_pump_until(host, link, NetShareLinkState::off, 300, &status);
+    check(status.refusal == NetClientRefusal::not_paired, "link: still not_paired later");
+
+    net_share_link_stop(link);
+    net_access_destroy(host);
+    delete link;
+    delete host;
+}
+
 int main(int argc, char** argv)
 {
     test_caps();
@@ -1129,6 +1198,7 @@ int main(int argc, char** argv)
         test_unreadable_trust(argv[1]);
         test_pairing(argv[1]);
         test_waiting_limits(argv[1]);
+        test_link_unpaired(argv[1]);
     }
     else
     {

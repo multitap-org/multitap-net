@@ -123,12 +123,28 @@ static void poll_client(NetShareLink* link)
             link->code_needed = true;
             link->code_retry = event.retry;
             break;
+        case NetClientEventType::unpaired:
+            // The host forgot us (the client dropped it from our list too);
+            // its `closed` follows and must not turn this into a plain
+            // "couldn't connect" (review n7): the user has to pair again.
+            link->unpaired_by_host = true;
+            link->refusal = NetClientRefusal::not_paired;
+            host_log(LogLevel::info, "Network: share: %s unpaired us", link->client.host.name);
+            break;
         case NetClientEventType::refused:
         case NetClientEventType::closed:
             net_share_client_disconnected(&link->share);
             link->state = NetShareLinkState::idle;
             link->code_needed = false;
-            if (link->closing)
+            if (link->unpaired_by_host)
+            {
+                // Even if we were closing at the same time: being forgotten
+                // is the news the user needs.
+                link->unpaired_by_host = false;
+                link->closing = false;
+                link->refusal = NetClientRefusal::not_paired;
+            }
+            else if (link->closing)
             {
                 link->closing = false;   // ours: not a failure
                 link->refusal = NetClientRefusal::none;
@@ -151,6 +167,7 @@ static void poll_client(NetShareLink* link)
     {
         link->connect_pending = false;
         link->closing = false;
+        link->unpaired_by_host = false;
         link->code_needed = false;
         link->code_retry = false;
         bool started = false;
