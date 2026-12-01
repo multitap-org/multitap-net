@@ -150,6 +150,75 @@ bool net_app_kind_parse(const char* name, NetAppKind* kind)
     return false;
 }
 
+// The words on the pairing page (Andrés, 2026-11-25): STREAM shows as REMOTE
+// PLAY, SHARE as FILE TRANSFER.
+static constexpr const char* CAP_LABELS[NET_CAP_COUNT] = {"GAMEPAD", "REMOTE PLAY", "SETTINGS", "FILE TRANSFER"};
+static constexpr const char* KIND_LABELS[NET_APP_KIND_COUNT] = {"PICCOLO", "PICCOLETTO", "PICCOLINO"};
+
+NetCaps net_app_kind_offers(NetAppKind kind)
+{
+    switch (kind)
+    {
+    case NetAppKind::piccolo:
+        return NET_CAPS_ALL;
+    case NetAppKind::piccoletto:
+        return 0;
+    case NetAppKind::piccolino:
+        return NET_CAP_SHARE | NET_CAP_SETTINGS;
+    }
+    return 0;
+}
+
+NetCaps net_app_kind_uses(NetAppKind kind)
+{
+    switch (kind)
+    {
+    case NetAppKind::piccolo:
+        return NET_CAP_SHARE | NET_CAP_SETTINGS;
+    case NetAppKind::piccoletto:
+        return NET_CAP_GAMEPAD | NET_CAP_STREAM | NET_CAP_SETTINGS;
+    case NetAppKind::piccolino:
+        return 0;
+    }
+    return 0;
+}
+
+const char* net_app_kind_label(NetAppKind kind)
+{
+    uint32_t index = static_cast<uint32_t>(kind);
+    return index < NET_APP_KIND_COUNT ? KIND_LABELS[index] : KIND_LABELS[0];
+}
+
+const char* net_cap_label(NetCaps cap)
+{
+    for (uint32_t i = 0; i < NET_CAP_COUNT; i++)
+    {
+        if (cap == (1u << i))
+        {
+            return CAP_LABELS[i];
+        }
+    }
+    return "-";
+}
+
+std::string net_caps_label(NetCaps caps)
+{
+    std::string out;
+    for (uint32_t i = 0; i < NET_CAP_COUNT; i++)
+    {
+        if ((caps & (1u << i)) == 0)
+        {
+            continue;
+        }
+        if (!out.empty())
+        {
+            out += ", ";
+        }
+        out += CAP_LABELS[i];
+    }
+    return out.empty() ? std::string("-") : out;
+}
+
 // --- hex --------------------------------------------------------------------
 
 static int32_t hex_value(char c)

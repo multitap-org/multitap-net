@@ -1209,10 +1209,33 @@ static void test_refusal_keys()
           "Andrés's words for not_paired and wrong_code");
 }
 
+// What each kind offers and uses, and the English words (review n19).
+static void test_kind_tables()
+{
+    check(net_app_kind_offers(NetAppKind::piccolo) == NET_CAPS_ALL &&
+              net_app_kind_uses(NetAppKind::piccolo) == (NET_CAP_SHARE | NET_CAP_SETTINGS),
+          "piccolo offers everything, uses FILE TRANSFER and SETTINGS");
+    check(net_app_kind_offers(NetAppKind::piccoletto) == 0 &&
+              net_app_kind_uses(NetAppKind::piccoletto) == (NET_CAP_GAMEPAD | NET_CAP_STREAM | NET_CAP_SETTINGS),
+          "piccoletto offers nothing, uses GAMEPAD, REMOTE PLAY and SETTINGS");
+    check(net_app_kind_offers(NetAppKind::piccolino) == (NET_CAP_SHARE | NET_CAP_SETTINGS) &&
+              net_app_kind_uses(NetAppKind::piccolino) == 0,
+          "piccolino offers FILE TRANSFER and SETTINGS, uses nothing");
+    check(std::strcmp(net_app_kind_label(NetAppKind::piccoletto), "PICCOLETTO") == 0, "kind label");
+    check(std::strcmp(net_cap_label(NET_CAP_STREAM), "REMOTE PLAY") == 0 &&
+              std::strcmp(net_cap_label(NET_CAP_SHARE), "FILE TRANSFER") == 0 &&
+              std::strcmp(net_cap_label(NET_CAP_GAMEPAD | NET_CAP_STREAM), "-") == 0,
+          "one capability's label; more than one bit is none");
+    check(net_caps_label(NET_CAP_GAMEPAD | NET_CAP_STREAM | NET_CAP_SETTINGS) == "GAMEPAD, REMOTE PLAY, SETTINGS" &&
+              net_caps_label(0) == "-",
+          "a set's label in bit order, '-' for none");
+}
+
 int main(int argc, char** argv)
 {
     test_caps();
     test_refusal_keys();
+    test_kind_tables();
     if (!net_init())
     {
         std::printf("FAIL net_init\n");

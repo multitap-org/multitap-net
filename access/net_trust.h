@@ -66,6 +66,23 @@ constexpr uint32_t NET_APP_KIND_COUNT = 3;
 const char* net_app_kind_name(NetAppKind kind);   // "piccolo", "piccoletto", "piccolino"
 bool net_app_kind_parse(const char* name, NetAppKind* kind);
 
+// What a kind of device offers and uses (docs/pairing.md, "by its library
+// kind"): a device's own word is only known while it's connected, so lists
+// and the hello show what its kind serves and can use. piccolo offers
+// everything and uses FILE TRANSFER and SETTINGS; piccoletto offers nothing
+// and uses GAMEPAD, REMOTE PLAY and SETTINGS; piccolino offers FILE TRANSFER
+// and SETTINGS and uses nothing.
+NetCaps net_app_kind_offers(NetAppKind kind);
+NetCaps net_app_kind_uses(NetAppKind kind);
+
+// English words as the screens show them, for logs and for an app without
+// translations (piccolo shows its own translated labels): "PICCOLO";
+// "GAMEPAD", "REMOTE PLAY", "SETTINGS", "FILE TRANSFER" (one bit; "-" for
+// anything else); a set as "GAMEPAD, REMOTE PLAY" in bit order, "-" for none.
+const char* net_app_kind_label(NetAppKind kind);
+const char* net_cap_label(NetCaps cap);
+std::string net_caps_label(NetCaps caps);
+
 struct NetTrustedDevice
 {
     uint8_t       key[NET_KEY_SIZE] = {};
