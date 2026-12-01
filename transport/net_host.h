@@ -184,6 +184,12 @@ uint16_t net_host_port(const NetHost* host);
 // is queued too. Never blocks.
 bool net_host_poll(NetHost* host, NetEvent* event);
 
+// For a thread that polls on its own (net_share_link): waits until a datagram
+// arrives on the host's socket or `milliseconds` pass, whichever is first.
+// Without a socket (the browser) it only sleeps. WebRTC peers don't wake it:
+// their packets come through libdatachannel's threads.
+void net_host_wait(NetHost* host, uint32_t milliseconds);
+
 // Client: ask every listener on the LAN (IPv4 broadcast to 255.255.255.255:`port`),
 // or one address. Replies come back as `discovered` events.
 bool net_host_discover(NetHost* host, uint16_t port);

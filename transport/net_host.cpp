@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <random>
+#include <thread>
 
 #include <enet.h>
 
@@ -448,6 +449,17 @@ bool net_host_poll(NetHost* host, NetEvent* event)
         return net_host_poll_rtc(host, event);
     }
     return true;
+}
+
+void net_host_wait(NetHost* host, uint32_t milliseconds)
+{
+    if (host->enet == nullptr)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
+        return;
+    }
+    enet_uint32 condition = ENET_SOCKET_WAIT_RECEIVE | ENET_SOCKET_WAIT_INTERRUPT;
+    enet_socket_wait(host->enet->socket, &condition, milliseconds);
 }
 
 // --- discovery requests -----------------------------------------------------
