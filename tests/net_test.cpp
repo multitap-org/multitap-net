@@ -599,6 +599,93 @@ static void test_session()
     delete loop;
 }
 
+// Pumps `listener` and `raw` for `milliseconds`; counts raw's connected and
+// disconnected events.
+static void raw_pump(NetSession* listener, NetHost* raw, int milliseconds, uint32_t* connected, uint32_t* closed)
+{
+    for (int i = 0; i < milliseconds / 10; i++)
+    {
+        NetSessionEvent session_event;
+        while (net_session_poll(listener, &session_event))
+        {
+        }
+        NetEvent event;
+        while (net_host_poll(raw, &event))
+        {
+            if (event.type == NetEventType::connected)
+            {
+                (*connected)++;
+            }
+            else if (event.type == NetEventType::disconnected)
+            {
+                (*closed)++;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+}
+
+// The per-address limits (pending table, per-address-limit): one address
+// holds at most NET_SESSION_HANDSHAKES_PER_ADDRESS handshakes at once, and
+// makes at most NET_SESSION_ATTEMPTS_PER_ADDRESS connections per window.
+static void test_address_limits()
+{
+    NetSession* listener = new NetSession();
+    NetKeypair key;
+    net_keypair_generate(&key);
+    listener->handshake_seconds = 3.0;
+    listener->limit_loopback = true;   // (loopback is exempt otherwise)
+    check(net_session_create_listener(listener, 0, "limits test", &key), "limits: listener");
+    NetAddress address;
+    net_address_from_text("127.0.0.1", net_host_port(&listener->host), &address);
+    NetHost raw;
+    net_host_create_client(&raw);
+
+    // Handshakes that never finish, one more than the limit: the last one is
+    // closed at once, the others wait for the handshake deadline.
+    uint32_t connected = 0;
+    uint32_t closed = 0;
+    for (uint32_t i = 0; i < NET_SESSION_HANDSHAKES_PER_ADDRESS + 1; i++)
+    {
+        uint32_t peer = NET_NO_PEER;
+        net_host_connect(&raw, address, &peer);
+        raw_pump(listener, &raw, 100, &connected, &closed);
+    }
+    raw_pump(listener, &raw, 500, &connected, &closed);
+    check(connected == NET_SESSION_HANDSHAKES_PER_ADDRESS + 1 && closed == 1,
+          "limits: one handshake over the limit from one address is closed at once");
+    raw_pump(listener, &raw, 3500, &connected, &closed);
+    check(closed == NET_SESSION_HANDSHAKES_PER_ADDRESS + 1, "limits: the others at the handshake deadline");
+
+    // One at a time up to the attempts limit (5 used above): the one after
+    // is closed at once.
+    uint32_t attempts = NET_SESSION_HANDSHAKES_PER_ADDRESS + 1;
+    bool early = false;
+    while (attempts < NET_SESSION_ATTEMPTS_PER_ADDRESS + 1)
+    {
+        uint32_t peer = NET_NO_PEER;
+        net_host_connect(&raw, address, &peer);
+        attempts++;
+        uint32_t before = closed;
+        raw_pump(listener, &raw, 200, &connected, &closed);
+        early = closed > before;
+        if (!early)
+        {
+            net_host_disconnect(&raw, peer);
+            raw_pump(listener, &raw, 100, &connected, &closed);
+        }
+        else if (attempts <= NET_SESSION_ATTEMPTS_PER_ADDRESS)
+        {
+            check(false, "limits: a connection within the attempts limit was closed early");
+        }
+    }
+    check(early, "limits: the connection over the attempts limit is closed at once");
+
+    net_host_destroy(&raw);
+    net_session_destroy(listener);
+    delete listener;
+}
+
 int main()
 {
     test_discovery_packets();
@@ -610,6 +697,7 @@ int main()
     test_loopback();
     test_ipv6();
     test_session();
+    test_address_limits();
     net_shutdown();
     if (g_failures == 0)
     {
