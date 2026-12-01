@@ -58,6 +58,7 @@ struct NetShareLinkStatus
     std::vector<NetShareLinkFound> found;   // devices on the LAN, in the order they first answered
     std::vector<std::string> paired;        // the devices we paired with (net_share_link_connect_paired's index)
     std::vector<NetTrustedDevice> paired_devices;   // the same, whole records (both directions)
+    bool              trust_readable = true;  // the paired-devices file read (false: `paired` may be missing some; it is not saved over)
     std::vector<uint8_t>     paired_online; // per `paired`: on the beacon now (1) or not (0); empty = unknown
     bool              newly_paired = false;   // ready: paired on this connection (the DONE screen's ticks follow)
     int32_t           device = -1;            // ready: the host's index in `paired`

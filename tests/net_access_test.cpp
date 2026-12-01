@@ -496,6 +496,35 @@ static void test_unreadable_trust(const char* folder)
     delete client;
 }
 
+// The share link says when its paired-devices file couldn't be read (review
+// n14): PAIR can tell the user with networking off, when there is no NetAccess.
+static void test_link_trust_unreadable(const char* folder)
+{
+    std::string path = std::string(folder) + "/link_unreadable_devices.cfg";
+    std::remove(path.c_str());
+    remove_folder(path.c_str());
+    NetKeypair key;
+    net_keypair_generate(&key);
+    NetDeviceInfo info = make_info("LINK", NetAppKind::piccolo, NET_CAPS_ALL, NET_CAPS_ALL);
+    NetShareLinkStatus status;
+
+    NetShareLink* link = new NetShareLink();
+    check(net_share_link_start(link, &key, &info, path.c_str()), "trust status: link started");
+    net_share_link_status(link, &status);
+    check(status.trust_readable, "trust status: a missing file reads (an empty list)");
+    net_share_link_stop(link);
+    delete link;
+
+    check(host_fs_make_directories(path.c_str()), "trust status: the file is something unreadable");
+    link = new NetShareLink();
+    check(net_share_link_start(link, &key, &info, path.c_str()), "trust status: link started again");
+    net_share_link_status(link, &status);
+    check(!status.trust_readable, "trust status: an unreadable file is said");
+    net_share_link_stop(link);
+    delete link;
+    remove_folder(path.c_str());
+}
+
 // net_open_identity (review n12): the identity made once and found again, the
 // old hosts list merged into the paired list, never into an unreadable one.
 static void test_open_identity(const char* folder)
@@ -1552,6 +1581,7 @@ int main(int argc, char** argv)
         test_pairing(argv[1]);
         test_waiting_limits(argv[1]);
         test_link_unpaired(argv[1]);
+        test_link_trust_unreadable(argv[1]);
         test_unpair_when_reachable(argv[1]);
     }
     else
