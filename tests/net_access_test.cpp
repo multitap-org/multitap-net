@@ -1478,6 +1478,14 @@ static void test_link_events(const char* folder)
               std::memcmp(events[0].host_key, host_key.public_key, NET_KEY_SIZE) == 0,
           "events: ready, newly paired, with the host's key");
 
+    // The host changes what we may use: caps comes through too (a finished
+    // pair follows it, net_pair_try_take).
+    net_access_set_grants(host.access, 0, NET_CAP_SHARE);
+    events.clear();
+    link_events_pump(&host, link, &events, 1, 3000);
+    check(events.size() == 1 && events[0].type == NetClientEventType::caps && events[0].caps == NET_CAP_SHARE,
+          "events: caps, when the host changes the grants");
+
     // Our own close: nothing.
     events.clear();
     net_share_link_disconnect(link);

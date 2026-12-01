@@ -113,7 +113,7 @@ struct NetShareLink
     NetShareLinkState state = NetShareLinkState::off;
     NetClientRefusal  refusal = NetClientRefusal::none;
 
-    // The current connection's code_needed, ready, refused and closed, for
+    // The current connection's code_needed, ready, caps, refused and closed, for
     // net_share_link_take_events (at most NET_SHARE_LINK_EVENTS_MAX: the
     // oldest goes first; cleared by each connect).
     std::vector<NetClientEvent> events;
@@ -157,7 +157,7 @@ bool net_share_link_connect_paired(NetShareLink* link, uint32_t device);
 bool net_share_link_pair_beacon(NetShareLink* link, const char* code);
 void net_share_link_disconnect(NetShareLink* link);
 // The connection's events that pairing follows, since the last call (moved
-// into `events`, in order): code_needed, ready, refused and closed, with the
+// into `events`, in order): code_needed, ready, caps, refused and closed, with the
 // host, its key and the refusal as the client gave them (`data` is never
 // set). So a frontend learns how a try ended from the event, not by polling
 // `state` (a refusal within one frame was missed that way: review u33). Only

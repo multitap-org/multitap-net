@@ -196,6 +196,10 @@ const char* net_pair_try_notice_key(const NetPairTry* t);
 // The showing side's: "net_pair_timed_out", "net_refused_wrong_code" (too
 // many wrong), "net_pair_failed".
 const char* net_pair_offer_notice_key(const NetPairOffer* o);
+// The same for a notice already taken out of either side (a gone code's
+// words without a NetPairOffer at hand): `refusal` matters only for refused.
+const char* net_pair_notice_key(NetPairNotice notice, NetClientRefusal refusal);
+const char* net_pair_notice_english(NetPairNotice notice, NetClientRefusal refusal);
 // The English words of those keys (logs, an app without a table).
 const char* net_pair_try_notice_english(const NetPairTry* t);
 const char* net_pair_offer_notice_english(const NetPairOffer* o);

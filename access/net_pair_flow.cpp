@@ -462,6 +462,16 @@ static const char* notice_english(NetPairNotice notice, NetClientRefusal refusal
     return "PAIRING FAILED";
 }
 
+const char* net_pair_notice_key(NetPairNotice notice, NetClientRefusal refusal)
+{
+    return notice_key(notice, refusal);
+}
+
+const char* net_pair_notice_english(NetPairNotice notice, NetClientRefusal refusal)
+{
+    return notice_english(notice, refusal);
+}
+
 const char* net_pair_try_notice_key(const NetPairTry* t)
 {
     return notice_key(t->notice, t->refusal);

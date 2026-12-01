@@ -40,13 +40,15 @@ static void keep_event(NetShareLink* link, const NetClientEvent* event)
 }
 
 // With the lock held: is `event` one net_share_link_take_events hands over?
-// Pairing's four, of the connection asked for: while we close one (a new
-// connect, disconnect) its events are no one's, except the host unpairing us
-// (the news the user needs).
+// Pairing's four and `caps` (the host changing what we may use, which a
+// finished pair follows), of the connection asked for: while we close one (a
+// new connect, disconnect) its events are no one's, except the host
+// unpairing us (the news the user needs).
 static bool event_kept(const NetShareLink* link, const NetClientEvent* event)
 {
     bool pairing = event->type == NetClientEventType::code_needed || event->type == NetClientEventType::ready ||
-                   event->type == NetClientEventType::refused || event->type == NetClientEventType::closed;
+                   event->type == NetClientEventType::refused || event->type == NetClientEventType::closed ||
+                   event->type == NetClientEventType::caps;
     return pairing && (!link->closing || link->unpaired_by_host);
 }
 
