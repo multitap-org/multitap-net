@@ -41,6 +41,18 @@ constexpr uint32_t NET_SHARE_RING_SLOTS = 16;
 constexpr uint64_t NET_SHARE_WINDOW = NET_SHARE_RING_SLOTS * NET_SHARE_CHUNK;   // 256 KiB
 constexpr uint64_t NET_SHARE_PROGRESS_STEP = 4 * NET_SHARE_CHUNK;               // 64 KiB
 
+// A copy where nothing moves for this long ends `timed_out` (review
+// 2026-11-29, transport A15: a device that asked for a copy and went quiet
+// held one of the host's engines, and its part file, until it disconnected).
+// "Moves": a copy message arrives from the other side, we send one, or our
+// worker reads or writes the file. A copy held back on purpose (the host
+// plays remotely, so its chunks wait) is not idle: the host counts the hold as
+// moving and tells the device so (NET_SHARE_HOLD_PING, net_share_host.h;
+// net_share_engine_hold). The client counts this; the host waits
+// NET_SHARE_HOST_IDLE_GRACE longer (net_share_host.h), so while the device is
+// there it is the one that says TIMED OUT and tells the host.
+constexpr double NET_SHARE_IDLE_TIMEOUT = 60.0;   // seconds
+
 enum class NetShareRole : uint8_t
 {
     none,
@@ -91,6 +103,13 @@ struct NetShareEngine
     bool     finished = false;    // the copy is over: `status` says how
     bool     result_sent = false;
     NetShareStatus status = NetShareStatus::ok;
+
+    // The idle timeout (net_share_engine_check_idle): `activity` counts what
+    // moved on the network thread's side; `idle_mark` is it plus `disk` when
+    // `idle_since` (net_seconds(), -1 = not looked at yet) was taken.
+    uint64_t activity = 0;
+    uint64_t idle_mark = 0;
+    double   idle_since = -1.0;
 };
 
 // The worker thread and the ring. Call once.
@@ -127,6 +146,17 @@ bool net_share_engine_on_result(NetShareEngine* engine, uint32_t id, NetShareSta
 // refused it (the same false as the on_* above). False for any other type:
 // the caller handles it (a cancel is the callers' own).
 bool net_share_engine_handle(NetShareEngine* engine, const uint8_t* data, size_t size, uint32_t* id, bool* broken);
+
+// Ends the copy `timed_out` when nothing moved (NET_SHARE_IDLE_TIMEOUT) for
+// `limit` seconds up to `now` (net_seconds()). True the one time it ends it:
+// the next take gives the cancel that tells the other side. Call it on each
+// pump while a copy runs; a receiver keeps its part file.
+bool net_share_engine_check_idle(NetShareEngine* engine, double now, double limit);
+
+// The copy is held back on purpose (the host plays remotely, so its chunks
+// wait; the device hears it from the host): counts as moving for
+// net_share_engine_check_idle. Nothing else changes.
+void net_share_engine_hold(NetShareEngine* engine);
 
 // Stops the copy (cancel from the other side, or ours). A receiver keeps its
 // part file, so a later try resumes.

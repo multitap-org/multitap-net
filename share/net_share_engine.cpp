@@ -305,6 +305,9 @@ static void reset(NetShareEngine* engine)
     engine->finished = false;
     engine->result_sent = false;
     engine->status = NetShareStatus::ok;
+    engine->activity = 0;
+    engine->idle_mark = 0;
+    engine->idle_since = -1.0;
 }
 
 static bool begin(NetShareEngine* engine, NetShareRole role, uint32_t id, const char* path, const char* target,
@@ -365,6 +368,7 @@ static size_t take_sender(NetShareEngine* engine, bool may_send, uint8_t* out, s
             return 0;
         }
         engine->moved += slot->count;
+        engine->activity++;
         slot->full = false;
         engine->take_index = (engine->take_index + 1) % NET_SHARE_RING_SLOTS;
         engine->wake.notify_all();
@@ -374,6 +378,7 @@ static size_t take_sender(NetShareEngine* engine, bool may_send, uint8_t* out, s
     {
         size_t size = net_share_write_end(out, capacity, engine->id, engine->hash);
         engine->end_sent = size > 0;
+        engine->activity++;
         return size;
     }
     return 0;
@@ -388,6 +393,7 @@ static size_t take_receiver(NetShareEngine* engine, uint8_t* out, size_t capacit
         if (size > 0)
         {
             engine->reported = engine->disk;
+            engine->activity++;
         }
         return size;
     }
@@ -397,6 +403,10 @@ static size_t take_receiver(NetShareEngine* engine, uint8_t* out, size_t capacit
         if (engine->cancelled)
         {
             return 0;   // cancelled: the cancel says it
+        }
+        if (engine->status == NetShareStatus::timed_out)
+        {
+            return net_share_write_cancel(out, capacity, engine->id);   // the sender stops too
         }
         return net_share_write_result(out, capacity, engine->id, engine->status);
     }
@@ -453,6 +463,7 @@ bool net_share_engine_on_chunk(NetShareEngine* engine, uint32_t id, uint64_t off
     slot->full = true;
     engine->fill_index = (engine->fill_index + 1) % NET_SHARE_RING_SLOTS;
     engine->moved += count;
+    engine->activity++;
     engine->wake.notify_all();
     return true;
 }
@@ -472,6 +483,7 @@ bool net_share_engine_on_progress(NetShareEngine* engine, uint32_t id, uint64_t 
     {
         engine->acked = received;
     }
+    engine->activity++;
     return true;
 }
 
@@ -488,6 +500,7 @@ bool net_share_engine_on_end(NetShareEngine* engine, uint32_t id, const uint8_t*
     }
     std::memcpy(engine->expected, hash, NET_SHARE_HASH_SIZE);
     engine->end_received = true;
+    engine->activity++;
     engine->wake.notify_all();
     return true;
 }
@@ -545,6 +558,38 @@ bool net_share_engine_handle(NetShareEngine* engine, const uint8_t* data, size_t
         return false;
     }
     return true;
+}
+
+bool net_share_engine_check_idle(NetShareEngine* engine, double now, double limit)
+{
+    {
+        std::lock_guard<std::mutex> guard(engine->lock);
+        if (engine->role == NetShareRole::none || engine->finished)
+        {
+            return false;
+        }
+        uint64_t mark = engine->activity + engine->disk;
+        if (engine->idle_since < 0.0 || mark != engine->idle_mark)
+        {
+            engine->idle_mark = mark;
+            engine->idle_since = now;
+            return false;
+        }
+        if (now - engine->idle_since < limit)
+        {
+            return false;
+        }
+        engine->finished = true;
+        engine->status = NetShareStatus::timed_out;
+    }
+    engine->wake.notify_all();   // the worker lets go of the file
+    return true;
+}
+
+void net_share_engine_hold(NetShareEngine* engine)
+{
+    std::lock_guard<std::mutex> guard(engine->lock);
+    engine->activity++;
 }
 
 void net_share_engine_cancel(NetShareEngine* engine)

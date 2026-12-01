@@ -643,6 +643,31 @@ bool net_share_host_handle(NetShareHost* share, NetAccess* access, const NetAcce
     return true;
 }
 
+// A get held back while the host streams (its chunks wait on purpose): not
+// idle here, and the device hears it every NET_SHARE_HOLD_PING (its get_ready
+// again), so neither side times it out. A put isn't held: the device sends,
+// and our progress goes out while streaming too.
+static void hold_copy(NetShareHost* share, NetShareHostCopy* copy, NetAccess* access, bool streaming)
+{
+    NetShareProgress progress;
+    net_share_engine_progress(&copy->engine, &progress);
+    if (!streaming || progress.role != NetShareRole::sender || progress.finished)
+    {
+        copy->held_ping = -1.0;
+        return;
+    }
+    net_share_engine_hold(&copy->engine);
+    double now = net_seconds();
+    if (copy->held_ping >= 0.0 && now - copy->held_ping < NET_SHARE_HOLD_PING)
+    {
+        return;
+    }
+    copy->held_ping = now;
+    send_control(share, access, copy->peer,
+                 net_share_write_get_ready(share->out.data(), share->out.size(), progress.id, NetShareStatus::ok,
+                                           progress.size, 0));
+}
+
 static void pump_copy(NetShareHost* share, NetShareHostCopy* copy, NetAccess* access, bool streaming)
 {
     if ((net_access_peer_caps(access, copy->peer) & NET_CAP_SHARE) == 0)
@@ -652,6 +677,12 @@ static void pump_copy(NetShareHost* share, NetShareHostCopy* copy, NetAccess* ac
         // its chunks; a put keeps its part file as on a disconnect (hidden,
         // never served, finished or removed by a later put of the same file).
         net_share_engine_cancel(&copy->engine);
+    }
+    hold_copy(share, copy, access, streaming);
+    if (net_share_engine_check_idle(&copy->engine, net_seconds(), NET_SHARE_IDLE_TIMEOUT + NET_SHARE_HOST_IDLE_GRACE))
+    {
+        host_log(LogLevel::warning, "Network: share: copy %u stalled for %.0f s, stopped (timed out)",
+                 copy->engine.id, NET_SHARE_IDLE_TIMEOUT + NET_SHARE_HOST_IDLE_GRACE);
     }
     for (;;)
     {

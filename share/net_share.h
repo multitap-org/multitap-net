@@ -37,6 +37,12 @@
 //   receiver        result          id u32 | status u8               (ok: checked and in place)
 //   either          cancel          id u32
 //
+// While the host holds a get back on purpose (it plays remotely, so its
+// chunks wait), it repeats that get's get_ready (ok) every NET_SHARE_HOLD_PING
+// seconds (net_share_host.h): the device knows the copy is held, not stuck,
+// and doesn't time it out. A device ignores a get_ready for a copy that runs
+// otherwise.
+//
 // The file manager (Andrés, 2026-12-01: TOOLS > FILE MANAGER) changes the
 // host's shared folders in place, with the same permission:
 //
@@ -96,8 +102,10 @@ enum class NetShareStatus : uint8_t
     mismatch,    // the whole file arrived but its hash doesn't match: thrown away
     failed,      // it couldn't be read or written (see that side's log)
     same,        // put without NET_SHARE_PUT_REPLACE onto a file of the same size and date: nothing to copy
+    timed_out,   // the copy stalled: nothing moved for NET_SHARE_IDLE_TIMEOUT seconds (net_share_engine.h);
+                 // a get or put keeps its part file, so a later try resumes
 };
-constexpr uint8_t NET_SHARE_STATUS_COUNT = 9;
+constexpr uint8_t NET_SHARE_STATUS_COUNT = 10;
 
 enum class NetShareKind : uint8_t
 {
