@@ -20,27 +20,18 @@
 #include <vector>
 
 #include "net_client.h"
+#include "net_discovery_list.h"
 #include "net_share_client.h"
 #include "net_share_folders.h"
 
-constexpr uint32_t NET_SHARE_LINK_FOUND_MAX = 16;
-constexpr double   NET_SHARE_LINK_DISCOVERY_SECONDS = 3.0;   // how often the LAN is asked
-constexpr double   NET_SHARE_LINK_FOUND_SECONDS = 10.0;      // a piccolo not heard from for this long is gone
+// The LAN list is net_discovery_list.h's (review n10); these names stay for
+// the apps until they move over.
+constexpr uint32_t NET_SHARE_LINK_FOUND_MAX = NET_DISCOVERY_LIST_MAX;
+constexpr double   NET_SHARE_LINK_DISCOVERY_SECONDS = NET_DISCOVERY_LIST_ASK_SECONDS;   // how often the LAN is asked
+constexpr double   NET_SHARE_LINK_FOUND_SECONDS = NET_DISCOVERY_LIST_GONE_SECONDS;      // a piccolo not heard from for this long is gone
 constexpr double   NET_SHARE_LINK_PRESENCE_SECONDS = 20.0;   // how often the paired hosts are asked if they are online
 
-struct NetShareLinkFound
-{
-    std::string   name;
-    NetAddress    address;
-    NetAppKind kind = NetAppKind::piccolo;
-    NetCaps       offers = 0;      // what it serves (discovery v2; 0 from an old device)
-    bool          offers_known = false;
-    bool          signed_build = false;   // what it says (checked once connected)
-    uint8_t       key_id[NET_DISCOVERY_KEY_ID_SIZE] = {};   // the first bytes of its public key (discovery v3)
-    bool          key_id_known = false;   // false from an older device: never shown as paired by name
-    bool          paired = false;   // key_id_known and a paired device's key starts with it (filled by the link)
-    double        seen_at = 0.0;
-};
+using NetShareLinkFound = NetFoundDevice;
 
 enum class NetShareLinkState : uint8_t
 {
@@ -64,7 +55,7 @@ struct NetShareLinkStatus
     bool              host_signed = false;
     bool              code_needed = false; // pairing: show TYPE THE CODE SHOWN ON <host_name> and take the code
     bool              code_retry = false;  // code_needed: the last one was wrong
-    std::vector<NetShareLinkFound> found;   // piccolos on the LAN, newest first
+    std::vector<NetShareLinkFound> found;   // devices on the LAN, in the order they first answered
     std::vector<std::string> paired;        // the devices we paired with (net_share_link_connect_paired's index)
     std::vector<NetTrustedDevice> paired_devices;   // the same, whole records (both directions)
     std::vector<uint8_t>     paired_online; // per `paired`: on the beacon now (1) or not (0); empty = unknown
@@ -83,7 +74,7 @@ struct NetShareLink
     NetClient       client;
     NetHost         discovery;          // its own socket: asks the LAN who's there
     bool            discovery_ready = false;
-    double          next_discovery = 0.0;
+    NetDiscoveryList lan;               // who answered
     NetShareFolders folders;            // ours (the frontend's settings)
     NetShareClient  share;
     std::vector<uint8_t> out;
@@ -117,8 +108,6 @@ struct NetShareLink
 
     NetShareLinkState state = NetShareLinkState::off;
     NetClientRefusal  refusal = NetClientRefusal::none;
-    NetShareLinkFound found[NET_SHARE_LINK_FOUND_MAX];
-    uint32_t          found_count = 0;
 };
 
 // `info`: this device. `devices_path`: the paired devices (net_trust.h, shared

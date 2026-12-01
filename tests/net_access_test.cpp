@@ -13,6 +13,7 @@
 
 #include "net_access.h"
 #include "net_client.h"
+#include "net_discovery_list.h"
 #include "net_share_link.h"
 #include "net_trust.h"
 #include "host_fs.h"
@@ -1342,11 +1343,78 @@ static void test_unpair_when_reachable(const char* folder)
     delete host;
 }
 
+// A discovery reply from `ip`:`port` as the client's host reports it.
+static NetEvent discovery_event(const char* ip, uint16_t port, const char* name, const uint8_t* key, uint8_t version)
+{
+    NetEvent event;
+    event.type = NetEventType::discovered;
+    net_address_from_text(ip, 40000, &event.address);
+    event.discovered.version = version;
+    event.discovered.port = port;
+    event.discovered.kind = static_cast<uint8_t>(NetAppKind::piccolo);
+    event.discovered.offers = NET_CAPS_ALL;
+    std::snprintf(event.discovered.name, sizeof(event.discovered.name), "%s", name);
+    if (key != nullptr && version >= 3)
+    {
+        std::memcpy(event.discovered.key_id, key, NET_DISCOVERY_KEY_ID_SIZE);
+        event.discovered.key_id_known = true;
+    }
+    return event;
+}
+
+// The LAN list (review n10): kept by address, our own reply dropped, a v2
+// reply after a v3 one keeps the key id, a paired device is paired by key id
+// wherever it answers from (DHCP), never by address or name, gone after
+// NET_DISCOVERY_LIST_GONE_SECONDS.
+static void test_discovery_list()
+{
+    uint8_t own[NET_KEY_SIZE] = {1, 1, 1, 1, 1, 1, 1, 1, 1};
+    uint8_t paired_key[NET_KEY_SIZE] = {2, 2, 2, 2, 2, 2, 2, 2, 2};
+    uint8_t other_key[NET_KEY_SIZE] = {3, 3, 3, 3, 3, 3, 3, 3, 3};
+    NetTrust trust;
+    net_trust_add(&trust, paired_key, "PICCOLO");
+    NetDiscoveryList* list = new NetDiscoveryList();
+    net_discovery_list_set_own_key(list, own);
+
+    NetEvent event = discovery_event("192.168.1.5", 55420, "PICCOLO", own, 3);
+    check(!net_discovery_list_take(list, &event, 1.0) && list->count == 0, "list: our own reply isn't listed");
+    event = discovery_event("192.168.1.10", 55420, "PICCOLO", paired_key, 3);
+    check(net_discovery_list_take(list, &event, 1.0) && list->count == 1, "list: a reply is kept");
+    event = discovery_event("192.168.1.10", 55420, "PICCOLO", nullptr, 2);
+    net_discovery_list_take(list, &event, 1.5);
+    check(list->count == 1 && list->found[0].key_id_known, "list: its v2 reply keeps the key id of the v3 one");
+    event = discovery_event("192.168.1.11", 55420, "PICCOLO", other_key, 3);
+    net_discovery_list_take(list, &event, 2.0);
+    net_discovery_list_mark_paired(list, &trust);
+    check(list->count == 2 && list->found[0].paired && !list->found[1].paired,
+          "list: paired by key id, not by name (both are PICCOLO)");
+    NetAddress at;
+    net_address_from_text("192.168.1.11", 55420, &at);
+    check(net_discovery_list_find_address(list, &at) == 1, "list: found by address");
+    check(net_discovery_list_find_key(list, paired_key) == 0, "list: a paired device's entry by its key");
+
+    // DHCP: the paired device now answers from another address, and the
+    // other device took its old one.
+    event = discovery_event("192.168.1.20", 55420, "PICCOLO", paired_key, 3);
+    net_discovery_list_take(list, &event, 9.0);
+    event = discovery_event("192.168.1.10", 55420, "PICCOLO", other_key, 3);
+    net_discovery_list_take(list, &event, 9.0);
+    net_discovery_list_mark_paired(list, &trust);
+    check(list->found[0].paired == false && list->found[2].paired, "list: the old address isn't paired any more, the new one is");
+    check(net_discovery_list_find_key(list, paired_key) == 2, "list: the paired device's entry follows its key");
+
+    net_discovery_list_expire(list, 2.0 + NET_DISCOVERY_LIST_GONE_SECONDS + 0.5);
+    check(list->count == 2 && net_discovery_list_find_address(list, &at) == -1,
+          "list: a device not heard from for the gone time is dropped");
+    delete list;
+}
+
 int main(int argc, char** argv)
 {
     test_caps();
     test_refusal_keys();
     test_kind_tables();
+    test_discovery_list();
     if (!net_init())
     {
         std::printf("FAIL net_init\n");

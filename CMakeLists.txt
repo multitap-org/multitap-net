@@ -198,6 +198,7 @@ add_library(multitap_net STATIC
     access/net_client.cpp
     access/net_client_meeting.cpp
     access/net_client_guest.cpp
+    access/net_discovery_list.cpp
     # Messages: fields, the speed test, browsing and loading games.
     messages/net_wire.cpp
     messages/net_speed.cpp

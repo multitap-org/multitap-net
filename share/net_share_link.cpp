@@ -14,92 +14,14 @@
 
 // --- LAN discovery ----------------------------------------------------------
 
-static bool same_address(const NetAddress* a, const NetAddress* b)
-{
-    return a->port == b->port && std::memcmp(a->ip, b->ip, sizeof(a->ip)) == 0;
-}
-
-// With the lock held: a discovery reply, kept (or refreshed) in `found`.
-static void on_discovered(NetShareLink* link, const NetEvent* event, double now)
-{
-    // This device's own listener answers too (our socket is another one):
-    // a device doesn't list itself.
-    if (event->discovered.key_id_known &&
-        std::memcmp(event->discovered.key_id, link->client.our_key, NET_DISCOVERY_KEY_ID_SIZE) == 0)
-    {
-        return;
-    }
-    NetAddress address = event->address;
-    address.port = event->discovered.port;
-    NetShareLinkFound* slot = nullptr;
-    for (uint32_t i = 0; i < link->found_count && slot == nullptr; i++)
-    {
-        if (same_address(&link->found[i].address, &address))
-        {
-            slot = &link->found[i];
-        }
-    }
-    if (slot == nullptr)
-    {
-        if (link->found_count == NET_SHARE_LINK_FOUND_MAX)
-        {
-            return;
-        }
-        slot = &link->found[link->found_count];
-        link->found_count++;
-        slot->address = address;
-    }
-    // A version 3 device also sends a version 2 reply: the one that comes
-    // second must not wipe the key_id the first one gave (same name: same
-    // device; another name: another device at this address).
-    bool same_device = slot->name == event->discovered.name;
-    if (event->discovered.key_id_known || !same_device)
-    {
-        std::memcpy(slot->key_id, event->discovered.key_id, sizeof(slot->key_id));
-        slot->key_id_known = event->discovered.key_id_known;
-    }
-    slot->name = event->discovered.name;
-    slot->kind = event->discovered.kind < NET_APP_KIND_COUNT ? static_cast<NetAppKind>(event->discovered.kind)
-                                                                 : NetAppKind::piccolo;
-    slot->offers = event->discovered.offers & NET_CAPS_ALL;
-    slot->offers_known = event->discovered.version >= 2;
-    slot->signed_build = event->discovered.signed_build;
-    slot->seen_at = now;
-}
-
-// With the lock held: asks the LAN now and then, keeps who answers.
+// With the lock held: asks the LAN now and then, keeps who answers
+// (net_discovery_list.h).
 static void discover(NetShareLink* link, double now)
 {
-    if (!link->discovery_ready)
+    if (link->discovery_ready)
     {
-        return;
+        net_discovery_list_update(&link->lan, &link->discovery, now);
     }
-    if (now >= link->next_discovery)
-    {
-        link->next_discovery = now + NET_SHARE_LINK_DISCOVERY_SECONDS;
-        net_host_discover_devices(&link->discovery);
-    }
-    NetEvent event;
-    while (net_host_poll(&link->discovery, &event))
-    {
-        if (event.type == NetEventType::discovered)
-        {
-            on_discovered(link, &event, now);
-        }
-    }
-    uint32_t kept = 0;
-    for (uint32_t i = 0; i < link->found_count; i++)
-    {
-        if (now - link->found[i].seen_at <= NET_SHARE_LINK_FOUND_SECONDS)
-        {
-            if (kept != i)
-            {
-                link->found[kept] = link->found[i];
-            }
-            kept++;
-        }
-    }
-    link->found_count = kept;
 }
 
 // --- The connection ---------------------------------------------------------
@@ -282,8 +204,8 @@ bool net_share_link_start(NetShareLink* link, const NetKeypair* identity, const 
     net_share_client_start(&link->share, &link->folders);
     link->state = NetShareLinkState::idle;
     link->refusal = NetClientRefusal::none;
-    link->found_count = 0;
-    link->next_discovery = 0.0;
+    link->lan = NetDiscoveryList{};
+    net_discovery_list_set_own_key(&link->lan, link->client.our_key);
     link->running = true;
     link->thread = std::thread(run, link);
     return true;
@@ -477,13 +399,12 @@ void net_share_link_status(NetShareLink* link, NetShareLinkStatus* status)
                                     link->client.online.size() == link->client.trust.devices.size()
                                 ? link->client.online
                                 : std::vector<uint8_t>();
+    // Paired by key, never by name (every install may be called PICCOLO).
+    net_discovery_list_mark_paired(&link->lan, &link->client.trust);
     status->found.clear();
-    for (uint32_t i = 0; i < link->found_count; i++)
+    for (uint32_t i = 0; i < link->lan.count; i++)
     {
-        NetShareLinkFound found = link->found[i];
-        // Paired by key, never by name (every install may be called PICCOLO).
-        found.paired = found.key_id_known && net_trust_has_key_id(&link->client.trust, found.key_id);
-        status->found.push_back(found);
+        status->found.push_back(link->lan.found[i]);
     }
     status->paired.clear();
     for (size_t i = 0; i < link->client.trust.devices.size(); i++)
