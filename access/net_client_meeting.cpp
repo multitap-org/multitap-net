@@ -150,8 +150,15 @@ static bool named_start(NetClient* client, const NetAddress* servers, uint32_t c
     switch (client->named_goal)
     {
     case NetClientNamedGoal::connect:
-        started = net_client_connect_beacon(client, servers, count, client->named_device);
+    {
+        // By key: a FORGET during the lookup moves the indexes, and may have
+        // removed this host.
+        net_client_refresh_trust(client);
+        int32_t device = net_trust_find(&client->trust, client->named_key);
+        client->named_gone = device < 0;
+        started = device >= 0 && net_client_connect_beacon(client, servers, count, static_cast<uint32_t>(device));
         break;
+    }
     case NetClientNamedGoal::pair:
         started = net_client_pair_beacon(client, servers, count, client->named_code);
         break;
@@ -221,7 +228,9 @@ bool net_client_lookup_step(NetClient* client, NetClientEvent* event)
         return false;
     }
     event->type = NetClientEventType::refused;
-    event->refusal = NetClientRefusal::beacon_unreachable;
+    event->refusal = client->named_goal == NetClientNamedGoal::connect && client->named_gone
+                         ? NetClientRefusal::not_paired
+                         : NetClientRefusal::beacon_unreachable;
     event->guest = client->named_goal == NetClientNamedGoal::guest;
     return true;
 }
@@ -235,7 +244,8 @@ bool net_client_connect_beacon_named(NetClient* client, const char* beacon, uint
         return false;
     }
     client->named_goal = NetClientNamedGoal::connect;
-    client->named_device = device;
+    std::memcpy(client->named_key, client->trust.devices[device].key, NET_KEY_SIZE);
+    client->named_gone = false;
     return named_begin(client, beacon);
 }
 

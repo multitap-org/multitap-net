@@ -244,6 +244,39 @@ static void test_end_to_end(const std::string& dir)
     net_client_destroy(world.client);
     delete world.client;
 
+    // The host is held by its key during the lookup: another device forgotten
+    // meanwhile moves the indexes, and the connect still goes to this host;
+    // the host itself forgotten meanwhile ends as not_paired.
+    {
+        NetKeypair other_key;
+        net_keypair_generate(&other_key);
+        NetTrust two;
+        net_trust_add(&two, other_key.public_key, "OTHER");
+        net_trust_add(&two, host_key.public_key, "LIVING ROOM");
+        std::string two_trust = dir + "/two_hosts.cfg";
+        net_trust_save(&two, two_trust.c_str());
+        world.client = nullptr;
+        pump_until(&world, &world.client_refused, 300);
+        world.client = new NetClient();
+        world.client_ready = false;
+        world.client_refused = false;
+        check(net_client_create(world.client, &client_key, &phone_info, two_trust.c_str()), "client with two hosts");
+        check(net_client_connect_beacon_named(world.client, beacon_text, 1), "a named connect to the second");
+        net_client_unpair(world.client, 0);   // OTHER forgotten here while the name is looked up
+        check(pump_until(&world, &world.client_ready, 8000) && !world.client_refused &&
+                  std::memcmp(world.client->host_key, host_key.public_key, NET_KEY_SIZE) == 0,
+              "a device forgotten during the lookup: the connect still reaches its host");
+        net_client_close(world.client);
+        world.client_ready = false;
+        pump_until(&world, &world.client_ready, 300);
+        check(net_client_connect_beacon_named(world.client, beacon_text, 0), "a named connect again");
+        net_client_unpair(world.client, 0);   // the host itself forgotten during the lookup
+        check(pump_until(&world, &world.client_refused, 8000) && world.refusal == NetClientRefusal::not_paired,
+              "its host forgotten during the lookup: not_paired, nowhere else");
+        net_client_destroy(world.client);
+        delete world.client;
+    }
+
     // A host the beacon doesn't know (another key): host_offline.
     NetKeypair stranger_key;
     net_keypair_generate(&stranger_key);

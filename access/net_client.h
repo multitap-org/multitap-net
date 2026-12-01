@@ -208,7 +208,8 @@ struct NetClient
     bool           named_wanted = false;   // a *_named call waits for the lookup
     std::string    named_beacon;
     NetClientNamedGoal named_goal = NetClientNamedGoal::connect;
-    uint32_t       named_device = 0;
+    uint8_t        named_key[NET_KEY_SIZE] = {};   // connect: the host, by key (the list may change during the lookup)
+    bool           named_gone = false;   // connect: that host was forgotten meanwhile
     char           named_code[NET_PAIR_CODE_DIGITS + 1] = {};
     NetGuestLink   named_guest;
     // How this connection reached the host, for its record (net_trust.h:
