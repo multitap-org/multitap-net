@@ -134,8 +134,24 @@ std::string net_name_clean(const char* name);
 
 // Reads the identity at `path`, or makes one and saves it there. False only
 // if there's no randomness or it can't be saved (then networking stays off:
-// a key that changes every launch would undo every pairing).
+// a key that changes every launch would undo every pairing), or the file is
+// there and unreadable (net_identity_open_file says which).
 bool net_identity_load_or_create(const char* path, NetKeypair* identity);
+
+// How net_identity_open_file went.
+enum class NetIdentityLoad : uint8_t
+{
+    loaded,       // the key in the file
+    created,      // there was none: a new key, saved there
+    unreadable,   // the file is there (or can't be told: no permission on its
+                  // folder) but its key can't be read: nothing is written over
+                  // it; the user fixes its permissions or deletes it
+    failed,       // no file, and a new key couldn't be made or saved
+};
+
+// net_identity_load_or_create, telling an unreadable key (to show the user:
+// a new key would undo every pairing) from a failure to make one.
+NetIdentityLoad net_identity_open_file(const char* path, NetKeypair* identity);
 
 // Index of the device with this key, or -1.
 int32_t net_trust_find(const NetTrust* trust, const uint8_t* key);
@@ -152,7 +168,7 @@ bool net_trust_rename(NetTrust* trust, uint32_t index, const char* name);
 void net_trust_remove(NetTrust* trust, uint32_t index);
 
 // A missing file is an empty list. A file that is there but can't be read
-// returns false and leaves `trust` as it was (never an empty list: saving that
+// (or can't be told: its folder can't be entered, host_fs_access) returns false and leaves `trust` as it was (never an empty list: saving that
 // would erase every pairing). Malformed sections are logged and skipped.
 bool net_trust_load(NetTrust* trust, const char* path);
 bool net_trust_save(const NetTrust* trust, const char* path);

@@ -328,9 +328,13 @@ static std::string today()
 
 // --- identity ---------------------------------------------------------------
 
-bool net_identity_load_or_create(const char* path, NetKeypair* identity)
+NetIdentityLoad net_identity_open_file(const char* path, NetKeypair* identity)
 {
-    if (host_fs_exists(path))
+    // host_fs_access, not host_fs_exists (save-permission): a key in a folder
+    // that can't be entered looks missing to host_fs_exists, and a new key
+    // saved over it would undo every pairing.
+    HostFsAccess access = host_fs_access(path);
+    if (access == HostFsAccess::readable)
     {
         SettingsFile file;
         if (settings_file_load(&file, path))
@@ -341,18 +345,21 @@ bool net_identity_load_or_create(const char* path, NetKeypair* identity)
             {
                 net_keypair_from_secret(identity, secret);
                 crypto_wipe(secret, sizeof(secret));
-                return true;
+                return NetIdentityLoad::loaded;
             }
         }
+    }
+    if (access != HostFsAccess::missing)
+    {
         // Don't replace a file we can't read: that would silently undo every
         // pairing. The user can delete it to start over.
         host_log(LogLevel::error, "Network: %s is unreadable; delete it to make a new device key", path);
-        return false;
+        return NetIdentityLoad::unreadable;
     }
 
     if (!net_keypair_generate(identity))
     {
-        return false;
+        return NetIdentityLoad::failed;
     }
     char hex[2 * NET_KEY_SIZE + 1];
     net_bytes_to_hex(identity->secret, NET_KEY_SIZE, hex, sizeof(hex));
@@ -366,10 +373,16 @@ bool net_identity_load_or_create(const char* path, NetKeypair* identity)
     if (!saved)
     {
         net_keypair_wipe(identity);
-        return false;
+        return NetIdentityLoad::failed;
     }
     host_log(LogLevel::info, "Network: new device key saved in %s", path);
-    return true;
+    return NetIdentityLoad::created;
+}
+
+bool net_identity_load_or_create(const char* path, NetKeypair* identity)
+{
+    NetIdentityLoad load = net_identity_open_file(path, identity);
+    return load == NetIdentityLoad::loaded || load == NetIdentityLoad::created;
 }
 
 // --- lookups and edits ------------------------------------------------------
@@ -558,7 +571,10 @@ static bool load_devices(const char* path, std::vector<NetTrustedDevice>* device
 
 bool net_trust_load(NetTrust* trust, const char* path)
 {
-    if (!host_fs_exists(path))
+    // host_fs_access (save-permission): a list in a folder that can't be
+    // entered looks missing to host_fs_exists, and would be loaded as empty.
+    HostFsAccess access = host_fs_access(path);
+    if (access == HostFsAccess::missing)
     {
         trust->devices.clear();   // no file: nobody is paired yet
         return true;
@@ -567,7 +583,7 @@ bool net_trust_load(NetTrust* trust, const char* path)
     // not an empty list: the caller's copy stays as it was (review
     // 2026-11-29, access A7).
     std::vector<NetTrustedDevice> devices;
-    if (!load_devices(path, &devices))
+    if (access == HostFsAccess::unreadable || !load_devices(path, &devices))
     {
         host_log(LogLevel::error, "Network: could not read the paired devices from %s: list kept as it was", path);
         return false;
@@ -641,12 +657,13 @@ void net_trust_save_copy(const NetTrust* trust, const char* path, bool readable,
 
 bool net_trust_merge_old_hosts(NetTrust* trust, const char* path, const char* old_hosts_path)
 {
-    if (!host_fs_exists(old_hosts_path))
+    HostFsAccess access = host_fs_access(old_hosts_path);
+    if (access == HostFsAccess::missing)
     {
         return true;
     }
     std::vector<NetTrustedDevice> hosts;
-    if (!load_devices(old_hosts_path, &hosts))
+    if (access == HostFsAccess::unreadable || !load_devices(old_hosts_path, &hosts))
     {
         host_log(LogLevel::warning, "Network: %s is unreadable; left as it is", old_hosts_path);
         return true;
