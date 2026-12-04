@@ -759,6 +759,92 @@ static void test_address_limits()
     delete listener;
 }
 
+// The discovery port (Andrés, 2026-12-04): shared by every listener on the
+// machine, answered from the game port with the game port in the reply; a
+// port that can't be opened leaves the listener working.
+static bool wait_reply(NetHost* client, NetHost* a, NetHost* b, NetDiscoveryReply* reply, NetAddress* from)
+{
+    for (int i = 0; i < 200; i++)
+    {
+        NetEvent event;
+        while (net_host_poll(a, &event))
+        {
+        }
+        while (b != nullptr && net_host_poll(b, &event))
+        {
+        }
+        while (net_host_poll(client, &event))
+        {
+            if (event.type == NetEventType::discovered)
+            {
+                *reply = event.discovered;
+                *from = event.address;
+                return true;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return false;
+}
+
+static void test_discovery_port()
+{
+    static_assert(NET_DISCOVERY_PORT < 32768 && NET_DEFAULT_PORT < 32768,
+                  "below the range systems hand out to outgoing connections");
+    static_assert(NET_DISCOVERY_PORT != NET_DEFAULT_PORT, "discovery has a port of its own");
+
+    NetHost first;
+    NetHost second;
+    NetHost client;
+    if (!net_host_create_listener(&first, 0, "FIRST") || !net_host_create_listener(&second, 0, "SECOND") ||
+        !net_host_create_client(&client))
+    {
+        check(false, "discovery port: hosts created");
+        return;
+    }
+    check(net_host_discovery_port(&first) == 0, "discovery port: none until asked for");
+    check(net_host_listen_discovery(&first, 0), "discovery port: opened");
+    uint16_t shared = net_host_discovery_port(&first);
+    check(shared != 0 && shared != net_host_port(&first), "discovery port: a port of its own");
+    // The same port again, from another listener: shared, as two piccolo on one machine.
+    check(net_host_listen_discovery(&second, shared), "discovery port: a second listener shares it");
+    check(net_host_discovery_port(&second) == shared, "discovery port: the same port");
+
+    // A request to the discovery port: answered from a game port, carrying it.
+    NetAddress at;
+    net_address_from_text("127.0.0.1", shared, &at);
+    check(net_host_discover_at(&client, at), "discovery port: request sent");
+    NetDiscoveryReply reply;
+    NetAddress from;
+    bool answered = wait_reply(&client, &first, &second, &reply, &from);
+    check(answered, "discovery port: answered");
+    bool first_game = reply.port == net_host_port(&first) && std::strcmp(reply.name, "FIRST") == 0;
+    bool second_game = reply.port == net_host_port(&second) && std::strcmp(reply.name, "SECOND") == 0;
+    check(answered && (first_game || second_game), "discovery port: the reply says the game port, not the discovery port");
+    check(answered && from.port == reply.port, "discovery port: the reply comes from the game port");
+
+    // A port another program holds without sharing it (here: the first
+    // listener's game port): refused, and the listener goes on working.
+#if !defined(_WIN32)
+    // (Windows lets SO_REUSEADDR bind over a socket that didn't share.)
+    NetHost third;
+    if (net_host_create_listener(&third, 0, "THIRD"))
+    {
+        check(!net_host_listen_discovery(&third, net_host_port(&first)), "discovery port: a taken port is refused");
+        check(net_host_discovery_port(&third) == 0, "discovery port: none then");
+        NetAddress game;
+        net_address_from_text("127.0.0.1", net_host_port(&third), &game);
+        check(net_host_discover_at(&client, game), "discovery port: asked at the game port");
+        bool still = wait_reply(&client, &third, nullptr, &reply, &from);
+        check(still && reply.port == net_host_port(&third), "discovery port: the game port still answers");
+        net_host_destroy(&third);
+    }
+#endif
+    net_host_destroy(&client);
+    net_host_destroy(&second);
+    net_host_destroy(&first);
+}
+
 int main()
 {
     test_discovery_rate();
@@ -769,6 +855,7 @@ int main()
         return 1;
     }
     test_loopback();
+    test_discovery_port();
     test_ipv6();
     test_session();
     test_address_limits();

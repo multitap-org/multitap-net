@@ -64,6 +64,42 @@ static bool send_raw(ENetHost* enet, const ENetAddress* to, uint8_t* data, size_
     return enet_socket_send(enet->socket, to, &buffer, 1) == static_cast<int>(size);
 }
 
+// --- discovery requests answered ---------------------------------------------
+
+// A listener answers a discovery request from `from` (whichever of its sockets
+// it came in on) from its game port, which the reply carries: the asker
+// connects there.
+static void answer_request(NetHost* host, const ENetAddress* from, uint32_t nonce)
+{
+    if (!host->listener || host->enet == nullptr)
+    {
+        return;   // a client ignores other clients' requests
+    }
+    if (!net_discovery_rate_allow(&host->discovery_rate, net_address_from_enet(from), net_seconds()))
+    {
+        if (host->discovery_rate.dropped == 1)
+        {
+            host_log(LogLevel::info, "Network: too many discovery requests, some go unanswered (logged once)");
+        }
+        return;
+    }
+    NetDiscoveryReply reply;
+    reply.nonce = nonce;
+    reply.port = host->enet->address.port;
+    reply.kind = host->discovery_kind;
+    reply.offers = host->discovery_offers;
+    reply.signed_build = host->discovery_signed;
+    std::memcpy(reply.key_id, host->discovery_key_id, sizeof(reply.key_id));
+    reply.key_id_known = host->discovery_key_id_known;
+    std::snprintf(reply.name, sizeof(reply.name), "%s", host->name.c_str());
+    uint8_t packet[NET_DISCOVERY_MAX_PACKET];
+    size_t packet_size = net_discovery_write_reply(packet, sizeof(packet), &reply);
+    if (packet_size > 0 && send_raw(host->enet, from, packet, packet_size))
+    {
+        host->discovery_requests_answered++;
+    }
+}
+
 // --- the intercept: our datagrams before ENet -------------------------------
 
 // Our datagrams, before ENet looks at them. 1 = ours (handled), 0 = ENet's.
@@ -83,33 +119,8 @@ static int ENET_CALLBACK intercept(ENetHost* enet, void* event)
     uint32_t nonce = 0;
     if (net_discovery_read_request(data, size, &nonce))
     {
-        if (host->listener && !net_discovery_rate_allow(&host->discovery_rate,
-                                                        net_address_from_enet(&enet->receivedAddress), net_seconds()))
-        {
-            if (host->discovery_rate.dropped == 1)
-            {
-                host_log(LogLevel::info, "Network: too many discovery requests, some go unanswered (logged once)");
-            }
-        }
-        else if (host->listener)
-        {
-            NetDiscoveryReply reply;
-            reply.nonce = nonce;
-            reply.port = enet->address.port;
-            reply.kind = host->discovery_kind;
-            reply.offers = host->discovery_offers;
-            reply.signed_build = host->discovery_signed;
-            std::memcpy(reply.key_id, host->discovery_key_id, sizeof(reply.key_id));
-            reply.key_id_known = host->discovery_key_id_known;
-            std::snprintf(reply.name, sizeof(reply.name), "%s", host->name.c_str());
-            uint8_t packet[NET_DISCOVERY_MAX_PACKET];
-            size_t packet_size = net_discovery_write_reply(packet, sizeof(packet), &reply);
-            if (packet_size > 0 && send_raw(enet, &enet->receivedAddress, packet, packet_size))
-            {
-                host->discovery_requests_answered++;
-            }
-        }
-        return 1;   // a client ignores other clients' requests
+        answer_request(host, &enet->receivedAddress, nonce);
+        return 1;
     }
 
     // A beacon message: exactly one of beacon_wire's fixed layouts ("MTBC"),
@@ -258,6 +269,114 @@ bool net_host_is_rtc(const NetHost* host, uint32_t peer)
     return slot != nullptr && slot->transport == NetTransport::rtc && host->rtc != nullptr;
 }
 
+// --- the discovery port ------------------------------------------------------
+
+// NET_DISCOVERY_PORT's socket. Not ENet's: ENet binds its socket without
+// sharing the address, and this one must be shared by every listener on the
+// machine.
+struct NetDiscoverySocket
+{
+    ENetSocket socket = ENET_SOCKET_NULL;
+    uint16_t   port = 0;
+};
+
+// Datagrams read from it per poll at most: a flood can't hold the loop.
+static constexpr uint32_t DISCOVERY_READS_PER_POLL = 16;
+
+bool net_host_listen_discovery(NetHost* host, uint16_t port)
+{
+    if (host->enet == nullptr || !host->listener)
+    {
+        return false;   // the browser has no UDP; a client answers nothing
+    }
+    if (host->discovery_socket != nullptr)
+    {
+        return true;
+    }
+    ENetSocket socket = enet_socket_create(ENET_SOCKET_TYPE_DATAGRAM);
+    if (socket == ENET_SOCKET_NULL)
+    {
+        host_log(LogLevel::warning, "Network: can't open a socket for discovery");
+        return false;
+    }
+    // Shared before it's bound: every piccolo on this machine binds the same
+    // port, and each must hear the broadcasts. SO_REUSEADDR is enough on
+    // Windows; Linux and Android want SO_REUSEPORT as well (with it, a
+    // broadcast reaches every socket; a unicast reaches one, and unicasts go
+    // to the game port anyway).
+    enet_socket_set_option(socket, ENET_SOCKOPT_REUSEADDR, 1);
+#if defined(SO_REUSEPORT)
+    int share = 1;
+    setsockopt(socket, SOL_SOCKET, SO_REUSEPORT, &share, sizeof(share));
+#endif
+    enet_socket_set_option(socket, ENET_SOCKOPT_IPV6_V6ONLY, 0);   // IPv4's broadcasts on the dual-stack socket
+    enet_socket_set_option(socket, ENET_SOCKOPT_NONBLOCK, 1);
+    ENetAddress address = {};
+    address.host = ENET_HOST_ANY;
+    address.port = port;
+    ENetAddress bound = {};
+    if (enet_socket_bind(socket, &address) < 0 || enet_socket_get_address(socket, &bound) < 0)
+    {
+        enet_socket_destroy(socket);
+        host_log(LogLevel::warning, "Network: can't listen for discovery on UDP port %u: devices on this network won't "
+                 "find this one by asking (those that know its address still do)", static_cast<unsigned>(port));
+        return false;
+    }
+    host->discovery_socket = new NetDiscoverySocket();
+    host->discovery_socket->socket = socket;
+    host->discovery_socket->port = bound.port;
+    host_log(LogLevel::info, "Network: answering discovery on UDP port %u", static_cast<unsigned>(bound.port));
+    return true;
+}
+
+uint16_t net_host_discovery_port(const NetHost* host)
+{
+    return host->discovery_socket != nullptr ? host->discovery_socket->port : 0;
+}
+
+static void discovery_socket_close(NetHost* host)
+{
+    if (host->discovery_socket == nullptr)
+    {
+        return;
+    }
+    enet_socket_destroy(host->discovery_socket->socket);
+    delete host->discovery_socket;
+    host->discovery_socket = nullptr;
+}
+
+// What waits on the discovery socket: requests are answered, anything else is
+// dropped (whoever sent it to this port, it isn't ours).
+static void discovery_socket_read(NetHost* host)
+{
+    if (host->discovery_socket == nullptr)
+    {
+        return;
+    }
+    for (uint32_t i = 0; i < DISCOVERY_READS_PER_POLL; i++)
+    {
+        uint8_t data[NET_DISCOVERY_MAX_PACKET];
+        ENetBuffer buffer = {};
+        buffer.data = data;
+        buffer.dataLength = sizeof(data);
+        ENetAddress from = {};
+        int received = enet_socket_receive(host->discovery_socket->socket, &from, &buffer, 1);
+        if (received == -2)
+        {
+            continue;   // larger than any request: read and dropped
+        }
+        if (received <= 0)
+        {
+            return;     // nothing waiting (or an error: the next poll reads again)
+        }
+        uint32_t nonce = 0;
+        if (net_discovery_read_request(data, static_cast<size_t>(received), &nonce))
+        {
+            answer_request(host, &from, nonce);
+        }
+    }
+}
+
 // --- create and destroy -----------------------------------------------------
 
 static bool host_create(NetHost* host, const ENetAddress* bind_address)
@@ -294,6 +413,7 @@ bool net_host_create_client(NetHost* host)
 
 void net_host_destroy(NetHost* host)
 {
+    discovery_socket_close(host);
     net_host_rtc_bye_all(host);
     net_rtc_destroy(host->rtc);
     host->rtc = nullptr;
@@ -397,6 +517,7 @@ bool net_host_poll(NetHost* host, NetEvent* event)
     {
         return net_host_poll_rtc(host, event);
     }
+    discovery_socket_read(host);
     if (take_discovered(host, event) || take_beacon(host, event))
     {
         return true;
@@ -466,8 +587,20 @@ void net_host_wait(NetHost* host, uint32_t milliseconds)
         std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
         return;
     }
-    enet_uint32 condition = ENET_SOCKET_WAIT_RECEIVE | ENET_SOCKET_WAIT_INTERRUPT;
-    enet_socket_wait(host->enet->socket, &condition, milliseconds);
+    if (host->discovery_socket == nullptr)
+    {
+        enet_uint32 condition = ENET_SOCKET_WAIT_RECEIVE | ENET_SOCKET_WAIT_INTERRUPT;
+        enet_socket_wait(host->enet->socket, &condition, milliseconds);
+        return;
+    }
+    // Either socket wakes it: a discovery request is answered at once too.
+    ENetSocket game = host->enet->socket;
+    ENetSocket discovery = host->discovery_socket->socket;
+    ENetSocketSet readable;
+    ENET_SOCKETSET_EMPTY(readable);
+    ENET_SOCKETSET_ADD(readable, game);
+    ENET_SOCKETSET_ADD(readable, discovery);
+    enet_socketset_select(game > discovery ? game : discovery, &readable, nullptr, milliseconds);
 }
 
 // --- discovery requests -----------------------------------------------------
@@ -510,7 +643,7 @@ static ENetAddress broadcast_to(uint16_t port)
 
 bool net_host_discover_devices(NetHost* host)
 {
-    ENetAddress first = broadcast_to(NET_DEFAULT_PORT);
+    ENetAddress first = broadcast_to(NET_DISCOVERY_PORT);
     ENetAddress second = broadcast_to(NET_PICCOLINO_PORT);
     bool sent = discover_to(host, &first, true);
     return discover_to(host, &second, false) || sent;

@@ -1,11 +1,12 @@
 #pragma once
 
 // LAN discovery packets, as pure functions (no sockets): net_host.h sends and
-// receives them on its one UDP port, next to ENet's own traffic.
+// receives them on its UDP port, next to ENet's own traffic, and on the shared
+// NET_DISCOVERY_PORT (net_host_listen_discovery).
 //
 // How discovery works: a client (piccoletto, another piccolo) broadcasts a
-// REQUEST to the port; every host that hears it answers the sender with a
-// REPLY by unicast. The client asks and the host answers (not the host
+// REQUEST to NET_DISCOVERY_PORT; every host that hears it answers the sender
+// with a REPLY by unicast, from its game port. The client asks and the host answers (not the host
 // announcing itself) because receiving broadcasts is what platforms make
 // hard (Android needs a MulticastLock and filters them with the screen off);
 // sending one and getting a unicast answer is not.
@@ -24,15 +25,16 @@
 // own version, so builds from before it don't see newer ones on the LAN
 // (nothing was released with them; Andrés, 2026-11-26).
 // The nonce lets a client match replies to its own request and ignore stale
-// ones. `port` is where the host's ENet listens (today the same port).
+// ones. `port` is where the host's ENet listens (its game port, which the
+// reply also comes from; the request may have gone to NET_DISCOVERY_PORT).
 // `kind` and `offers` say what the device is and what it serves (net_trust.h:
 // NetAppKind, NetCaps), so a device lists only those it can use (Andrés,
 // 2026-11-25: offers go in discovery, never through the beacon). flags bit 0:
 // it says it's a signed build (only a hint for the list: the build proof is
 // checked once connected). A version 1 reply (port and name only) still reads,
 // with no kind or offers.
-// Requests go to both ports a device may listen on: NET_DEFAULT_PORT
-// (piccolo) and NET_PICCOLINO_PORT (piccolino).
+// Requests go to NET_DISCOVERY_PORT, where every listener answers whatever its
+// game port, and to NET_PICCOLINO_PORT (piccolino, until it opens the other).
 //
 // Why ENet never mistakes these for its own packets (they share the socket,
 // and our check runs first, see net_host.cpp): ENet reads the first two bytes

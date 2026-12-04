@@ -18,7 +18,7 @@
 //   signed = true             its build was signed by Multitap when it last connected
 //   paired = 2026-11-19
 //   address = 192.168.1.10    where we last reached it directly on the LAN (with port;
-//   port = 55420              written only when known)
+//   port = 25601              written only when known)
 //   beacon = beacon.example   the beacon we last reached it through (only when known;
 //                             missing = the app's own beacon setting)
 // address, port and beacon (review n17: piccoletto kept them in its own

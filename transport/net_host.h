@@ -12,7 +12,8 @@
 //
 // Two kinds of NetHost:
 //   - listener: bound to a known port (NET_DEFAULT_PORT unless configured),
-//     accepts connections and answers discovery requests with its name;
+//     accepts connections and answers discovery requests with its name, on
+//     that port and (net_host_listen_discovery) on NET_DISCOVERY_PORT;
 //   - client: an ephemeral port; sends discovery requests and connects.
 // Both are polled from the caller's loop (net_host_poll, never blocks).
 //
@@ -32,6 +33,20 @@
 // on both, and IPv4 peers show up as IPv4-mapped addresses (::ffff:a.b.c.d).
 // LAN discovery is IPv4 broadcast (every LAN has IPv4); IPv6 matters across
 // the internet, where it often avoids NAT altogether.
+//
+// Ports (Andrés, 2026-12-04; docs/design-notes.md "Network ports"): both are
+// below 32768, out of the range Linux and Android hand out at random to
+// outgoing connections (32768-60999): on the SHIELD Portable X1 the old
+// 55420 was taken by a system app's DNS socket, and piccolo couldn't listen.
+//   NET_DISCOVERY_PORT  the same on every device, never a setting. Each
+//                       listener opens it besides its game port, with the
+//                       address shared (SO_REUSEADDR, and SO_REUSEPORT where
+//                       there is one), so two piccolo on one machine both
+//                       hear a broadcast. The answer goes out from the game
+//                       port and says it: the asker connects there, whatever
+//                       port the player picked.
+//   NET_DEFAULT_PORT    the game port's default (connections); the player
+//                       may change it.
 
 #include <cstddef>
 #include <cstdint>
@@ -44,9 +59,14 @@
 struct _ENetHost;
 struct _ENetPacket;
 struct NetRtc;
+struct NetDiscoverySocket;   // net_host.cpp: NET_DISCOVERY_PORT's socket
 
-constexpr uint16_t NET_DEFAULT_PORT = 55420;
-constexpr uint16_t NET_PICCOLINO_PORT = 55421;   // piccolino listens here (discovery asks both)
+constexpr uint16_t NET_DISCOVERY_PORT = 25600;
+constexpr uint16_t NET_DEFAULT_PORT = 25601;
+// piccolino listens here, and answers discovery on it until it opens
+// NET_DISCOVERY_PORT too (net_host_discover_devices asks both). Still in the
+// random range: piccolino's to move.
+constexpr uint16_t NET_PICCOLINO_PORT = 55421;
 constexpr uint32_t NET_MAX_PEERS = 8;
 constexpr uint32_t NET_NO_PEER = UINT32_MAX;
 constexpr uint32_t NET_MAX_DISCOVERED = 16;   // replies kept between two polls; more are dropped
@@ -153,6 +173,7 @@ struct NetHost
     uint32_t    discovered_count = 0;
     uint32_t    discovery_requests_answered = 0;
     NetDiscoveryRate discovery_rate;   // listener: replies per address and per second (net_discovery.h)
+    NetDiscoverySocket* discovery_socket = nullptr;   // listener: net_host_listen_discovery's (nullptr: none)
     BeaconMessage beacon_queue[NET_MAX_BEACON_QUEUED];
     NetAddress  beacon_from[NET_MAX_BEACON_QUEUED];
     uint32_t    beacon_count = 0;
@@ -181,12 +202,23 @@ void net_host_destroy(NetHost* host);
 // The port the host is bound to (0 for a client before its first send).
 uint16_t net_host_port(const NetHost* host);
 
+// A listener: answers discovery requests that arrive on `port` too
+// (NET_DISCOVERY_PORT; 0 = any free port, for tests), on a socket of its own
+// opened with the address shared, so every listener on the machine hears a
+// broadcast. Answers go out from the game port, as those to requests sent
+// there. False (logged) if it can't be opened: the listener works on without
+// it (devices that know its address still find it).
+bool net_host_listen_discovery(NetHost* host, uint16_t port);
+// The port discovery listens on (0: net_host_listen_discovery didn't open one).
+uint16_t net_host_discovery_port(const NetHost* host);
+
 // One event per call; call until it returns false, once per frame. Sends what
 // is queued too. Never blocks.
 bool net_host_poll(NetHost* host, NetEvent* event);
 
-// For a thread that polls on its own (net_share_link): waits until a datagram
-// arrives on the host's socket or `milliseconds` pass, whichever is first.
+// For a thread that polls on its own (net_share_link, net_service): waits
+// until a datagram arrives on the host's socket (or its discovery socket) or
+// `milliseconds` pass, whichever is first.
 // Without a socket (the browser) it only sleeps. WebRTC peers don't wake it:
 // their packets come through libdatachannel's threads.
 void net_host_wait(NetHost* host, uint32_t milliseconds);
@@ -194,8 +226,8 @@ void net_host_wait(NetHost* host, uint32_t milliseconds);
 // Client: ask every listener on the LAN (IPv4 broadcast to 255.255.255.255:`port`),
 // or one address. Replies come back as `discovered` events.
 bool net_host_discover(NetHost* host, uint16_t port);
-// To both ports devices listen on (NET_DEFAULT_PORT, NET_PICCOLINO_PORT), one
-// request (the same nonce).
+// To the discovery port every listener answers on (NET_DISCOVERY_PORT), and
+// to NET_PICCOLINO_PORT for piccolino; one request (the same nonce).
 bool net_host_discover_devices(NetHost* host);
 // A listener: what it answers besides its name (net_discovery.h).
 void net_host_set_discovery_info(NetHost* host, uint8_t kind, uint32_t offers, bool signed_build);
