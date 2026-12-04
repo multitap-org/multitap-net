@@ -381,6 +381,97 @@ static void test_end_to_end(const std::string& dir)
     beacon_server_destroy(&world.server);
 }
 
+// The ids of a pairing (v2): the host registers what the client meets by,
+// and two piccolos paired with each other have one id per direction, so
+// neither ever looks up its own registration.
+static void test_meeting_ids()
+{
+    NetKeypair desktop;
+    NetKeypair shield;
+    net_keypair_generate(&desktop);
+    net_keypair_generate(&shield);
+    BeaconId desktop_registers;
+    BeaconId shield_meets;
+    BeaconId shield_registers;
+    BeaconId desktop_meets;
+    check(net_beacon_host_meeting_id(&desktop, shield.public_key, &desktop_registers) &&
+              net_beacon_client_meeting_id(&shield, desktop.public_key, &shield_meets) &&
+              net_beacon_host_meeting_id(&shield, desktop.public_key, &shield_registers) &&
+              net_beacon_client_meeting_id(&desktop, shield.public_key, &desktop_meets),
+          "ids computed");
+    check(beacon_id_equal(&desktop_registers, &shield_meets), "the client meets by the id its host registers");
+    check(beacon_id_equal(&shield_registers, &desktop_meets), "and the other way round");
+    check(!beacon_id_equal(&desktop_registers, &desktop_meets),
+          "a device never meets by an id it registers itself (each is the other's host)");
+}
+
+// Andrés, 2026-12-04: two piccolos paired with each other, both registered;
+// the SHIELD left and the desktop, meeting it, was introduced to its own
+// address (same id for both directions, v1). Now: the desktop's host stays
+// registered, the SHIELD's is gone, and the desktop's meeting finds nobody
+// (host_offline), with no INTRO to its own host. And a connection that does
+// reach this device's own host (here straight to its address) is refused
+// at the handshake, never ready.
+static void test_never_ourselves(const std::string& dir)
+{
+    World world;
+    if (!open_beacon(&world))
+    {
+        check(false, "beacon server opened (ourselves)");
+        return;
+    }
+    NetKeypair desktop_key;
+    NetKeypair shield_key;
+    net_keypair_generate(&desktop_key);
+    net_keypair_generate(&shield_key);
+    std::string desktop_trust = dir + "/desktop_devices.cfg";
+    NetTrust trust;
+    net_trust_add(&trust, shield_key.public_key, "SHIELD");
+    net_trust_save(&trust, desktop_trust.c_str());
+
+    // The desktop's host, registered with the SHIELD's id; the SHIELD isn't there.
+    world.host = new NetAccess();
+    NetDeviceInfo desktop_info = test_device("DESKTOP", false);
+    check(net_access_create(world.host, 0, &desktop_info, &desktop_key, desktop_trust.c_str()), "desktop host created");
+    net_access_set_beacon(world.host, &world.beacon_address, 1);
+    bool registered = false;
+    for (int i = 0; i < 400 && !registered; i++)
+    {
+        pump(&world);
+        registered = net_access_beacon_status(world.host) == NetBeaconStatus::registered;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    check(registered, "the desktop's host registered");
+
+    // The desktop's own client (same key, same devices) meets the SHIELD.
+    world.client = new NetClient();
+    check(net_client_create(world.client, &desktop_key, &desktop_info, desktop_trust.c_str()), "desktop client created");
+    check(net_client_connect_beacon(world.client, &world.beacon_address, 1, 0), "the desktop meets the SHIELD");
+    check(pump_until(&world, &world.client_refused, 8000), "the meeting ends");
+    check(!world.client_ready, "never connected to its own host");
+    check(world.refusal == NetClientRefusal::host_offline, "as host_offline (the SHIELD isn't registered)");
+    check(world.host->beacon.intros == 0, "the beacon introduced nobody to the desktop's own host");
+    check(world.client->beacon.state == NetBeaconMeetState::idle, "the meeting stopped");
+
+    // Straight to its own host's address: refused once the handshake shows our own key.
+    world.client_refused = false;
+    world.refusal = NetClientRefusal::none;
+    NetAddress own;
+    net_address_from_text("127.0.0.1", net_host_port(&world.host->session.host), &own);
+    check(net_client_connect(world.client, own, false), "a connection to our own address");
+    check(pump_until(&world, &world.client_refused, 8000), "refused");
+    check(!world.client_ready && world.refusal == NetClientRefusal::connection,
+          "never ready with ourselves (refused at the handshake)");
+
+    net_client_destroy(world.client);
+    delete world.client;
+    world.client = nullptr;
+    net_access_destroy(world.host);
+    delete world.host;
+    beacon_net_close(&world.net);
+    beacon_server_destroy(&world.server);
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2)
@@ -395,7 +486,9 @@ int main(int argc, char** argv)
         return 1;
     }
     test_peer_reflexive();
+    test_meeting_ids();
     test_end_to_end(argv[1]);
+    test_never_ourselves(argv[1]);
     net_shutdown();
     if (g_failures == 0)
     {

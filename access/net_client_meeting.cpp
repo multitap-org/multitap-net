@@ -81,9 +81,12 @@ bool net_client_connect_beacon(NetClient* client, const NetAddress* servers, uin
     client->pair = false;
     std::memcpy(client->meet_key, client->trust.devices[device].key, NET_KEY_SIZE);
     client->meet_pairing = false;
-    client->expect_key = false;   // the welcome checks it against our list
+    // Only that device: the beacon only says where to send, and a wrong
+    // introduction (two devices on one id, our own registration) must end at
+    // the handshake, not as a connection to someone else we paired with.
+    client->expect_key = true;
     BeaconId id;
-    if (!net_beacon_meeting_id(&client->session.identity, client->meet_key, &id))
+    if (!net_beacon_client_meeting_id(&client->session.identity, client->meet_key, &id))
     {
         return false;
     }
@@ -391,7 +394,8 @@ void net_client_ask_presence(NetClient* client, const NetAddress* servers, uint3
         uint32_t id_count = 0;
         for (size_t i = first; i < devices && id_count < BEACON_MAX_IDS; i++)
         {
-            if (!net_beacon_meeting_id(&client->session.identity, client->trust.devices[i].key, &ids[id_count]))
+            if (!net_beacon_client_meeting_id(&client->session.identity, client->trust.devices[i].key,
+                                              &ids[id_count]))
             {
                 std::memset(ids[id_count].bytes, 0xff, BEACON_ID_SIZE);   // can't be met: asks for nothing real
             }

@@ -76,7 +76,7 @@ void net_access_beacon_refresh_ids(NetAccess* access)
     for (size_t i = 0; i < access->trust.devices.size(); i++)
     {
         BeaconId id;
-        if (net_beacon_meeting_id(&access->session.identity, access->trust.devices[i].key, &id))
+        if (net_beacon_host_meeting_id(&access->session.identity, access->trust.devices[i].key, &id))
         {
             ids.push_back(id);
         }

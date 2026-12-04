@@ -699,9 +699,20 @@ static bool poll_event(NetClient* client, NetClientEvent* event)
         case NetSessionEventType::signal:
             break;
         case NetSessionEventType::secured:
+            if (crypto_verify32(session_event.remote_key, client->session.identity.public_key) == 0)
+            {
+                // This device's own host (a beacon that introduced us to our
+                // own registration, an address of ours): never a connection.
+                host_log(LogLevel::warning, "Network: that host is this device itself: not connecting");
+                net_client_refuse(client,
+                                  client->via_beacon ? NetClientRefusal::no_route : NetClientRefusal::connection,
+                                  true, event);
+                return true;
+            }
             if (client->expect_key && crypto_verify32(session_event.remote_key, client->meet_key) != 0)
             {
-                // Someone else in the host's pairing room: not who the link names.
+                // Not the device we met through the beacon (someone else in
+                // the host's pairing room, or on its id).
                 net_client_refuse(client, NetClientRefusal::unknown_host, true, event);
                 return true;
             }

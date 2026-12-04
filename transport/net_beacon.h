@@ -16,9 +16,15 @@
 //                                                         host's PUNCH came from, or
 //                                                         the INTRO address after 1 s)
 //
-// Meeting id: the first 16 bytes of BLAKE2b("multitap beacon v1" ||
-// X25519(own secret, other's public key)). Both sides of a pairing compute the
-// same id and nobody else can: the beacon never learns who is who.
+// Meeting id: the first 16 bytes of BLAKE2b("multitap beacon v2" ||
+// X25519(own secret, other's public key) || the host's public key). Both sides
+// of a pairing compute the same id for each direction and nobody else can: the
+// beacon never learns who is who. The host's key is in it (v2, 2026-12-04)
+// because two piccolos paired with each other are each the other's host: with
+// one id for both (v1) both registered it, and a MEET found our own
+// registration and introduced us to ourselves (Andrés: the desktop connecting
+// to its own IPv6 address after the SHIELD left; the server keeps one entry
+// per id and family and the SHIELD had no IPv6).
 //
 // What's checked: beacon replies must come from a server address we sent to,
 // carrying our nonce (COOKIE, REGISTERED, BOUND) or one of our ids (INTRO,
@@ -56,9 +62,13 @@ constexpr double NET_BEACON_PUNCH_SECONDS = 5.0;
 constexpr double NET_BEACON_CONNECT_AFTER = 1.0;      // no PUNCH from the host by then: connect to the INTRO address
 constexpr uint32_t NET_BEACON_MAX_PUNCHES = 8;        // places punched at once (host: clients x families)
 
-// The id both sides of a pairing compute. False if the shared secret is all
-// zeros (a key that can't be used: then the beacon isn't used either).
-bool net_beacon_meeting_id(const NetKeypair* own, const uint8_t* other_public_key, BeaconId* id);
+// The id a host registers for one paired device (`client_public_key`), and
+// the one that device meets it by (`host_public_key`): the same for the same
+// host and client, another one the other way round. False if the shared
+// secret is all zeros (a key that can't be used: then the beacon isn't used
+// either).
+bool net_beacon_host_meeting_id(const NetKeypair* own, const uint8_t* client_public_key, BeaconId* id);
+bool net_beacon_client_meeting_id(const NetKeypair* own, const uint8_t* host_public_key, BeaconId* id);
 // The key that seals signaling blobs between the same two devices (32 bytes:
 // BLAKE2b("multitap signal v1" || X25519(own, other)); net_signal.h).
 bool net_beacon_signal_key(const NetKeypair* own, const uint8_t* other_public_key, uint8_t* key);

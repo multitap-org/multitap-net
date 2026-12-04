@@ -204,7 +204,7 @@ void net_signal_host_set_rooms(NetSignal* signal, const NetKeypair* own, const u
     for (uint32_t i = 0; i < count && rooms.size() < NET_SIGNAL_MAX_ROOMS; i++)
     {
         NetSignalRoom room;
-        if (!net_beacon_meeting_id(own, device_keys[i], &room.room) ||
+        if (!net_beacon_host_meeting_id(own, device_keys[i], &room.room) ||
             !net_beacon_signal_key(own, device_keys[i], room.key))
         {
             continue;
@@ -252,7 +252,7 @@ bool net_signal_client_start(NetSignal* signal, const char* url, const NetKeypai
 {
     net_signal_stop(signal);
     NetSignalRoom room;
-    if (!net_beacon_meeting_id(own, host_key, &room.room) || !net_beacon_signal_key(own, host_key, room.key))
+    if (!net_beacon_client_meeting_id(own, host_key, &room.room) || !net_beacon_signal_key(own, host_key, room.key))
     {
         return false;
     }

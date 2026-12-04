@@ -7,8 +7,8 @@
 // (ICE, with the beacon as STUN server), and Noise XX runs on them as over
 // ENet. No relay: if ICE fails the client says it couldn't connect.
 //
-// Rooms are the same meeting ids as UDP (net_beacon_meeting_id): one per
-// pairing. The host joins one room per paired device (role host) and re-joins
+// Rooms are the same meeting ids as UDP (net_beacon_host_meeting_id /
+// net_beacon_client_meeting_id): one per pairing and direction. The host joins one room per paired device (role host) and re-joins
 // every 20 s (the server's keepalive); the client joins its host's room (role
 // client) and offers once the host is there. Blobs are encrypted end to end
 // (the beacon sees no SDP, so no IPs): XChaCha20-Poly1305 with a random nonce,
