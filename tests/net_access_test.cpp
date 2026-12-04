@@ -1848,6 +1848,166 @@ static void test_permission_trust(const char* folder)
 }
 #endif
 
+// Two piccolos, each with its NetAccess and its NetClient on one file of its
+// own (as piccolo runs them), both unsigned builds (Andrés's X1 and desktop,
+// 2026-12-04): the X1 asks, the desktop's user ticks SETTINGS and FILE
+// TRANSFER on the request, the X1's user ticks them on its last screen. Both
+// rights must reach both files, the X1's welcome and, later, the desktop's
+// welcome when it connects to the X1.
+struct TwoDevices
+{
+    NetAccess desktop_access;
+    NetClient desktop_client;
+    NetAccess x1_access;
+    NetClient x1_client;
+    NetCaps desktop_ticks = 0;          // the desktop's user, on the request
+    NetAccessEvent desktop_request;
+    bool desktop_requested = false;
+    bool desktop_granted = false;       // the X1's grant reached the desktop
+    NetCaps desktop_granted_caps = 0;
+    bool x1_code_needed = false;
+    bool x1_ready = false;
+    NetCaps x1_ready_caps = 0;
+    bool desktop_ready = false;
+    NetCaps desktop_ready_caps = 0;
+};
+
+static void two_pump(TwoDevices* two)
+{
+    NetAccessEvent access_event;
+    while (net_access_poll(&two->desktop_access, &access_event))
+    {
+        if (access_event.type == NetAccessEventType::pairing_requested)
+        {
+            two->desktop_request = access_event;
+            two->desktop_requested = true;
+            net_access_set_pairing_grants(&two->desktop_access, access_event.peer, two->desktop_ticks);
+        }
+        if (access_event.type == NetAccessEventType::granted)
+        {
+            two->desktop_granted = true;
+            two->desktop_granted_caps = access_event.caps;
+        }
+    }
+    while (net_access_poll(&two->x1_access, &access_event))
+    {
+    }
+    NetClientEvent client_event;
+    while (net_client_poll(&two->x1_client, &client_event))
+    {
+        if (client_event.type == NetClientEventType::code_needed)
+        {
+            two->x1_code_needed = true;
+        }
+        if (client_event.type == NetClientEventType::ready)
+        {
+            two->x1_ready = true;
+            two->x1_ready_caps = client_event.caps;
+        }
+    }
+    while (net_client_poll(&two->desktop_client, &client_event))
+    {
+        if (client_event.type == NetClientEventType::ready)
+        {
+            two->desktop_ready = true;
+            two->desktop_ready_caps = client_event.caps;
+        }
+    }
+    // The X1's user types the code the desktop's request shows.
+    if (two->x1_code_needed && two->desktop_requested && two->x1_client.state == NetClientState::code_wait)
+    {
+        two->x1_code_needed = false;
+        net_client_enter_code(&two->x1_client, two->desktop_request.code);
+    }
+}
+
+static void two_pump_until(TwoDevices* two, const bool* flag)
+{
+    for (int i = 0; i < 300 && !*flag; i++)
+    {
+        two_pump(two);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+}
+
+static void two_pump_for(TwoDevices* two, int milliseconds)
+{
+    for (int i = 0; i < milliseconds / 10; i++)
+    {
+        two_pump(two);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+}
+
+// The one device a file holds: both directions as saved.
+static bool two_saved(const char* path, NetCaps grants, NetCaps granted)
+{
+    NetTrust trust;
+    return net_trust_load(&trust, path) && trust.devices.size() == 1 && trust.devices[0].grants == grants &&
+           trust.devices[0].granted == granted;
+}
+
+static void test_two_devices(const char* folder)
+{
+    std::string desktop_trust = std::string(folder) + "/two_desktop_devices.cfg";
+    std::string x1_trust = std::string(folder) + "/two_x1_devices.cfg";
+    std::remove(desktop_trust.c_str());
+    std::remove(x1_trust.c_str());
+    NetKeypair desktop_key;
+    NetKeypair x1_key;
+    net_keypair_generate(&desktop_key);
+    net_keypair_generate(&x1_key);
+    NetCaps both = NET_CAP_SETTINGS | NET_CAP_SHARE;
+    NetDeviceInfo desktop_info = make_info("PC (piccolo)", NetAppKind::piccolo, NET_CAPS_ALL, both);
+    NetDeviceInfo x1_info = make_info("PICCOLO", NetAppKind::piccolo, NET_CAPS_ALL, both);
+    TwoDevices* two = new TwoDevices();
+    two->desktop_ticks = both;   // after GRANT ANYWAY, twice
+    check(net_access_create(&two->desktop_access, 0, &desktop_info, &desktop_key, desktop_trust.c_str()) &&
+              net_client_create(&two->desktop_client, &desktop_key, &desktop_info, desktop_trust.c_str()) &&
+              net_access_create(&two->x1_access, 0, &x1_info, &x1_key, x1_trust.c_str()) &&
+              net_client_create(&two->x1_client, &x1_key, &x1_info, x1_trust.c_str()),
+          "two piccolos: a NetAccess and a NetClient each");
+    NetAddress desktop_address;
+    net_address_from_text("127.0.0.1", net_host_port(&two->desktop_access.session.host), &desktop_address);
+    NetAddress x1_address;
+    net_address_from_text("127.0.0.1", net_host_port(&two->x1_access.session.host), &x1_address);
+
+    check(net_client_connect(&two->x1_client, desktop_address, true), "the X1 asks the desktop");
+    two_pump_until(two, &two->x1_ready);
+    check(two->x1_ready && two->x1_ready_caps == both, "the X1 is welcomed with both of the desktop's ticks");
+    check(!two->desktop_request.signed_build && two->desktop_request.caps == 0,
+          "an unsigned build: nothing ticked by default on the request");
+    // The X1's last screen (pairing_apply_ticks): by key, as piccolo does.
+    int32_t desktop_on_x1 = net_trust_find(&two->x1_client.trust, desktop_key.public_key);
+    check(desktop_on_x1 >= 0, "the X1 keeps the desktop");
+    if (desktop_on_x1 >= 0)
+    {
+        net_client_set_grants(&two->x1_client, static_cast<uint32_t>(desktop_on_x1), both);
+    }
+    two_pump_until(two, &two->desktop_granted);
+    check(two->desktop_granted && two->desktop_granted_caps == both, "the desktop is told both of the X1's ticks");
+    check(two_saved(desktop_trust.c_str(), both, both), "the desktop's file: both rights, both ways");
+    check(two_saved(x1_trust.c_str(), both, both), "the X1's file: both rights, both ways");
+
+    // Later the desktop connects to the X1 (FILE TRANSFER there): the X1's
+    // NetAccess welcomes it with what the X1's NetClient stored.
+    net_client_close(&two->x1_client);
+    two_pump_for(two, 300);
+    check(net_client_connect(&two->desktop_client, x1_address, false), "the desktop connects to the X1");
+    two_pump_until(two, &two->desktop_ready);
+    check(two->desktop_ready && two->desktop_ready_caps == both, "the X1 welcomes the desktop with both rights");
+    two_pump_for(two, 200);
+    check(two_saved(desktop_trust.c_str(), both, both) && two_saved(x1_trust.c_str(), both, both),
+          "both files unchanged by the second connection");
+    net_client_close(&two->desktop_client);
+    two_pump_for(two, 300);
+    net_client_destroy(&two->desktop_client);
+    net_client_destroy(&two->x1_client);
+    net_access_destroy(&two->desktop_access);
+    net_access_destroy(&two->x1_access);
+    delete two;
+}
+
 int main(int argc, char** argv)
 {
     test_caps();
@@ -1871,6 +2031,7 @@ int main(int argc, char** argv)
 #endif
         test_trust_reach(argv[1]);
         test_pairing(argv[1]);
+        test_two_devices(argv[1]);
         test_waiting_limits(argv[1]);
         test_link_unpaired(argv[1]);
         test_link_events(argv[1]);
