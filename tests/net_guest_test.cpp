@@ -1,12 +1,14 @@
 // net_guest: the derivations (the beacon's vectors, computed with Python's
 // hashlib.blake2b: deps/beacon tests/http_test.cpp has the same), every form
-// of the link, the messages, the title and the card's body.
+// of the link, the messages, the title, the card's body and what a guest may
+// send (net_access_guest_may_send).
 
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
 
+#include "net_access.h"
 #include "net_guest.h"
 
 static int g_failures = 0;
@@ -232,6 +234,37 @@ static void test_card()
     check(!net_guest_card_body(&link, "Zelda", big.data(), big.size(), &body), "a PNG too big");
 }
 
+// What a guest may send: the stream's start / stop / keyframe request, its pad
+// only at PLAY, and never a console start (81, the owner's: Andrés,
+// 2026-12-16), whatever its level.
+static void test_may_send()
+{
+    const uint8_t start[1] = {70};
+    const uint8_t stop[1] = {71};
+    const uint8_t keyframe[1] = {72};
+    const uint8_t console_start[5] = {81, 2, 0, 0, 0};
+    const uint8_t other[1] = {75};   // NET_STREAM_TUNING_RESULT
+    const uint8_t pad[4] = {1, 0, 0, 0};
+    const NetGuestLevel levels[2] = {NetGuestLevel::watch, NetGuestLevel::play};
+    for (uint32_t i = 0; i < 2; i++)
+    {
+        NetGuestLevel level = levels[i];
+        check(net_access_guest_may_send(level, NetChannel::control, start, sizeof(start)) &&
+                  net_access_guest_may_send(level, NetChannel::control, stop, sizeof(stop)) &&
+                  net_access_guest_may_send(level, NetChannel::control, keyframe, sizeof(keyframe)),
+              "a guest starts, stops and asks for keyframes");
+        check(!net_access_guest_may_send(level, NetChannel::control, console_start, sizeof(console_start)),
+              "a guest never starts a console (81)");
+        check(!net_access_guest_may_send(level, NetChannel::control, other, sizeof(other)),
+              "nor sends anything else on control");
+        check(!net_access_guest_may_send(level, NetChannel::control, nullptr, 0), "nor an empty message");
+    }
+    check(net_access_guest_may_send(NetGuestLevel::play, NetChannel::input, pad, sizeof(pad)), "PLAY: its pad");
+    check(!net_access_guest_may_send(NetGuestLevel::watch, NetChannel::input, pad, sizeof(pad)), "WATCH: no pad");
+    check(!net_access_guest_may_send(NetGuestLevel::play, NetChannel::input, console_start, sizeof(console_start)),
+          "no application message on input");
+}
+
 int main()
 {
     test_derivations();
@@ -239,6 +272,7 @@ int main()
     test_messages();
     test_titles();
     test_card();
+    test_may_send();
     if (g_failures == 0)
     {
         std::printf("net guest: all checks passed\n");

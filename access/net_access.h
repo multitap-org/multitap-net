@@ -257,6 +257,9 @@ uint32_t net_access_guest_count(const NetAccess* access);
 bool net_access_guest_ready(const NetAccess* access);
 // The guest at `peer`, or nullptr.
 const NetAccessPeer* net_access_guest(const NetAccess* access, uint32_t peer);
+// What a guest at `level` may send on `channel` (the rule above): the rest is
+// dropped (dropped_by_access). Never a console start: that is the owner's.
+bool net_access_guest_may_send(NetGuestLevel level, NetChannel channel, const uint8_t* data, size_t size);
 
 // The two together, for a status line: can paired devices reach us from
 // outside? `registered` when the UDP registration holds or the signaling

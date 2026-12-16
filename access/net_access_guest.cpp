@@ -102,25 +102,21 @@ void net_access_on_guest_hello(NetAccess* access, uint32_t index, const uint8_t*
 // What a guest may send: the stream's start, stop and keyframe requests on the
 // control channel, and its pad on the input channel when the link says PLAY.
 // Nothing that changes the host for everyone (headless, tuning, actions).
-static bool guest_may_send(const NetAccess* access, NetChannel channel, const uint8_t* data, size_t size)
+bool net_access_guest_may_send(NetGuestLevel level, NetChannel channel, const uint8_t* data, size_t size)
 {
     if (channel == NetChannel::input)
     {
         // A pad packet (a type below NET_MESSAGE_FIRST_APP): an application
         // message here (share requests ...) is not a pad.
-        return access->guest_level == NetGuestLevel::play && net_message_type(data, size) < NET_MESSAGE_FIRST_APP;
+        return level == NetGuestLevel::play && net_message_type(data, size) < NET_MESSAGE_FIRST_APP;
     }
     if (channel != NetChannel::control)
     {
         return false;
     }
+    // Never NET_STREAM_CONSOLE_START (81): only the host and the owner's
+    // paired devices start a console (Andrés, 2026-12-16).
     uint8_t type = net_message_type(data, size);
-    if (type == 81)
-    {
-        // NET_STREAM_CONSOLE_START (net_stream.h): a guest that plays starts
-        // the link cable console of its port (Andrés, 2026-12-16, Q1).
-        return access->guest_level == NetGuestLevel::play;
-    }
     return type == 70 || type == 71 || type == 72;   // NET_STREAM_START, STOP, KEYFRAME_REQUEST (net_stream.h)
 }
 
@@ -130,7 +126,7 @@ bool net_access_on_guest_message(NetAccess* access, uint32_t index, const NetSes
 {
     NetAccessPeer* peer = &access->peers[index];
     if (peer->guest_leaving ||
-        !guest_may_send(access, session_event->channel, session_event->data, session_event->size))
+        !net_access_guest_may_send(access->guest_level, session_event->channel, session_event->data, session_event->size))
     {
         access->dropped_by_access++;
         return false;
