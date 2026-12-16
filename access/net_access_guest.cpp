@@ -115,6 +115,12 @@ static bool guest_may_send(const NetAccess* access, NetChannel channel, const ui
         return false;
     }
     uint8_t type = net_message_type(data, size);
+    if (type == 81)
+    {
+        // NET_STREAM_CONSOLE_START (net_stream.h): a guest that plays starts
+        // the link cable console of its port (Andrés, 2026-12-16, Q1).
+        return access->guest_level == NetGuestLevel::play;
+    }
     return type == 70 || type == 71 || type == 72;   // NET_STREAM_START, STOP, KEYFRAME_REQUEST (net_stream.h)
 }
 
