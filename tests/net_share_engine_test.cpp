@@ -24,6 +24,7 @@
 
 #include "host_fs.h"
 #include "net_link.h"
+#include "net_share_client.h"
 #include "net_share_engine.h"
 #include "net_share_folders.h"
 
@@ -54,6 +55,7 @@ struct Run
     bool     sender_cancelled = false;
     int32_t  corrupt_chunk = -1;     // this chunk (counting from 0) gets one byte changed on the way
     int32_t  chunks_seen = 0;
+    bool     end_first = false;      // the end overtakes the chunks still on the way (two channels)
 };
 
 static void deliver_to_receiver(NetShareEngine* receiver, std::vector<uint8_t>* message, Run* run)
@@ -144,7 +146,14 @@ static void pump(NetShareEngine* sender, NetShareEngine* receiver, Wire* wire, R
             }
             run->chunks_seen++;
         }
-        wire->to_receiver.push_back(message);
+        if (run->end_first && out[0] == static_cast<uint8_t>(NetShareMessage::end))
+        {
+            wire->to_receiver.push_front(message);
+        }
+        else
+        {
+            wire->to_receiver.push_back(message);
+        }
     }
     for (;;)
     {
@@ -315,6 +324,33 @@ int main(int argc, char** argv)
         check(run.chunk_bytes == size, "every byte sent once");
         clear_both(&sender, &receiver);
     }
+
+    // The end before the last chunks (an older build sends it on control,
+    // ordered apart from the chunks; WebRTC's backlog made it every copy):
+    // kept, and the file checked once it's all there.
+    {
+        std::string source = local + "/early-end.bin";
+        size_t size = 3 * 1024 * 1024 + 777;
+        make_file(&source, size, 9);
+        Wire wire;
+        Run run;
+        run.end_first = true;
+        check(begin_copy(&folders, &sender, &receiver, 9, &source, size, "games/early-end.bin", 0, &target, &part,
+                         &offset),
+              "early end: copy begins");
+        check(pump_until_done(&sender, &receiver, &wire, &run, 3, 0), "early end: copy finishes");
+        NetShareProgress a;
+        NetShareProgress b;
+        net_share_engine_progress(&sender, &a);
+        net_share_engine_progress(&receiver, &b);
+        check(a.status == NetShareStatus::ok && b.status == NetShareStatus::ok, "early end: both sides ok");
+        check(same_files(&source, &target), "early end: the copy is the same, byte for byte");
+        clear_both(&sender, &receiver);
+    }
+    check(net_share_channel(static_cast<uint8_t>(NetShareMessage::end)) == NetChannel::files &&
+              net_share_channel(static_cast<uint8_t>(NetShareMessage::chunk)) == NetChannel::files &&
+              net_share_channel(static_cast<uint8_t>(NetShareMessage::progress)) == NetChannel::control,
+          "a copy's end goes on the chunks' channel, after the last one");
 
     // Nothing while the transport says no.
     {

@@ -494,9 +494,13 @@ bool net_share_engine_on_end(NetShareEngine* engine, uint32_t id, const uint8_t*
     {
         return false;
     }
-    if (engine->moved != engine->size || engine->end_received)
+    // An end may come before the last chunks (an older build sends it on
+    // control, ordered apart from the chunks): its hash is kept, and the
+    // file is checked once the whole of it is written (the writer waits for
+    // both).
+    if (engine->end_received)
     {
-        return violation(engine, "an end before the whole file");
+        return violation(engine, "a second end");
     }
     std::memcpy(engine->expected, hash, NET_SHARE_HASH_SIZE);
     engine->end_received = true;

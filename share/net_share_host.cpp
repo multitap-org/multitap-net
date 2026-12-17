@@ -594,10 +594,12 @@ bool net_share_host_handle(NetShareHost* share, NetAccess* access, const NetAcce
     // (review 2026-11-29, access A1): the device must have SHARE now, must not
     // be a guest (guests have no capabilities, only the stream), and the
     // message must come on the channel it belongs to: requests, progress,
-    // end, result and cancel on control, chunks on files. Dropped silently
-    // (a flood would flood the log; NetAccess counts what it drops).
+    // result and cancel on control, chunks and end on files (an end on
+    // control too: an older build sends it there). Dropped silently (a flood
+    // would flood the log; NetAccess counts what it drops).
     NetChannel channel = net_share_channel(event->data[0]);
-    if (event->guest || (event->caps & NET_CAP_SHARE) == 0 || event->channel != channel)
+    bool old_end = event->data[0] == static_cast<uint8_t>(NetShareMessage::end) && event->channel == NetChannel::control;
+    if (event->guest || (event->caps & NET_CAP_SHARE) == 0 || (event->channel != channel && !old_end))
     {
         return true;
     }

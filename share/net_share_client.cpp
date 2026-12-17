@@ -406,7 +406,13 @@ bool net_share_client_handle(NetShareClient* client, const uint8_t* data, size_t
 
 NetChannel net_share_channel(uint8_t type)
 {
-    return type == static_cast<uint8_t>(NetShareMessage::chunk) ? NetChannel::files : NetChannel::control;
+    // A copy's end goes after its last chunk, on the same channel: channels
+    // are ordered each on its own (ENet's, WebRTC's streams), and an end on
+    // control overtook the chunks still queued (every copy through WebRTC
+    // stopped as "an end before the whole file").
+    return type == static_cast<uint8_t>(NetShareMessage::chunk) || type == static_cast<uint8_t>(NetShareMessage::end)
+               ? NetChannel::files
+               : NetChannel::control;
 }
 
 size_t net_share_client_take(NetShareClient* client, bool may_send, uint8_t* out, size_t capacity,

@@ -144,8 +144,9 @@ uint32_t net_share_client_op(NetShareClient* client, NetShareOpKind kind, const 
 // A message from the host: true if it was piccolo-share's.
 bool net_share_client_handle(NetShareClient* client, const uint8_t* data, size_t size);
 
-// The channel a share message of this type goes on: chunks on files, every
-// other message on control (the host's side uses this too).
+// The channel a share message of this type goes on: chunks and a copy's end on
+// files (the end after the last chunk), every other message on control
+// (the host's side uses this too).
 NetChannel net_share_channel(uint8_t type);
 
 // The next message to send (0 = nothing now) and its channel. Chunks only
