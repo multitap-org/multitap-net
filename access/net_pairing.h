@@ -93,6 +93,12 @@ enum class NetMessage : uint8_t
 constexpr uint32_t NET_LINK_PING_MS = 150;
 constexpr uint32_t NET_LINK_TIMEOUT_MS = 700;
 constexpr uint32_t NET_LINK_LOST_TIMEOUT_MS = 1000;
+// Over WebRTC (a browser's link, through the beacon's signaling: across the
+// internet, where round trips are longer and jitter larger) NetHost's own
+// pings (net_host.h) at this pace and timeout, on both ends; the same for
+// that device's WebRTC sessions while its link is lost.
+constexpr uint32_t NET_LINK_REMOTE_PING_MS = 250;
+constexpr uint32_t NET_LINK_REMOTE_TIMEOUT_MS = 1500;
 constexpr uint8_t NET_MESSAGE_FIRST_APP = 16;
 constexpr uint8_t NET_MESSAGE_FIRST_STREAM = 64;
 constexpr uint8_t NET_MESSAGE_FIRST_SETTINGS = 128;

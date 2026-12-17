@@ -830,6 +830,15 @@ bool net_host_peer_address(const NetHost* host, uint32_t peer, NetAddress* addre
 
 bool net_host_peer_set_timeout(NetHost* host, uint32_t peer, uint32_t ping_ms, uint32_t timeout_ms)
 {
+    if (net_host_is_rtc(host, peer))
+    {
+        NetHostSlot* slot = &host->slots[peer];
+        slot->ping_seconds = ping_ms > 0 ? static_cast<double>(ping_ms) / 1000.0 : NET_HOST_PING_SECONDS;
+        slot->timeout_seconds = static_cast<double>(timeout_ms) / 1000.0;
+        slot->heard_at = net_seconds();   // counted from now
+        slot->next_ping = 0.0;            // the new pace from the next look
+        return true;
+    }
     ENetPeer* enet_peer = enet_peer_of(host, peer);
     if (enet_peer == nullptr)
     {

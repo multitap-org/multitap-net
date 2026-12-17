@@ -242,19 +242,19 @@ void net_client_set_verify_build(NetClient* client, NetVerifyBuildFn verify, voi
 // hello carried: pairing binds it). Cut and cleaned as net_device_info_set_name.
 void net_client_set_name(NetClient* client, const char* name);
 
-// How fast the direct connections (net_client_connect) give up on a host
-// that stops answering, from the next one on (net_host_peer_set_timeout):
-// a ping after `ping_ms` of silence, gone (`closed`, or `refused`
-// connection while connecting) after `timeout_ms` unanswered. 0, 0 = ENet's
-// defaults (5 to 30 s). A paired link that only says who is there
+// How fast the connections give up on a host that stops answering, from the
+// next one on (net_host_peer_set_timeout): a ping after `ping_ms` of
+// silence, gone (`closed`, or `refused` connection while connecting) after
+// `timeout_ms` unanswered. A direct one (net_client_connect) from its start,
+// one through the beacon (UDP or WebRTC) once it's secured. 0, 0 = the
+// defaults (ENet's 5 to 30 s; WebRTC's own 10-15 s). A paired link that only says who is there
 // (net_paired_links.h) wants it short; a connection that carries a stream or
 // a speed test keeps the defaults (a full link delays the acks).
 void net_client_set_timeout(NetClient* client, uint32_t ping_ms, uint32_t timeout_ms);
 // The same for the connection running now only (the next ones keep
 // net_client_set_timeout's): piccoletto shortens its feature connection's
 // while the host's paired link is lost (NET_LINK_LOST_TIMEOUT_MS) and puts
-// ENet's defaults back (0, 0) when it's back. False if no direct connection
-// runs (a WebRTC one has NetHost's own pings).
+// the defaults back (0, 0) when it's back. False if no connection runs.
 bool net_client_set_connection_timeout(NetClient* client, uint32_t ping_ms, uint32_t timeout_ms);
 // This client is a paired link (net_paired_links.h): its hello says so
 // (link_hello), so the host counts it apart and shows it nowhere, and it

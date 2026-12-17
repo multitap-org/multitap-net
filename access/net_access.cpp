@@ -733,9 +733,10 @@ bool net_access_device_linked(const NetAccess* access, const uint8_t* key)
 
 // The real sessions of the device with `key`: `lost` = its link was lost, so
 // they give up after NET_LINK_LOST_TIMEOUT_MS unanswered (it may be gone);
-// back to ENet's defaults when its link is back (a stream fills a session and
-// delays its acks: a short timeout would drop a healthy one). WebRTC sessions
-// have NetHost's own pings, not ENet's: left alone.
+// back to the defaults when its link is back (a stream fills a session and
+// delays its acks: a short timeout would drop a healthy one). A WebRTC
+// session gets NetHost's own pings at the WebRTC link's pace
+// (NET_LINK_REMOTE_TIMEOUT_MS).
 void net_access_sessions_link_lost(NetAccess* access, const uint8_t* key, bool lost)
 {
     for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
@@ -749,9 +750,16 @@ void net_access_sessions_link_lost(NetAccess* access, const uint8_t* key, bool l
         peer->link_lost = lost;
         if (lost)
         {
-            host_log(LogLevel::info, "Network: \"%s\"'s paired link was lost: its session (peer %u) is given %u ms",
-                     peer->info.name, static_cast<unsigned>(i), static_cast<unsigned>(NET_LINK_LOST_TIMEOUT_MS));
-            net_session_set_timeout(&access->session, i, NET_LINK_PING_MS, NET_LINK_LOST_TIMEOUT_MS);
+            host_log(LogLevel::info, "Network: \"%s\"'s paired link was lost: its session (peer %u) gets a short timeout",
+                     peer->info.name, static_cast<unsigned>(i));
+            if (net_host_peer_transport(&access->session.host, i) == NetTransport::rtc)
+            {
+                net_session_set_timeout(&access->session, i, NET_LINK_REMOTE_PING_MS, NET_LINK_REMOTE_TIMEOUT_MS);
+            }
+            else
+            {
+                net_session_set_timeout(&access->session, i, NET_LINK_PING_MS, NET_LINK_LOST_TIMEOUT_MS);
+            }
         }
         else
         {

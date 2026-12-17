@@ -29,11 +29,19 @@
 // too (a try every TIMEOUT + RETRY). The traffic: a ping and its answer every
 // 150 ms per host; a try to an absent host is a few ENet packets a second.
 //
-// Across the internet there is no link (a browser has only WebRTC through the
-// beacon; keeping those up is left for later): only presence, the beacon asked
-// every NET_PAIRED_LINKS_PRESENCE_SECONDS which paired devices are registered
-// there now (net_client_ask_presence; its name looked up on a thread of its
-// own: DNS blocks, and the links' thread must keep polling).
+// Through the beacon (a want with no LAN address and a beacon's name: the
+// browser, which has only WebRTC through the beacon's signaling), the same
+// light link: net_client_connect_beacon_named, NetHost's own pings over the
+// data channel every NET_LINK_REMOTE_PING_MS, gone after
+// NET_LINK_REMOTE_TIMEOUT_MS of silence (net_host.h), on both ends. A try
+// that finds nobody is tried again NET_PAIRED_LINK_REMOTE_RETRY_SECONDS later
+// (the beacon is asked each time); at most NET_PAIRED_LINKS_REMOTE_MAX of
+// them (a browser has a few WebRTC instances: net_rtc_emscripten.cpp).
+//
+// Presence across the internet for the rest (a phone away from home): the
+// beacon asked every NET_PAIRED_LINKS_PRESENCE_SECONDS which paired devices
+// are registered there now (net_client_ask_presence; its name looked up on a
+// thread of its own: DNS blocks, and the links' thread must keep polling).
 //
 // Every function takes the links' lock itself; the thread takes it for its
 // polls. Nothing here touches SDL or the app.
@@ -51,6 +59,8 @@ constexpr uint32_t NET_PAIRED_LINKS_MAX = 8;              // devices held at onc
 constexpr uint32_t NET_PAIRED_LINK_PING_MS = NET_LINK_PING_MS;         // a ping after this much silence (150 ms)
 constexpr uint32_t NET_PAIRED_LINK_TIMEOUT_MS = NET_LINK_TIMEOUT_MS;   // unanswered this long: gone (700 ms; ping + timeout < 1 s)
 constexpr double   NET_PAIRED_LINK_RETRY_SECONDS = 0.2;   // after a close or a failed try
+constexpr double   NET_PAIRED_LINK_REMOTE_RETRY_SECONDS = 3.0;   // ... through the beacon (it's asked each time)
+constexpr uint32_t NET_PAIRED_LINKS_REMOTE_MAX = 4;       // links through the beacon at once (more are left out)
 constexpr double   NET_PAIRED_LINKS_PRESENCE_SECONDS = 2.0;   // the beacon asked this often
 constexpr double   NET_PAIRED_LINKS_LOOKUP_RETRY_SECONDS = 10.0;   // a beacon name that didn't resolve
 constexpr uint32_t NET_PAIRED_LINKS_POLL_MS = 20;
@@ -72,11 +82,13 @@ struct NetPairedLinkEvent
     NetDeviceInfo          host;                     // up: what it said about itself
 };
 
-// One device the app wants a link to, where it answers on the LAN.
+// One device the app wants a link to: where it answers on the LAN, or (no
+// address: port 0) the beacon to meet it through.
 struct NetPairedLinkWant
 {
-    uint8_t    key[NET_KEY_SIZE] = {};
-    NetAddress address;
+    uint8_t     key[NET_KEY_SIZE] = {};
+    NetAddress  address;
+    std::string beacon;   // "name" or "name:port"; used only without an address
 };
 
 struct NetPairedLink
@@ -84,7 +96,9 @@ struct NetPairedLink
     bool       wanted = false;       // in the app's last set
     uint8_t    key[NET_KEY_SIZE] = {};
     NetAddress address;
+    std::string beacon;              // through the beacon when address.port is 0
     bool       up = false;           // welcomed: messages flow
+    bool       failed = false;       // its last try or connection ended (nobody there): not up
     double     retry_at = 0.0;
     bool       made = false;         // `client` is created (kept until stop: a slot moves to another device)
     NetClient  client;
@@ -136,6 +150,9 @@ void net_paired_links_sync(NetPairedLinks* links, const NetPairedLinkWant* wants
 
 // The link to `key` is up now.
 bool net_paired_links_up(NetPairedLinks* links, const uint8_t* key);
+// The link to `key` isn't up, and its last try (or its connection) ended:
+// nobody answered there. False while its first try runs.
+bool net_paired_links_failed(NetPairedLinks* links, const uint8_t* key);
 // At the beacon's last answer, `key` was registered there (online across the
 // internet); false before any answer.
 bool net_paired_links_remote(NetPairedLinks* links, const uint8_t* key);

@@ -105,7 +105,14 @@ static void take_link(NetAccess* access, uint32_t index)
     }
     peer->state = NetAccessPeerState::link;
     peer->link = true;
-    net_session_set_timeout(&access->session, index, NET_LINK_PING_MS, NET_LINK_TIMEOUT_MS);
+    if (net_host_peer_transport(&access->session.host, index) == NetTransport::rtc)
+    {
+        net_session_set_timeout(&access->session, index, NET_LINK_REMOTE_PING_MS, NET_LINK_REMOTE_TIMEOUT_MS);
+    }
+    else
+    {
+        net_session_set_timeout(&access->session, index, NET_LINK_PING_MS, NET_LINK_TIMEOUT_MS);
+    }
     net_access_send_welcome(access, index);
     net_access_sessions_link_lost(access, peer->key, false);   // it's back: its sessions keep ENet's defaults again
 }

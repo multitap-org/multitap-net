@@ -743,6 +743,12 @@ static bool poll_event(NetClient* client, NetClientEvent* event)
             std::memcpy(client->host_key, session_event.remote_key, NET_KEY_SIZE);
             std::memcpy(client->handshake_hash, session_event.handshake_hash, NET_HASH_SIZE);
             client->state = NetClientState::waiting;
+            if (client->timeout_ms != 0 || client->timeout_ping_ms != 0)
+            {
+                // Through the beacon too (UDP or WebRTC): the connection is
+                // only known to be this one now.
+                net_session_set_timeout(&client->session, client->peer, client->timeout_ping_ms, client->timeout_ms);
+            }
             if (!client->guest)
             {
                 // Who we are, before anything else (a paired link says it's one).

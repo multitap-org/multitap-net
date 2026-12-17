@@ -53,8 +53,12 @@ constexpr uint32_t RECORD_WRAP = 0xFFFFFFFFu;
 constexpr uint32_t COMMAND_RING_SIZE = 2u * 1024 * 1024;
 constexpr uint32_t PEER_RING_SIZE = 2u * 1024 * 1024;     // a stream burst while the network thread sleeps
 constexpr uint32_t SOCKET_RING_SIZE = 64u * 1024;         // signaling messages (4 KiB at most each)
-constexpr uint32_t MAX_INSTANCES = 4;
-constexpr uint32_t MAX_SOCKETS = 8;
+// A NetRtc per NetHost that enabled WebRTC: the app's connection, its pairing
+// and guest clients, and up to NET_PAIRED_LINKS_REMOTE_MAX paired links
+// (light links in the browser, 2026-12-17), each with its signaling socket.
+// A ring is allocated the first time an instance is used.
+constexpr uint32_t MAX_INSTANCES = 8;
+constexpr uint32_t MAX_SOCKETS = 12;
 constexpr uint32_t SLOTS = NET_RTC_MAX_PEERS * NET_CHANNEL_COUNT;
 
 static_assert(NET_RTC_MAX_PEERS <= 255, "a peer index is one byte in a record");

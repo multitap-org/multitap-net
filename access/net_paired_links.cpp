@@ -45,8 +45,7 @@ static bool make_client(NetPairedLinks* links, NetPairedLink* link)
         net_client_destroy(&link->client);
         return false;
     }
-    net_client_set_timeout(&link->client, NET_PAIRED_LINK_PING_MS, NET_PAIRED_LINK_TIMEOUT_MS);
-    net_client_set_link(&link->client, true);   // link_hello: no place on the host, invisible there
+    net_client_set_link(&link->client, true);   // (its timeouts are set at each try: LAN or the beacon)   // link_hello: no place on the host, invisible there
     link->made = true;
     return true;
 }
@@ -59,6 +58,7 @@ static void take_client_event(NetPairedLinks* links, NetPairedLink* link, const 
     {
     case NetClientEventType::ready:
         link->up = true;
+        link->failed = false;
         if (link->wanted)
         {
             push_event(links, NetPairedLinkEventType::up, link->key, event->caps, &event->host);
@@ -85,7 +85,8 @@ static void take_client_event(NetPairedLinks* links, NetPairedLink* link, const 
     {
         bool was_up = link->up;
         link->up = false;
-        link->retry_at = now + NET_PAIRED_LINK_RETRY_SECONDS;
+        link->failed = true;
+        link->retry_at = now + (link->address.port == 0 ? NET_PAIRED_LINK_REMOTE_RETRY_SECONDS : NET_PAIRED_LINK_RETRY_SECONDS);
         if (was_up && link->wanted)
         {
             push_event(links, NetPairedLinkEventType::down, link->key, 0, nullptr);
@@ -126,20 +127,34 @@ static void step_link(NetPairedLinks* links, NetPairedLink* link, double now)
         link->up = false;
         return;
     }
-    if (client->state != NetClientState::idle || now < link->retry_at || link->address.port == 0)
+    bool remote = link->address.port == 0;
+    if (client->state != NetClientState::idle || now < link->retry_at || (remote && link->beacon.empty()))
     {
         return;
     }
     // Only a device still in our paired list (one that forgot us would
     // answer `not_paired` at every try).
     net_client_refresh_trust(client);
-    if (net_trust_find(&client->trust, link->key) < 0)
+    int32_t device = net_trust_find(&client->trust, link->key);
+    if (device < 0)
     {
         return;
     }
-    if (!net_client_connect(client, link->address, false))
+    bool started = false;
+    if (remote)
     {
-        link->retry_at = now + NET_PAIRED_LINK_RETRY_SECONDS;
+        net_client_set_timeout(client, NET_LINK_REMOTE_PING_MS, NET_LINK_REMOTE_TIMEOUT_MS);
+        started = net_client_connect_beacon_named(client, link->beacon.c_str(), static_cast<uint32_t>(device));
+    }
+    else
+    {
+        net_client_set_timeout(client, NET_PAIRED_LINK_PING_MS, NET_PAIRED_LINK_TIMEOUT_MS);
+        started = net_client_connect(client, link->address, false);
+    }
+    if (!started)
+    {
+        link->failed = true;
+        link->retry_at = now + (remote ? NET_PAIRED_LINK_REMOTE_RETRY_SECONDS : NET_PAIRED_LINK_RETRY_SECONDS);
     }
 }
 
@@ -362,8 +377,17 @@ void net_paired_links_sync(NetPairedLinks* links, const NetPairedLinkWant* wants
 {
     std::lock_guard<std::mutex> guard(links->lock);
     bool keep[NET_PAIRED_LINKS_MAX] = {};
+    uint32_t remote_count = 0;
     for (uint32_t w = 0; w < count; w++)
     {
+        if (wants[w].address.port == 0)
+        {
+            if (wants[w].beacon.empty() || remote_count == NET_PAIRED_LINKS_REMOTE_MAX)
+            {
+                continue;   // nowhere to reach it, or as many through the beacon as a browser holds
+            }
+            remote_count++;
+        }
         NetPairedLink* link = find_link(links, wants[w].key);
         if (link == nullptr)
         {
@@ -374,12 +398,15 @@ void net_paired_links_sync(NetPairedLinks* links, const NetPairedLinkWant* wants
             }
             std::memcpy(link->key, wants[w].key, NET_KEY_SIZE);
             link->address = wants[w].address;
+            link->beacon = wants[w].beacon;
             link->up = false;
+            link->failed = false;
             link->retry_at = 0.0;
         }
-        if (!net_address_equal(link->address, wants[w].address) && !link->up)
+        if ((!net_address_equal(link->address, wants[w].address) || link->beacon != wants[w].beacon) && !link->up)
         {
             link->address = wants[w].address;
+            link->beacon = wants[w].beacon;
             link->retry_at = 0.0;   // somewhere new: try there now
         }
         if (!link->wanted)
@@ -403,6 +430,13 @@ bool net_paired_links_up(NetPairedLinks* links, const uint8_t* key)
     std::lock_guard<std::mutex> guard(links->lock);
     NetPairedLink* link = find_link(links, key);
     return link != nullptr && link->wanted && link->up;
+}
+
+bool net_paired_links_failed(NetPairedLinks* links, const uint8_t* key)
+{
+    std::lock_guard<std::mutex> guard(links->lock);
+    NetPairedLink* link = find_link(links, key);
+    return link != nullptr && link->wanted && !link->up && link->failed;
 }
 
 bool net_paired_links_remote(NetPairedLinks* links, const uint8_t* key)

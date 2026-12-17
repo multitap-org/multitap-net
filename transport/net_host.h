@@ -148,6 +148,12 @@ struct NetHostSlot
     float        round_trip_ms = 0.0f;  // smoothed like ENet's (1/8 per sample)
     float        jitter_ms = 0.0f;      // its mean deviation (1/4 per sample)
     float        loss = 0.0f;           // of the last full window, 0..1
+    // net_host_peer_set_timeout on a WebRTC peer: a ping this often, and the
+    // peer closed once nothing came from it for `timeout_seconds` (0 = never:
+    // the browser's or libdatachannel's own 10-15 s).
+    double       ping_seconds = NET_HOST_PING_SECONDS;
+    double       timeout_seconds = 0.0;
+    double       heard_at = -1.0;       // the last time anything came from it (-1 = not yet looked)
 };
 
 struct NetEvent
@@ -280,8 +286,10 @@ uint32_t net_host_free_slots(const NetHost* host);
 // after this much silence; `timeout_ms`: a reliable packet (a ping too) not
 // acknowledged for this long ends the connection (`disconnected`). A
 // connection still being made fails in that time too. 0 = ENet's default.
-// Only ENet peers (WebRTC's are NetHost's own pings: NET_HOST_PING_SECONDS).
-// False if `peer` isn't an ENet peer.
+// A WebRTC peer (light paired links in a browser, Andrés 2026-12-17): NetHost's
+// own pings every `ping_ms` (0 = NET_HOST_PING_SECONDS), and the peer closed
+// (`disconnected`) once nothing at all came from it for `timeout_ms` (0 = no
+// such limit: the backend's own). False if `peer` isn't connected.
 bool net_host_peer_set_timeout(NetHost* host, uint32_t peer, uint32_t ping_ms, uint32_t timeout_ms);
 
 // Polite: queued data is sent first, then `disconnected` follows.

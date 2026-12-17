@@ -226,6 +226,111 @@ static void test_offer_replay()
     delete session;
 }
 
+// --- light paired links over WebRTC (a browser's, 2026-12-17) ---------------
+
+// What a light-link check saw while pumping.
+struct LightSeen
+{
+    uint32_t authorized = 0;   // the host's frontend heard of a connection
+    bool link_ready = false;
+    bool link_closed = false;
+    bool phone_closed = false;
+};
+
+// Polls the host (unless `host_frozen`), the link and the phone (unless
+// `phones_frozen`) for up to `milliseconds`, or until `*until` is true. The
+// seconds it took (or -1).
+static double light_pump(NetAccess* access, NetClient* link, NetClient* phone, LightSeen* seen, bool host_frozen,
+                         bool phones_frozen, const bool* until, int milliseconds)
+{
+    double start = net_seconds();
+    while (net_seconds() - start < milliseconds / 1000.0)
+    {
+        if (until != nullptr && *until)
+        {
+            return net_seconds() - start;
+        }
+        if (!host_frozen)
+        {
+            NetAccessEvent event;
+            while (net_access_poll(access, &event))
+            {
+                seen->authorized += event.type == NetAccessEventType::authorized ? 1u : 0u;
+            }
+        }
+        if (!phones_frozen)
+        {
+            NetClientEvent event;
+            while (net_client_poll(link, &event))
+            {
+                seen->link_ready = seen->link_ready || event.type == NetClientEventType::ready;
+                seen->link_closed = seen->link_closed || event.type == NetClientEventType::closed ||
+                                    event.type == NetClientEventType::refused;
+            }
+            while (net_client_poll(phone, &event))
+            {
+                seen->phone_closed = seen->phone_closed || event.type == NetClientEventType::closed;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return until != nullptr && *until ? net_seconds() - start : -1.0;
+}
+
+// A browser's light link: through the signaling, beside the phone's WebRTC
+// session; invisible to the host's frontend and no session place; NetHost's
+// own pings over the data channel tell each side within ~2 s that the other
+// vanished (NET_LINK_REMOTE_TIMEOUT_MS), and the session follows.
+static void light_link_checks(NetAccess* access, NetClient* phone, const NetKeypair* client_key,
+                              const NetDeviceInfo* phone_info, const char* client_hosts, const char* url)
+{
+    NetClient* link = new NetClient();
+    check(net_client_create(link, client_key, phone_info, client_hosts), "web link: client created");
+    net_client_set_link(link, true);
+    net_client_set_timeout(link, NET_LINK_REMOTE_PING_MS, NET_LINK_REMOTE_TIMEOUT_MS);
+    net_client_set_signal(link, url, nullptr);
+    LightSeen seen;
+    check(net_client_connect_beacon(link, nullptr, 0, 0), "web link: meets through signaling");
+    light_pump(access, link, phone, &seen, false, false, &seen.link_ready, 15000);
+    check(seen.link_ready && link->via_signal, "web link: up over WebRTC");
+    light_pump(access, link, phone, &seen, false, false, nullptr, 300);
+    check(seen.authorized == 0 && net_access_link_count(access) == 1 && net_access_session_count(access) == 1,
+          "web link: beside the phone's session, invisible, no session place");
+
+    // The host vanishes (no goodbye): the link says so, then the session.
+    double link_gone = light_pump(access, link, phone, &seen, true, false, &seen.link_closed, 5000);
+    check(link_gone >= 0.0 && link_gone < 2.2 && !seen.phone_closed,
+          "web link: a host that vanished is seen within ~2 s (the WebRTC session hasn't noticed)");
+    check(net_client_set_connection_timeout(phone, NET_LINK_REMOTE_PING_MS, NET_LINK_REMOTE_TIMEOUT_MS),
+          "web link: the session's timeout is made short");
+    double phone_gone = light_pump(access, link, phone, &seen, true, false, &seen.phone_closed, 5000);
+    check(phone_gone >= 0.0 && phone_gone < 2.2, "web link: and the session ends soon after");
+    std::printf("web link: host gone: link down after %.3f s, the session %.3f s after that\n", link_gone, phone_gone);
+
+    // The host is back: the link comes up again; then the phone vanishes and
+    // the host lets its link go within ~2 s.
+    light_pump(access, link, phone, &seen, false, false, nullptr, 2500);   // its stale peers time out
+    seen.link_ready = false;
+    seen.link_closed = false;
+    check(net_client_connect_beacon(link, nullptr, 0, 0), "web link: meets again");
+    light_pump(access, link, phone, &seen, false, false, &seen.link_ready, 15000);
+    check(seen.link_ready && net_access_link_count(access) == 1, "web link: up again");
+    double start = net_seconds();
+    double host_lost = -1.0;
+    while (net_seconds() - start < 5.0 && host_lost < 0.0)
+    {
+        light_pump(access, link, phone, &seen, false, true, nullptr, 20);
+        if (net_access_link_count(access) == 0)
+        {
+            host_lost = net_seconds() - start;
+        }
+    }
+    std::printf("web link: phone gone: the host let its link go after %.3f s\n", host_lost);
+    check(host_lost >= 0.0 && host_lost < 2.2, "web link: a phone that vanished is let go within ~2 s");
+    net_client_destroy(link);
+    delete link;
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 3)
@@ -449,6 +554,8 @@ int main(int argc, char** argv)
     check(host_paired, "host saw it pair");
     net_client_destroy(tablet);
     delete tablet;
+
+    light_link_checks(access, phone, &client_key, &phone_info, client_hosts.c_str(), url.c_str());
 
     net_client_destroy(phone);
     net_access_destroy(access);
