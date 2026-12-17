@@ -116,7 +116,6 @@ static void take_link(NetAccess* access, uint32_t index)
         net_session_set_timeout(&access->session, index, NET_LINK_PING_MS, NET_LINK_TIMEOUT_MS);
     }
     net_access_send_welcome(access, index);
-    net_access_sessions_link_lost(access, peer->key, false);   // it's back: its sessions keep ENet's defaults again
 }
 
 // hello from a paired device: welcome it with what it may use, and keep its
@@ -174,7 +173,8 @@ void net_access_on_paired_hello(NetAccess* access, uint32_t index, const uint8_t
         peer->state = NetAccessPeerState::none;
         return;
     }
-    peer->state = NetAccessPeerState::authorized;   // ENet's timeouts (link_lost false) until its link is lost
+    peer->state = NetAccessPeerState::authorized;
+    net_access_session_timers(access, index);   // it holds through a silence (NET_SESSION_*)
     net_access_send_welcome(access, index);
     event->type = NetAccessEventType::authorized;
     event->device = peer->device;

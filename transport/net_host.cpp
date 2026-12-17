@@ -853,6 +853,33 @@ bool net_host_peer_set_timeout(NetHost* host, uint32_t peer, uint32_t ping_ms, u
     return true;
 }
 
+uint32_t net_host_peer_silent_ms(const NetHost* host, uint32_t peer)
+{
+    if (net_host_is_rtc(host, peer))
+    {
+        const NetHostSlot* slot = &host->slots[peer];
+        double silent = net_seconds() - slot->heard_at;
+        if (slot->heard_at < 0.0 || silent <= 0.0)
+        {
+            return 0;
+        }
+        return static_cast<uint32_t>(silent * 1000.0);
+    }
+    const ENetPeer* enet_peer = enet_peer_of(host, peer);
+    if (enet_peer == nullptr || enet_peer->state != ENET_PEER_STATE_CONNECTED || enet_peer->lastReceiveTime == 0)
+    {
+        return 0;
+    }
+    // ENet's own clock (lastReceiveTime is in it); a time ahead of it (set
+    // during this very service) is no silence.
+    enet_uint32 now = enet_time_get();
+    if (ENET_TIME_LESS(now, enet_peer->lastReceiveTime))
+    {
+        return 0;
+    }
+    return ENET_TIME_DIFFERENCE(now, enet_peer->lastReceiveTime);
+}
+
 void net_host_disconnect(NetHost* host, uint32_t peer)
 {
     if (net_host_is_rtc(host, peer))

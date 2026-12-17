@@ -297,6 +297,12 @@ uint32_t net_host_free_slots(const NetHost* host);
 // (`disconnected`) once nothing at all came from it for `timeout_ms` (0 = no
 // such limit: the backend's own). False if `peer` isn't connected.
 bool net_host_peer_set_timeout(NetHost* host, uint32_t peer, uint32_t ping_ms, uint32_t timeout_ms);
+// How long nothing has come from `peer`, in ms: on ENet, since it last
+// acknowledged anything (an idle peer is pinged, so a live one answers at
+// least every ping interval); on WebRTC, since anything at all came (a pong
+// too). What a session that holds through a silence (net_timing.h,
+// NET_SESSION_*) shows. 0 if `peer` isn't connected or nothing was heard yet.
+uint32_t net_host_peer_silent_ms(const NetHost* host, uint32_t peer);
 
 // Polite: queued data is sent first, then `disconnected` follows.
 void net_host_disconnect(NetHost* host, uint32_t peer);

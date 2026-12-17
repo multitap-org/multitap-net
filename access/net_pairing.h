@@ -67,6 +67,7 @@
 #include <cstdint>
 
 #include "net_cpace.h"
+#include "net_timing.h"
 #include "net_noise.h"
 #include "net_trust.h"
 
@@ -85,23 +86,11 @@ enum class NetMessage : uint8_t
     link_hello = 11,
     full = 12,
 };
-// A paired link's timing (link_hello; Andrés, 2026-12-17: online / offline
-// within a second), on both of its ends (net_host_peer_set_timeout): a ping
-// after NET_LINK_PING_MS of silence, gone once one isn't answered for
-// NET_LINK_TIMEOUT_MS. A link carries nothing but those pings, so a short
-// timeout doesn't drop a healthy one. When a device's link is lost, its real
-// sessions (which keep ENet's defaults: a stream fills them and delays the
-// acks) get NET_LINK_LOST_TIMEOUT_MS until the link is back: a device that
-// vanished is let go about a second later, a busy one that answers stays.
-constexpr uint32_t NET_LINK_PING_MS = 150;
-constexpr uint32_t NET_LINK_TIMEOUT_MS = 700;
-constexpr uint32_t NET_LINK_LOST_TIMEOUT_MS = 1000;
-// Over WebRTC (a browser's link, through the beacon's signaling: across the
-// internet, where round trips are longer and jitter larger) NetHost's own
-// pings (net_host.h) at this pace and timeout, on both ends; the same for
-// that device's WebRTC sessions while its link is lost.
-constexpr uint32_t NET_LINK_REMOTE_PING_MS = 250;
-constexpr uint32_t NET_LINK_REMOTE_TIMEOUT_MS = 1500;
+// A paired link's timing (link_hello), on both of its ends: NET_LINK_* in
+// net_timing.h (a ping every 150 ms, down after 1 s unanswered; the same
+// over WebRTC). A link carries nothing but those pings, so a short timeout
+// doesn't drop a healthy one. A device's real sessions keep their own,
+// longer timers (NET_SESSION_*), whatever its link does.
 constexpr uint8_t NET_MESSAGE_FIRST_APP = 16;
 constexpr uint8_t NET_MESSAGE_FIRST_STREAM = 64;
 constexpr uint8_t NET_MESSAGE_FIRST_SETTINGS = 128;

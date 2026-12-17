@@ -608,14 +608,9 @@ bool net_access_poll(NetAccess* access, NetAccessEvent* event)
             if (link)
             {
                 // A paired link went: nothing to the frontend (it never saw
-                // it). Lost (it went silent) and not replaced: the device's
-                // real sessions are given up on faster (it may have vanished).
-                // Closed on purpose (the phone let it go, or we refused it):
-                // they keep, or get back, ENet's defaults.
-                if (!forgotten && !net_access_device_linked(access, closed_key))
-                {
-                    net_access_sessions_link_lost(access, closed_key, session_event.timed_out);
-                }
+                // it), and nothing changes for the device's real sessions
+                // (they hold through a silence on their own timers,
+                // NET_SESSION_*; Andrés, 2026-12-17).
                 break;
             }
             if ((state == NetAccessPeerState::requested && !shown) || state == NetAccessPeerState::pairing)
@@ -733,41 +728,13 @@ bool net_access_device_linked(const NetAccess* access, const uint8_t* key)
     return false;
 }
 
-// The real sessions of the device with `key`: `lost` = its link was lost, so
-// they give up after NET_LINK_LOST_TIMEOUT_MS unanswered (it may be gone);
-// back to the defaults when its link is back (a stream fills a session and
-// delays its acks: a short timeout would drop a healthy one). A WebRTC
-// session gets NetHost's own pings at the WebRTC link's pace
-// (NET_LINK_REMOTE_TIMEOUT_MS).
-void net_access_sessions_link_lost(NetAccess* access, const uint8_t* key, bool lost)
+// A real session (a paired device's or a guest's) holds through a silence
+// (net_timing.h): pinged every NET_SESSION_PING_MS, let go only after
+// NET_SESSION_HOLD_MS without a word. Over WebRTC, NetHost's own pings at
+// that pace.
+void net_access_session_timers(NetAccess* access, uint32_t peer)
 {
-    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
-    {
-        NetAccessPeer* peer = &access->peers[i];
-        if (peer->state != NetAccessPeerState::authorized || peer->link_lost == lost ||
-            std::memcmp(peer->key, key, NET_KEY_SIZE) != 0)
-        {
-            continue;
-        }
-        peer->link_lost = lost;
-        if (lost)
-        {
-            host_log(LogLevel::info, "Network: \"%s\"'s paired link was lost: its session (peer %u) gets a short timeout",
-                     peer->info.name, static_cast<unsigned>(i));
-            if (net_host_peer_transport(&access->session.host, i) == NetTransport::rtc)
-            {
-                net_session_set_timeout(&access->session, i, NET_LINK_REMOTE_PING_MS, NET_LINK_REMOTE_TIMEOUT_MS);
-            }
-            else
-            {
-                net_session_set_timeout(&access->session, i, NET_LINK_PING_MS, NET_LINK_LOST_TIMEOUT_MS);
-            }
-        }
-        else
-        {
-            net_session_set_timeout(&access->session, i, 0, 0);
-        }
-    }
+    net_session_set_timeout(&access->session, peer, NET_SESSION_PING_MS, NET_SESSION_HOLD_MS);
 }
 
 static bool peer_in(const NetAccess* access, uint32_t peer)
@@ -783,6 +750,15 @@ bool net_access_peer_stats(const NetAccess* access, uint32_t peer, NetLinkStats*
         return false;
     }
     return net_host_peer_stats(&access->session.host, peer, stats);
+}
+
+uint32_t net_access_peer_silent_ms(const NetAccess* access, uint32_t peer)
+{
+    if (!peer_in(access, peer))
+    {
+        return 0;
+    }
+    return net_host_peer_silent_ms(&access->session.host, peer);
 }
 
 bool net_access_peer_address(const NetAccess* access, uint32_t peer, NetAddress* address)

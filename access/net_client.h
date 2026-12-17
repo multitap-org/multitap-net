@@ -250,15 +250,18 @@ void net_client_set_name(NetClient* client, const char* name);
 // silence, gone (`closed`, or `refused` connection while connecting) after
 // `timeout_ms` unanswered. A direct one (net_client_connect) from its start,
 // one through the beacon (UDP or WebRTC) once it's secured. 0, 0 = the
-// defaults (ENet's 5 to 30 s; WebRTC's own 10-15 s). A paired link that only says who is there
-// (net_paired_links.h) wants it short; a connection that carries a stream or
-// a speed test keeps the defaults (a full link delays the acks).
+// defaults: ENet's 5 to 30 s (WebRTC's own 10-15 s) while connecting, a
+// session's once ready (below). A paired link that only says who is there
+// (net_paired_links.h) wants it short.
 void net_client_set_timeout(NetClient* client, uint32_t ping_ms, uint32_t timeout_ms);
-// The same for the connection running now only (the next ones keep
-// net_client_set_timeout's): piccoletto shortens its feature connection's
-// while the host's paired link is lost (NET_LINK_LOST_TIMEOUT_MS) and puts
-// the defaults back (0, 0) when it's back. False if no connection runs.
-bool net_client_set_connection_timeout(NetClient* client, uint32_t ping_ms, uint32_t timeout_ms);
+// A connection that isn't a link and has no timers of its own (above) is a
+// session: once `ready` it holds through a silence (net_timing.h): pinged
+// every NET_SESSION_PING_MS, closed (`closed`, timed_out) only after
+// NET_SESSION_HOLD_MS without a word from the host. How long nothing has come
+// from the host, in ms (net_host_peer_silent_ms); from NET_SESSION_SILENT_MS
+// the app shows it's trying (piccoletto: CONNECTING held, a countdown). 0
+// when not ready.
+uint32_t net_client_silent_ms(const NetClient* client);
 // This client is a paired link (net_paired_links.h): its hello says so
 // (link_hello), so the host counts it apart and shows it nowhere, and it
 // sends no grant (it only listens). From the next connection on.

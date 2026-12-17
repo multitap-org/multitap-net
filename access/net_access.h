@@ -48,11 +48,11 @@
 // (FORGET) comes through, as `unpaired`; its grant is saved, with no event.
 // At most NET_MAX_LINKS at once (one more is told `full` and closed) and one
 // per device (a newer link from the same key replaces the older). Both ends
-// ping it every NET_LINK_PING_MS (net_pairing.h): when a device's link is
-// lost (it went silent: a timeout, never a close on purpose or a refusal),
-// its real sessions get NET_LINK_LOST_TIMEOUT_MS until it's back, so a device
-// that vanished is let go within about a second; a link closed on purpose
-// gives them back ENet's defaults.
+// ping it every NET_LINK_PING_MS (net_timing.h). A device's real sessions
+// (and a guest's) don't follow its link (Andrés, 2026-12-17): each holds
+// through a silence on its own timers (NET_SESSION_*: pinged every 0.5 s,
+// let go after 60 s without a word; net_access_peer_silent_ms says how long
+// it has been quiet, so the frontend can give its pads neutral input).
 
 #include <cstddef>
 #include <cstdint>
@@ -118,7 +118,6 @@ struct NetAccessPeer
     bool     guest_leaving = false;   // kicked or the session ended: closing, no seat, nothing from it
     bool     closing = false;         // closed by the waiting limits: it no longer counts as waiting, its slot is as good as free
     bool     link = false;            // a paired link (said link_hello): its `closed` isn't reported either
-    bool     link_lost = false;       // a real session whose device's link was lost: NET_LINK_LOST_TIMEOUT_MS
 };
 
 enum class NetAccessEventType
@@ -244,6 +243,11 @@ void net_access_set_grants(NetAccess* access, uint32_t device, NetCaps grants);
 NetCaps net_access_peer_caps(const NetAccess* access, uint32_t peer);
 // How the connection to an authorized peer is doing (ping). False if it isn't.
 bool net_access_peer_stats(const NetAccess* access, uint32_t peer, NetLinkStats* stats);
+// How long nothing has come from a real session's or a guest's `peer`, in ms
+// (net_host_peer_silent_ms); 0 for anything else. From NET_SESSION_SILENT_MS
+// the device is held (its pads at rest) until it speaks again or
+// NET_SESSION_HOLD_MS ends it (`closed`).
+uint32_t net_access_peer_silent_ms(const NetAccess* access, uint32_t peer);
 // Reliable bytes still on their way to that peer (net_host_peer_pending).
 size_t net_access_peer_pending(const NetAccess* access, uint32_t peer);
 bool net_access_peer_address(const NetAccess* access, uint32_t peer, NetAddress* address);

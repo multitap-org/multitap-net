@@ -87,6 +87,7 @@ void net_access_on_guest_hello(NetAccess* access, uint32_t index, const uint8_t*
         return;
     }
     peer->state = NetAccessPeerState::guest;
+    net_access_session_timers(access, index);   // it holds through a silence (NET_SESSION_*)
     peer->guest_only = false;
     peer->since = net_seconds();
     std::snprintf(peer->guest_name, sizeof(peer->guest_name), "%s", name);

@@ -250,13 +250,13 @@ void net_client_set_timeout(NetClient* client, uint32_t ping_ms, uint32_t timeou
     client->timeout_ms = timeout_ms;
 }
 
-bool net_client_set_connection_timeout(NetClient* client, uint32_t ping_ms, uint32_t timeout_ms)
+uint32_t net_client_silent_ms(const NetClient* client)
 {
-    if (client->state == NetClientState::idle || client->peer == NET_NO_PEER)
+    if (client->state != NetClientState::ready || client->peer == NET_NO_PEER)
     {
-        return false;
+        return 0;
     }
-    return net_session_set_timeout(&client->session, client->peer, ping_ms, timeout_ms);
+    return net_host_peer_silent_ms(&client->session.host, client->peer);
 }
 
 void net_client_set_link(NetClient* client, bool link)
@@ -794,6 +794,15 @@ static bool poll_event(NetClient* client, NetClientEvent* event)
             if (event->type == NetClientEventType::ready && client->via_signal)
             {
                 net_signal_stop(&client->signal);   // connected: the beacon's socket isn't needed any more
+            }
+            if (event->type == NetClientEventType::ready && !client->link && client->timeout_ms == 0 &&
+                client->timeout_ping_ms == 0)
+            {
+                // A session (not a link, no timers of its own): it holds
+                // through a silence until NET_SESSION_HOLD_MS (net_timing.h).
+                // Only once it's in: a try to nobody still fails in ENet's
+                // usual time.
+                net_session_set_timeout(&client->session, client->peer, NET_SESSION_PING_MS, NET_SESSION_HOLD_MS);
             }
             return true;
         }

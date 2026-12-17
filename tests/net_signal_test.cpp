@@ -26,6 +26,7 @@
 #include "monocypher.h"
 #include "net_access.h"
 #include "net_client.h"
+#include "net_paired_links.h"
 #include "net_session.h"
 #include "net_signal.h"
 
@@ -279,8 +280,10 @@ static double light_pump(NetAccess* access, NetClient* link, NetClient* phone, L
 
 // A browser's light link: through the signaling, beside the phone's WebRTC
 // session; invisible to the host's frontend and no session place; NetHost's
-// own pings over the data channel tell each side within ~2 s that the other
-// vanished (NET_LINK_REMOTE_TIMEOUT_MS), and the session follows.
+// own pings over the data channel tell each side within about a second that
+// the other went silent (NET_LINK_REMOTE_TIMEOUT_MS). The session holds
+// through the silence (NET_SESSION_*: it says how long, and goes on when the
+// host answers again; the host keeps a silent phone's session too).
 static void light_link_checks(NetAccess* access, NetClient* phone, const NetKeypair* client_key,
                               const NetDeviceInfo* phone_info, const char* client_hosts, const char* url)
 {
@@ -297,15 +300,22 @@ static void light_link_checks(NetAccess* access, NetClient* phone, const NetKeyp
     check(seen.authorized == 0 && net_access_link_count(access) == 1 && net_access_session_count(access) == 1,
           "web link: beside the phone's session, invisible, no session place");
 
-    // The host vanishes (no goodbye): the link says so, then the session.
+    // The host goes silent (no goodbye) for 5 s: the link says so within
+    // about a second; the session holds, says it's silent, and goes on.
     double link_gone = light_pump(access, link, phone, &seen, true, false, &seen.link_closed, 5000);
-    check(link_gone >= 0.0 && link_gone < 2.2 && !seen.phone_closed,
-          "web link: a host that vanished is seen within ~2 s (the WebRTC session hasn't noticed)");
-    check(net_client_set_connection_timeout(phone, NET_LINK_REMOTE_PING_MS, NET_LINK_REMOTE_TIMEOUT_MS),
-          "web link: the session's timeout is made short");
-    double phone_gone = light_pump(access, link, phone, &seen, true, false, &seen.phone_closed, 5000);
-    check(phone_gone >= 0.0 && phone_gone < 2.2, "web link: and the session ends soon after");
-    std::printf("web link: host gone: link down after %.3f s, the session %.3f s after that\n", link_gone, phone_gone);
+    check(link_gone >= 0.0 && link_gone < 1.5, "web link: a host gone silent is seen within about a second");
+    light_pump(access, link, phone, &seen, true, false, nullptr, static_cast<int>(5000.0 - link_gone * 1000.0));
+    uint32_t silent_ms = net_client_silent_ms(phone);
+    std::printf("web link: host silent: link down after %.3f s, the session silent for %u ms at 5 s\n", link_gone,
+                static_cast<unsigned>(silent_ms));
+    check(!seen.phone_closed && silent_ms >= 4000, "web link: the WebRTC session holds through 5 s of silence");
+    double back_start = net_seconds();
+    while (net_client_silent_ms(phone) >= NET_SESSION_SILENT_MS && net_seconds() - back_start < 3.0)
+    {
+        light_pump(access, link, phone, &seen, false, false, nullptr, 20);
+    }
+    check(net_client_silent_ms(phone) < NET_SESSION_SILENT_MS && !seen.phone_closed,
+          "web link: the host answers again and the session just goes on");
 
     // The host is back: the link comes up again; then the phone vanishes and
     // the host lets its link go within ~2 s.
@@ -326,9 +336,90 @@ static void light_link_checks(NetAccess* access, NetClient* phone, const NetKeyp
         }
     }
     std::printf("web link: phone gone: the host let its link go after %.3f s\n", host_lost);
-    check(host_lost >= 0.0 && host_lost < 2.2, "web link: a phone that vanished is let go within ~2 s");
+    check(host_lost >= 0.0 && host_lost < 1.6, "web link: a phone gone silent loses its link within about a second");
+    uint32_t phone_peer = NET_NO_PEER;
+    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+    {
+        if (access->peers[i].state == NetAccessPeerState::authorized)
+        {
+            phone_peer = i;
+        }
+    }
+    light_pump(access, link, phone, &seen, false, true, nullptr, 1000);
+    check(phone_peer != NET_NO_PEER && net_access_session_count(access) == 1 &&
+              net_access_peer_silent_ms(access, phone_peer) >= NET_SESSION_SILENT_MS,
+          "web link: ... while the host keeps its silent session");
     net_client_destroy(link);
     delete link;
+}
+
+// Through the beacon, a try nobody answers (Andrés, 2026-12-17): the first
+// NET_LINK_REMOTE_QUICK_TRIES come NET_LINK_REMOTE_RETRY_SECONDS apart, then
+// further apart, up to NET_LINK_REMOTE_RETRY_MAX_SECONDS (the beacon is asked
+// at each: it says the host isn't there). NetPairedLinks on a device paired
+// with a host that never joined the beacon.
+static void web_retry_checks(const char* url, const NetKeypair* client_key, const NetDeviceInfo* phone_info,
+                             const std::string& dir)
+{
+    std::string hosts_path = dir + "/retry_hosts.cfg";
+    NetKeypair absent;
+    net_keypair_generate(&absent);
+    NetTrust list;
+    net_trust_add(&list, absent.public_key, "Away");
+    net_trust_save(&list, hosts_path.c_str());
+    NetPairedLinks* links = new NetPairedLinks();
+    check(net_paired_links_start(links, client_key, phone_info, hosts_path.c_str()), "web retry: the links start");
+    NetPairedLinkWant want;
+    std::memcpy(want.key, absent.public_key, NET_KEY_SIZE);
+    want.beacon = url;
+    net_paired_links_sync(links, &want, 1);
+    // When each try started (its client left idle).
+    constexpr uint32_t MAX_TRIES = 32;
+    double tries[MAX_TRIES] = {};
+    uint32_t count = 0;
+    bool trying = false;
+    uint32_t misses = 0;
+    uint32_t refusals = 0;
+    double start = net_seconds();
+    while (net_seconds() - start < 14.0 && count < MAX_TRIES)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        std::lock_guard<std::mutex> guard(links->lock);
+        for (uint32_t i = 0; i < NET_PAIRED_LINKS_MAX; i++)
+        {
+            NetPairedLink* link = &links->links[i];
+            if (!link->wanted || std::memcmp(link->key, absent.public_key, NET_KEY_SIZE) != 0)
+            {
+                continue;
+            }
+            bool now_trying = link->made && link->client.state != NetClientState::idle;
+            if (now_trying && !trying)
+            {
+                tries[count] = net_seconds() - start;
+                count++;
+            }
+            trying = now_trying;
+            misses = link->misses;
+            refusals = link->refusals;
+        }
+    }
+    net_paired_links_stop(links);
+    delete links;
+    double longest = 0.0;
+    for (uint32_t i = 1; i < count; i++)
+    {
+        double gap = tries[i] - tries[i - 1];
+        longest = gap > longest ? gap : longest;
+    }
+    double first_gap = count >= 2 ? tries[1] - tries[0] : -1.0;
+    double last_gap = count >= 2 ? tries[count - 1] - tries[count - 2] : -1.0;
+    std::printf("web retry: %u tries in 14 s (first gap %.3f s, last %.3f s, longest %.3f s), %u unanswered\n",
+                static_cast<unsigned>(count), first_gap, last_gap, longest, static_cast<unsigned>(misses));
+    check(count > NET_LINK_REMOTE_QUICK_TRIES + 1 && refusals == 0 && misses > NET_LINK_REMOTE_QUICK_TRIES,
+          "web retry: a host the beacon doesn't know is unanswered, not a refusal");
+    check(first_gap >= 0.0 && first_gap < NET_LINK_REMOTE_RETRY_SECONDS + 0.5, "web retry: the first tries come quickly");
+    check(last_gap > 2.0 * NET_LINK_REMOTE_RETRY_SECONDS, "web retry: then further apart");
+    check(longest < NET_LINK_REMOTE_RETRY_MAX_SECONDS + 1.0, "web retry: never more than ~3 s apart");
 }
 
 int main(int argc, char** argv)
@@ -556,6 +647,7 @@ int main(int argc, char** argv)
     delete tablet;
 
     light_link_checks(access, phone, &client_key, &phone_info, client_hosts.c_str(), url.c_str());
+    web_retry_checks(url.c_str(), &client_key, &phone_info, dir);
 
     net_client_destroy(phone);
     net_access_destroy(access);

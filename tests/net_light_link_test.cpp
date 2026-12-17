@@ -3,12 +3,15 @@
 // to the host's frontend (no event, not authorized, nothing sent to it), is
 // one per device, still hears grant changes and FORGET, stays up beside a
 // real session, and tells both ends within about a second that the other one
-// vanished: the link itself, then the device's real sessions. The review of
-// 2026-12-17: a full host says so (`full`: SESSION FULL for a session); a link
-// refused or closed on purpose waits longer at each try, and doesn't make the
-// device's sessions short (only a link that went silent does); a slot let go
-// has its client destroyed, and links hold no more WebRTC instances than
-// NET_PAIRED_LINKS_REMOTE_MAX.
+// went silent. The review of 2026-12-17: a full host says so (`full`: SESSION
+// FULL for a session); a link refused or closed on purpose waits longer at
+// each try; a slot let go has its client destroyed, and links hold no more
+// WebRTC instances than NET_PAIRED_LINKS_REMOTE_MAX.
+//
+// The timers of 2026-12-17 (net_timing.h; Andrés): a link silent for 1 s is
+// RECONNECTING for 30 s, then gone; a real session holds through a silence
+// (5 s here) on both ends, says how long it has been silent, and closes only
+// after 60 s.
 //
 // Exit code 0 = all checks passed. Each failure is printed.
 
@@ -64,6 +67,7 @@ struct Phone
     bool link_timed_out = false;
     NetClientRefusal session_refusal = NetClientRefusal::none;
     bool poll_link = true;   // false: its link stops answering (the rest of the phone goes on)
+    bool poll_session = true;   // false: its session stops answering
 };
 
 constexpr uint32_t PHONES = NET_MAX_LINKS + 1;
@@ -145,7 +149,10 @@ static void pump_once(LightLoop* loop)
     }
     for (uint32_t i = 0; i < PHONES && loop->poll_phones; i++)
     {
-        client_take(loop->phones[i], &loop->phones[i]->session, false);
+        if (loop->phones[i]->poll_session)
+        {
+            client_take(loop->phones[i], &loop->phones[i]->session, false);
+        }
         if (loop->phones[i]->poll_link)
         {
             client_take(loop->phones[i], &loop->phones[i]->link, true);
@@ -258,7 +265,7 @@ static LightLoop* light_create(const char* folder, const char* name)
         check(net_client_create(&phone->link, &phone->key, &phone_info, phone->trust_path.c_str()),
               "light links: a phone's link client is made");
         // As NetPairedLinks makes them.
-        net_client_set_timeout(&phone->link, NET_PAIRED_LINK_PING_MS, NET_PAIRED_LINK_TIMEOUT_MS);
+        net_client_set_timeout(&phone->link, NET_LINK_PING_MS, NET_LINK_TIMEOUT_MS);
         net_client_set_link(&phone->link, true);
     }
     net_trust_save(&host_list, host_trust.c_str());
@@ -422,83 +429,209 @@ static void test_links_dont_count(const char* folder)
     light_destroy(loop);
 }
 
-// The host vanishes in the middle of a mode: the link says so within a
-// second; the session, its timeout made short then, follows within ~1 s more.
-static void test_host_vanishes(const char* folder)
+// NetPairedLinks for phone `i` of `loop`, holding a link to its host.
+static NetPairedLinks* links_start(LightLoop* loop, uint32_t i)
 {
-    LightLoop* loop = light_create(folder, "host_gone");
+    NetPairedLinks* links = new NetPairedLinks();
+    NetDeviceInfo phone_info = make_info("Phone", NetAppKind::piccoletto, 0, NET_CAP_GAMEPAD | NET_CAP_STREAM);
+    check(net_paired_links_start(links, &loop->phones[i]->key, &phone_info, loop->phones[i]->trust_path.c_str()),
+          "the phone's paired links start");
+    NetPairedLinkWant want;
+    std::memcpy(want.key, loop->host_key.public_key, NET_KEY_SIZE);
+    want.address = loop->address;
+    net_paired_links_sync(links, &want, 1);
+    return links;
+}
+
+static void links_stop(NetPairedLinks* links)
+{
+    net_paired_links_stop(links);
+    delete links;
+}
+
+// Pumps until the paired link to the host is up (or not, `want`), at most `seconds`.
+static bool pump_until_up(LightLoop* loop, NetPairedLinks* links, bool want, double seconds)
+{
+    double start = net_seconds();
+    while (net_paired_links_up(links, loop->host_key.public_key) != want && net_seconds() - start < seconds)
+    {
+        pump_once(loop);
+    }
+    return net_paired_links_up(links, loop->host_key.public_key) == want;
+}
+
+// The host goes silent for 5 s in the middle of a mode (Andrés, 2026-12-17):
+// the link says so within a second, timed out, and NetPairedLinks calls it
+// RECONNECTING; the session doesn't close: it says it's silent (the phone
+// shows CONNECTING held) and simply goes on when the host answers again,
+// and the link is up again soon after.
+static void test_host_silent(const char* folder)
+{
+    LightLoop* loop = light_create(folder, "host_silent");
     Phone* phone = loop->phones[0];
     connect_session(loop, 0);
     connect_link(loop, 0);
+    NetPairedLinks* links = links_start(loop, 1);
     pump_for(loop, 600);
-    check(phone->session_ready && phone->link_ready, "host gone: session and link are up");
+    check(phone->session_ready && phone->link_ready, "host silent: session and link are up");
+    check(pump_until_up(loop, links, true, 2.0), "host silent: the paired link is up");
+    check(net_client_silent_ms(&phone->session) < NET_SESSION_SILENT_MS, "host silent: the session isn't silent yet");
     loop->poll_host = false;   // it stops answering (no goodbye)
+    double start = net_seconds();
     double link_gone = pump_until(loop, &phone->link_closed, 3.0);
-    check(link_gone >= 0.0 && link_gone < 1.2, "host gone: the link says so within a second (OFFLINE)");
-    check(!phone->session_closed, "host gone: the session (ENet's defaults) hasn't noticed yet");
-    check(net_client_set_connection_timeout(&phone->session, NET_LINK_PING_MS, NET_LINK_LOST_TIMEOUT_MS),
-          "host gone: the session's timeout is made short");
-    double session_gone = pump_until(loop, &phone->session_closed, 4.0);
-    std::printf("host gone: link down after %.3f s, the session %.3f s after that\n", link_gone, session_gone);
-    check(session_gone >= 0.0 && session_gone < 2.0, "host gone: then the session ends about a second later");
+    check(link_gone >= 0.0 && link_gone < 1.3 && phone->link_timed_out,
+          "host silent: the link times out within about a second");
+    bool reconnecting = false;
+    double reconnecting_at = -1.0;
+    while (net_seconds() - start < 2.0 && !reconnecting)
+    {
+        pump_once(loop);
+        reconnecting = net_paired_links_reconnecting(links, loop->host_key.public_key);
+        reconnecting_at = net_seconds() - start;
+    }
+    check(reconnecting && !net_paired_links_up(links, loop->host_key.public_key),
+          "host silent: the paired link is RECONNECTING after about a second");
+    bool silent_seen = false;
+    while (net_seconds() - start < 5.0)
+    {
+        pump_once(loop);
+        silent_seen = silent_seen || net_client_silent_ms(&phone->session) >= NET_SESSION_SILENT_MS;
+    }
+    uint32_t silent_ms = net_client_silent_ms(&phone->session);
+    std::printf("host silent: link down after %.3f s, RECONNECTING after %.3f s, the session silent for %u ms at 5 s\n",
+                link_gone, reconnecting_at, static_cast<unsigned>(silent_ms));
+    check(silent_seen && silent_ms >= 4000, "host silent: the session says it has been silent");
+    check(!phone->session_closed, "host silent: the session survives 5 s of silence");
+    check(net_paired_links_reconnecting(links, loop->host_key.public_key), "host silent: still RECONNECTING at 5 s");
     loop->poll_host = true;
+    double back_start = net_seconds();
+    while (net_client_silent_ms(&phone->session) >= NET_SESSION_SILENT_MS && net_seconds() - back_start < 2.0)
+    {
+        pump_once(loop);
+    }
+    check(net_client_silent_ms(&phone->session) < NET_SESSION_SILENT_MS && !phone->session_closed &&
+              phone->session.state == NetClientState::ready,
+          "host silent: the host answers again and the session just goes on");
+    check(pump_until_up(loop, links, true, 3.0) && !net_paired_links_reconnecting(links, loop->host_key.public_key),
+          "host silent: the paired link is up again (ONLINE)");
+    check(loop->host_closed == 0, "host silent: the host never let the session go");
+    links_stop(links);
     close_all(loop);
     light_destroy(loop);
 }
 
-// The phone vanishes in the middle of a mode: the host loses its link within a
-// second, and then lets the phone's session go about a second later (its
-// `closed`, so its pads go), not after ENet's 5-30 s.
-static void test_phone_vanishes(const char* folder)
+// The phone goes silent for 5 s in the middle of a mode: the host says how
+// long (its pads at rest meanwhile), keeps its session and place, and it
+// goes on when the phone answers again.
+static void test_phone_silent(const char* folder)
 {
-    LightLoop* loop = light_create(folder, "phone_gone");
+    LightLoop* loop = light_create(folder, "phone_silent");
     Phone* phone = loop->phones[0];
     connect_session(loop, 0);
-    connect_link(loop, 0);
     pump_for(loop, 600);
-    check(phone->session_ready && phone->link_ready && loop->host_authorized == 1, "phone gone: session and link are up");
-    loop->poll_phones = false;   // it stops answering (no goodbye)
+    uint32_t peer = peer_of(loop, 0, NetAccessPeerState::authorized);
+    check(phone->session_ready && peer != NET_NO_PEER, "phone silent: the session is up");
+    phone->poll_session = false;   // it stops answering (no goodbye)
     double start = net_seconds();
-    double link_gone = -1.0;
-    while (net_seconds() - start < 3.0 && loop->host_closed == 0)
+    double silent_at = -1.0;
+    while (net_seconds() - start < 5.0)
     {
         pump_once(loop);
-        if (link_gone < 0.0 && net_access_link_count(&loop->host) == 0)
+        if (silent_at < 0.0 && net_access_peer_silent_ms(&loop->host, peer) >= NET_SESSION_SILENT_MS)
         {
-            link_gone = net_seconds() - start;
+            silent_at = net_seconds() - start;
         }
     }
-    double session_gone = loop->host_closed > 0 ? net_seconds() - start : -1.0;
-    std::printf("phone gone: the host lost the link after %.3f s, the session after %.3f s\n", link_gone, session_gone);
-    check(link_gone >= 0.0 && link_gone < 1.2, "phone gone: the host loses its link within a second");
-    check(session_gone >= 0.0 && session_gone < 2.8, "phone gone: and lets its session go soon after (not ENet's 5-30 s)");
-    loop->poll_phones = true;
+    std::printf("phone silent: the host saw it silent after %.3f s\n", silent_at);
+    check(silent_at >= 0.4 && silent_at < 1.6, "phone silent: the host sees it silent about a second after its last word");
+    check(loop->host_closed == 0 && net_access_session_count(&loop->host) == 1,
+          "phone silent: the host keeps its session (and place) through 5 s");
+    phone->poll_session = true;
+    double back_start = net_seconds();
+    while (net_access_peer_silent_ms(&loop->host, peer) >= NET_SESSION_SILENT_MS && net_seconds() - back_start < 2.0)
+    {
+        pump_once(loop);
+    }
+    check(net_access_peer_silent_ms(&loop->host, peer) < NET_SESSION_SILENT_MS && loop->host_closed == 0 &&
+              !phone->session_closed,
+          "phone silent: it answers again and the session just goes on");
     close_all(loop);
     light_destroy(loop);
 }
 
-// Whether the host gave up early on phone `i`'s session (its link was lost).
-static bool session_shortened(const LightLoop* loop, uint32_t i)
+// The hold's end (60 s; Andrés, 2026-12-17), on both ends at once: in `gone`
+// the host stops answering (the phone's session closes, timed out, and its
+// paired link is RECONNECTING for 30 s, then not); in `quiet` the phone stops
+// answering (the host lets its session go).
+static void test_hold_ends(const char* folder)
 {
-    uint32_t peer = peer_of(loop, i, NetAccessPeerState::authorized);
-    return peer != NET_NO_PEER && loop->host.peers[peer].link_lost;
-}
-
-// Pumps until phone `i`'s session is shortened (or not, `want`), at most `seconds`.
-static bool pump_until_shortened(LightLoop* loop, uint32_t i, bool want, double seconds)
-{
+    LightLoop* gone = light_create(folder, "hold_gone");
+    LightLoop* quiet = light_create(folder, "hold_quiet");
+    connect_session(gone, 0);
+    connect_session(quiet, 0);
+    NetPairedLinks* links = links_start(gone, 1);
+    pump_for(gone, 300);
+    pump_for(quiet, 300);
+    check(pump_until_up(gone, links, true, 2.0), "hold: the paired link is up");
+    check(gone->phones[0]->session_ready && quiet->phones[0]->session_ready, "hold: both sessions are up");
+    gone->poll_host = false;
+    quiet->phones[0]->poll_session = false;
     double start = net_seconds();
-    while (session_shortened(loop, i) != want && net_seconds() - start < seconds)
+    double phone_closed = -1.0;
+    double host_closed = -1.0;
+    bool reconnecting_at_25 = false;
+    bool reconnecting_at_33 = true;
+    bool offline_early = false;
+    double limit = static_cast<double>(NET_SESSION_HOLD_MS) / 1000.0 + 6.0;
+    while (net_seconds() - start < limit && (phone_closed < 0.0 || host_closed < 0.0))
     {
-        pump_once(loop);
+        pump_once(gone);
+        pump_once(quiet);
+        double t = net_seconds() - start;
+        if (phone_closed < 0.0 && gone->phones[0]->session_closed)
+        {
+            phone_closed = t;
+        }
+        if (host_closed < 0.0 && quiet->host_closed > 0)
+        {
+            host_closed = t;
+        }
+        bool reconnecting = net_paired_links_reconnecting(links, gone->host_key.public_key);
+        if (t >= 2.0 && t < 29.0 && !reconnecting)
+        {
+            offline_early = true;
+        }
+        if (t >= 25.0 && t < 26.0)
+        {
+            reconnecting_at_25 = reconnecting_at_25 || reconnecting;
+        }
+        if (t >= 33.0 && t < 34.0)
+        {
+            reconnecting_at_33 = reconnecting_at_33 && reconnecting;
+        }
     }
-    return session_shortened(loop, i) == want;
+    std::printf("hold: the phone closed its session after %.3f s, the host after %.3f s\n", phone_closed, host_closed);
+    double hold = static_cast<double>(NET_SESSION_HOLD_MS) / 1000.0;
+    check(phone_closed >= hold - 1.0 && phone_closed < hold + 3.0,
+          "hold: the phone closes a session silent for 60 s (not before)");
+    check(gone->phones[0]->session.state == NetClientState::idle, "hold: ... and its client is idle");
+    check(host_closed >= hold - 1.0 && host_closed < hold + 3.0,
+          "hold: the host lets go of a session silent for 60 s (not before)");
+    check(reconnecting_at_25 && !offline_early, "hold: the paired link is RECONNECTING through the first 30 s");
+    check(!reconnecting_at_33 && !net_paired_links_up(links, gone->host_key.public_key) &&
+              net_paired_links_failed(links, gone->host_key.public_key),
+          "hold: ... then not any more (OFFLINE)");
+    links_stop(links);
+    gone->poll_host = true;
+    quiet->phones[0]->poll_session = true;
+    close_all(gone);
+    close_all(quiet);
+    light_destroy(gone);
+    light_destroy(quiet);
 }
 
-// Review 2026-12-17, 1 and 2: a link refused (links full) is told so, waits
-// longer at each try, and doesn't make the device's session short; a link
-// closed on purpose doesn't either; only one that went silent does, until
-// it's back.
+// Review 2026-12-17, 1 and 2: a link refused (links full) is told so and
+// waits longer at each try.
 static void test_refusals(const char* folder)
 {
     LightLoop* loop = light_create(folder, "refusals");
@@ -520,7 +653,6 @@ static void test_refusals(const char* folder)
     check(phone->link_refusal == NetClientRefusal::guest_full && !phone->link_timed_out,
           "refusals: ... told it's full (not a silence)");
     pump_for(loop, 200);
-    check(!session_shortened(loop, last), "refusals: a refused link leaves the device's session on ENet's defaults");
 
     // NetPairedLinks against that full host: a few tries, ever further apart.
     NetPairedLinks* links = new NetPairedLinks();
@@ -543,33 +675,11 @@ static void test_refusals(const char* folder)
         }
     }
     std::printf("refusals: %u tries refused in 4.5 s\n", refusals);
-    check(refusals >= 2 && refusals <= 4, "refusals: a refused link waits 1, 2, 4... s (not a try every 0.2 s)");
+    check(refusals >= 2 && refusals <= 4, "refusals: a refused link waits 1, 2, 4... s (not a try every 0.25 s)");
     check(!net_paired_links_up(links, loop->host_key.public_key), "refusals: and isn't up");
-    check(!session_shortened(loop, last), "refusals: its tries leave the session alone");
     net_paired_links_stop(links);
     delete links;
 
-    // A link closed on purpose next to a session: the session stays as it is.
-    connect_session(loop, 0);
-    pump_until(loop, &loop->phones[0]->session_ready, 3.0);
-    net_client_close(&loop->phones[0]->link);
-    pump_for(loop, 400);
-    check(net_access_link_count(&loop->host) == NET_MAX_LINKS - 1, "refusals: phone 0's link closed");
-    check(!session_shortened(loop, 0), "refusals: a link closed on purpose doesn't make the session short");
-
-    // A link that goes silent: the session is made short, until the link is back.
-    connect_session(loop, 1);
-    pump_until(loop, &loop->phones[1]->session_ready, 3.0);
-    loop->phones[1]->poll_link = false;
-    check(pump_until_shortened(loop, 1, true, 2.0), "refusals: a link gone silent makes the session short");
-    check(!session_shortened(loop, 0), "refusals: (phone 0's, closed on purpose, still isn't)");
-    loop->phones[1]->poll_link = true;
-    pump_until(loop, &loop->phones[1]->link_closed, 2.0);
-    check(loop->phones[1]->link_closed && loop->phones[1]->link_timed_out, "refusals: the phone saw its link time out");
-    connect_link(loop, 1);
-    pump_until(loop, &loop->phones[1]->link_ready, 3.0);
-    check(loop->phones[1]->link_ready && pump_until_shortened(loop, 1, false, 1.0),
-          "refusals: the link back, the session gets ENet's defaults again");
     close_all(loop);
     light_destroy(loop);
 }
@@ -634,7 +744,7 @@ static void test_slots(const char* folder)
     net_paired_links_sync(links, nullptr, 0);
     pump_for(loop, 150);
     check(made_count(links) == 1, "slots: let go, its client stays a moment");
-    pump_for(loop, static_cast<int>(NET_PAIRED_LINK_DROP_SECONDS * 1000.0) + 300);
+    pump_for(loop, static_cast<int>((NET_LINK_DROP_SECONDS + NET_LINK_DROP_LATE_SECONDS) * 1000.0) + 300);
     check(made_count(links) == 0, "slots: then it's destroyed");
 
     // A new device takes the slot whose client is still there.
@@ -657,7 +767,7 @@ static void test_slots(const char* folder)
     check(first < NET_PAIRED_LINKS_MAX && second == first && made_count(links) == 1,
           "slots: a new device reuses the made slot (no second client)");
     net_paired_links_sync(links, nullptr, 0);
-    pump_for(loop, static_cast<int>(NET_PAIRED_LINK_DROP_SECONDS * 1000.0) + 300);
+    pump_for(loop, static_cast<int>((NET_LINK_DROP_SECONDS + NET_LINK_DROP_LATE_SECONDS) * 1000.0) + 300);
 
     // WebRTC instances: four slots hold one each and are still closing; a
     // fifth device through the beacon waits until one goes.
@@ -706,7 +816,7 @@ static void test_slots(const char* folder)
               "slots: a fifth link through the beacon waits while four instances are held");
         bool tried = false;
         start = net_seconds();
-        while (!tried && net_seconds() - start < 3.0 * NET_PAIRED_LINK_DROP_SECONDS)
+        while (!tried && net_seconds() - start < 2.0 * (NET_LINK_DROP_SECONDS + NET_LINK_DROP_LATE_SECONDS))
         {
             pump_once(loop);
             std::lock_guard<std::mutex> guard(links->lock);
@@ -736,8 +846,9 @@ int main(int argc, char** argv)
         host_fs_make_directories(argv[1]);
         test_link_invisible(argv[1]);
         test_links_dont_count(argv[1]);
-        test_host_vanishes(argv[1]);
-        test_phone_vanishes(argv[1]);
+        test_host_silent(argv[1]);
+        test_phone_silent(argv[1]);
+        test_hold_ends(argv[1]);
         test_refusals(argv[1]);
         test_slots(argv[1]);
     }

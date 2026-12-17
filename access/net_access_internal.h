@@ -32,7 +32,7 @@ bool net_access_on_authorized_control(NetAccess* access, uint32_t index, const N
 bool net_access_on_link_message(NetAccess* access, uint32_t index, const NetSessionEvent* session_event,
                                 NetAccessEvent* event);
 // net_access.cpp: counts, and what paired links say
-void net_access_sessions_link_lost(NetAccess* access, const uint8_t* key, bool lost);
+void net_access_session_timers(NetAccess* access, uint32_t peer);
 
 // net_access_pairing.cpp: refusals and default grants
 void net_access_send_refusal(NetAccess* access, uint32_t index);

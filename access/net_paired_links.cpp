@@ -72,28 +72,53 @@ static uint32_t rtc_held(const NetPairedLinks* links)
     return count;
 }
 
+// `base`, doubled `steps` times, at most `most`.
+static double doubled(double base, uint32_t steps, double most)
+{
+    double wait = base;
+    for (uint32_t i = 0; i < steps && wait < most; i++)
+    {
+        wait *= 2.0;
+    }
+    return wait < most ? wait : most;
+}
+
+// The wait before the next try when nobody answered (a link gone silent, a
+// try to nobody). On the LAN always NET_LINK_RETRY_SECONDS (a try is a few
+// ENet packets). Through the beacon (it's asked at each try) the first
+// NET_LINK_REMOTE_QUICK_TRIES in a row come as quickly, then the wait doubles
+// up to NET_LINK_REMOTE_RETRY_MAX_SECONDS (Andrés, 2026-12-17).
+static double unanswered_delay(NetPairedLink* link)
+{
+    if (link->address.port != 0)
+    {
+        return NET_LINK_RETRY_SECONDS;
+    }
+    link->misses++;
+    if (link->misses <= NET_LINK_REMOTE_QUICK_TRIES)
+    {
+        return NET_LINK_REMOTE_RETRY_SECONDS;
+    }
+    return doubled(NET_LINK_REMOTE_RETRY_SECONDS, link->misses - NET_LINK_REMOTE_QUICK_TRIES,
+                   NET_LINK_REMOTE_RETRY_MAX_SECONDS);
+}
+
 // When to try again after a refusal or a close. Went silent, or nobody
-// answered (no host there, the beacon doesn't know it): soon. Refused or
-// closed by the host on purpose: a wait that doubles at each one in a row.
+// answered (no host there, the beacon doesn't know it): soon
+// (unanswered_delay). Refused or closed by the host on purpose: a wait that
+// doubles at each one in a row.
 static double retry_delay(NetPairedLink* link, const NetClientEvent* event)
 {
-    bool remote = link->address.port == 0;
-    double base = remote ? NET_PAIRED_LINK_REMOTE_RETRY_SECONDS : NET_PAIRED_LINK_RETRY_SECONDS;
     NetClientRefusal refusal = event->refusal;
     bool unanswered = event->timed_out || refusal == NetClientRefusal::host_offline ||
                       refusal == NetClientRefusal::beacon_unreachable || refusal == NetClientRefusal::no_route;
     if (unanswered)
     {
-        return base;
+        return unanswered_delay(link);
     }
-    double wait = NET_PAIRED_LINK_BACKOFF_SECONDS;
-    for (uint32_t i = 0; i < link->refusals && wait < NET_PAIRED_LINK_BACKOFF_MAX_SECONDS; i++)
-    {
-        wait *= 2.0;
-    }
+    double wait = doubled(NET_LINK_BACKOFF_SECONDS, link->refusals, NET_LINK_BACKOFF_MAX_SECONDS);
     link->refusals++;
-    wait = wait < NET_PAIRED_LINK_BACKOFF_MAX_SECONDS ? wait : NET_PAIRED_LINK_BACKOFF_MAX_SECONDS;
-    return wait > base ? wait : base;
+    return wait;
 }
 
 // What the link's connection reported. Only a wanted link tells the app; an
@@ -106,6 +131,8 @@ static void take_client_event(NetPairedLinks* links, NetPairedLink* link, const 
         link->up = true;
         link->failed = false;
         link->refusals = 0;
+        link->misses = 0;
+        link->lost_at = -1.0;
         if (link->wanted)
         {
             push_event(links, NetPairedLinkEventType::up, link->key, event->caps, &event->host);
@@ -134,6 +161,19 @@ static void take_client_event(NetPairedLinks* links, NetPairedLink* link, const 
         link->up = false;
         link->failed = true;
         link->retry_at = now + retry_delay(link, event);
+        if (was_up)
+        {
+            // Went silent: RECONNECTING from now (the tries go on). Closed
+            // or refused by the host: it's there and said so, not
+            // RECONNECTING.
+            link->lost_at = event->timed_out ? now : -1.0;
+        }
+        else if (!event->timed_out && event->refusal != NetClientRefusal::host_offline &&
+                 event->refusal != NetClientRefusal::beacon_unreachable &&
+                 event->refusal != NetClientRefusal::no_route && event->refusal != NetClientRefusal::connection)
+        {
+            link->lost_at = -1.0;   // a try the host answered with a no
+        }
         if (was_up && link->wanted)
         {
             push_event(links, NetPairedLinkEventType::down, link->key, 0, nullptr);
@@ -173,12 +213,13 @@ static void step_link(NetPairedLinks* links, NetPairedLink* link, double now)
             net_client_close(client);
         }
         link->up = false;
+        link->lost_at = -1.0;
         if (link->drop_at < 0.0)
         {
-            link->drop_at = now + NET_PAIRED_LINK_DROP_SECONDS;
+            link->drop_at = now + NET_LINK_DROP_SECONDS;
         }
         else if (now >= link->drop_at &&
-                 (client->state == NetClientState::idle || now >= link->drop_at + NET_PAIRED_LINK_DROP_SECONDS))
+                 (client->state == NetClientState::idle || now >= link->drop_at + NET_LINK_DROP_LATE_SECONDS))
         {
             // Idle: its close went out (or it timed out). A try closed
             // before it connected never says so (ENet resets it without an
@@ -213,13 +254,13 @@ static void step_link(NetPairedLinks* links, NetPairedLink* link, double now)
     }
     else
     {
-        net_client_set_timeout(client, NET_PAIRED_LINK_PING_MS, NET_PAIRED_LINK_TIMEOUT_MS);
+        net_client_set_timeout(client, NET_LINK_PING_MS, NET_LINK_TIMEOUT_MS);
         started = net_client_connect(client, link->address, false);
     }
     if (!started)
     {
         link->failed = true;
-        link->retry_at = now + (remote ? NET_PAIRED_LINK_REMOTE_RETRY_SECONDS : NET_PAIRED_LINK_RETRY_SECONDS);
+        link->retry_at = now + unanswered_delay(link);
     }
 }
 
@@ -239,7 +280,7 @@ static void lookup_join(NetPairedLinks* links)
     }
 }
 
-// Every NET_PAIRED_LINKS_PRESENCE_SECONDS: the beacon asked which paired
+// Every NET_LINK_PRESENCE_SECONDS: the beacon asked which paired
 // devices are registered (the answers come with the presence client's polls).
 // Its addresses come from a lookup on a thread of its own, started when the
 // name changed or (a name that didn't resolve) every
@@ -288,7 +329,7 @@ static void step_presence(NetPairedLinks* links, double now)
     }
     if (resolved && now >= links->presence_next)
     {
-        links->presence_next = now + NET_PAIRED_LINKS_PRESENCE_SECONDS;
+        links->presence_next = now + NET_LINK_PRESENCE_SECONDS;
         net_client_refresh_trust(&links->presence);
         net_client_ask_presence(&links->presence, links->servers, links->server_count);
     }
@@ -506,6 +547,8 @@ void net_paired_links_sync(NetPairedLinks* links, const NetPairedLinkWant* wants
             link->failed = false;
             link->retry_at = 0.0;
             link->refusals = 0;
+            link->misses = 0;
+            link->lost_at = -1.0;
         }
         if ((!net_address_equal(link->address, wants[w].address) || link->beacon != wants[w].beacon) && !link->up)
         {
@@ -513,11 +556,14 @@ void net_paired_links_sync(NetPairedLinks* links, const NetPairedLinkWant* wants
             link->beacon = wants[w].beacon;
             link->retry_at = 0.0;   // somewhere new: try there now
             link->refusals = 0;
+            link->misses = 0;
         }
         if (!link->wanted)
         {
             link->retry_at = 0.0;   // held again: at once
             link->refusals = 0;
+            link->misses = 0;
+            link->lost_at = -1.0;
         }
         link->wanted = true;
     }
@@ -528,6 +574,14 @@ bool net_paired_links_up(NetPairedLinks* links, const uint8_t* key)
     std::lock_guard<std::mutex> guard(links->lock);
     NetPairedLink* link = find_link(links, key);
     return link != nullptr && link->wanted && link->up;
+}
+
+bool net_paired_links_reconnecting(NetPairedLinks* links, const uint8_t* key)
+{
+    std::lock_guard<std::mutex> guard(links->lock);
+    NetPairedLink* link = find_link(links, key);
+    return link != nullptr && link->wanted && !link->up && link->lost_at >= 0.0 &&
+           net_seconds() - link->lost_at < NET_LINK_RECONNECTING_SECONDS;
 }
 
 bool net_paired_links_failed(NetPairedLinks* links, const uint8_t* key)
