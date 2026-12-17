@@ -21,6 +21,8 @@
 #include <string>
 #include <thread>
 
+#include <enet.h>
+
 #include "host_fs.h"
 #include "net_access.h"
 #include "net_client.h"
@@ -81,6 +83,7 @@ struct LightLoop
     bool poll_host = true;
     bool poll_phones = true;
     uint32_t host_authorized = 0;
+    uint32_t host_replaced = NET_NO_PEER;   // the last `authorized`'s replaced peer
     uint32_t host_closed = 0;
     uint32_t host_unpaired = 0;
     uint32_t host_other = 0;   // anything else but `granted` (a link must make none)
@@ -132,6 +135,7 @@ static void pump_once(LightLoop* loop)
             {
             case NetAccessEventType::authorized:
                 loop->host_authorized++;
+                loop->host_replaced = event.replaced;
                 break;
             case NetAccessEventType::closed:
                 loop->host_closed++;
@@ -559,6 +563,125 @@ static void test_phone_silent(const char* folder)
     light_destroy(loop);
 }
 
+// Review 2026-12-17 (2), 1: a session closed while it's silent (the phone
+// leaves a mode in its hold) is let go within NET_HOST_CLOSE_GRACE_MS, not
+// at the hold's end: a new connection never waits on it.
+static void test_close_while_silent(const char* folder)
+{
+    LightLoop* loop = light_create(folder, "close_silent");
+    Phone* phone = loop->phones[0];
+    connect_session(loop, 0);
+    pump_for(loop, 600);
+    check(phone->session_ready, "close silent: the session is up");
+    loop->poll_host = false;
+    pump_for(loop, 3000);
+    check(net_client_silent_ms(&phone->session) >= NET_SESSION_SILENT_MS && phone->session.state == NetClientState::ready,
+          "close silent: the session is silent, held");
+    net_client_close(&phone->session);
+    double start = net_seconds();
+    while (phone->session.state != NetClientState::idle && net_seconds() - start < 5.0)
+    {
+        pump_once(loop);
+    }
+    double closed = net_seconds() - start;
+    std::printf("close silent: the client was idle %.3f s after the close\n", closed);
+    check(phone->session.state == NetClientState::idle && closed < 1.5,
+          "close silent: a silent session closed is let go within about a second");
+    loop->poll_host = true;
+    pump_for(loop, 200);
+    connect_session(loop, 0);
+    check(pump_until(loop, &phone->session_ready, 3.0) >= 0.0, "close silent: a new connection gets in at once");
+    close_all(loop);
+    light_destroy(loop);
+}
+
+// Review 2026-12-17 (2), 2: the same device comes back (a new connection,
+// its older session silent and still held on the host): the older one is
+// closed at once, the new one takes its place (`replaced`), never a second
+// place, and no `closed` comes for the older one.
+static void test_device_back(const char* folder)
+{
+    LightLoop* loop = light_create(folder, "device_back");
+    Phone* phone = loop->phones[0];
+    connect_session(loop, 0);
+    pump_for(loop, 600);
+    uint32_t old_peer = peer_of(loop, 0, NetAccessPeerState::authorized);
+    check(phone->session_ready && old_peer != NET_NO_PEER, "device back: the first session is up");
+    phone->poll_session = false;   // its old connection goes silent (the phone lost it)
+    pump_for(loop, 2000);
+    // The phone again, on a new connection (as after a restart).
+    NetDeviceInfo phone_info = make_info("Phone", NetAppKind::piccoletto, 0, NET_CAP_GAMEPAD | NET_CAP_STREAM);
+    NetClient again;
+    check(net_client_create(&again, &phone->key, &phone_info, phone->trust_path.c_str()), "device back: a new client");
+    check(net_client_connect(&again, loop->address, false), "device back: it connects");
+    uint32_t authorized_before = loop->host_authorized;
+    bool ready = false;
+    double start = net_seconds();
+    while (!ready && net_seconds() - start < 3.0)
+    {
+        pump_once(loop);
+        NetClientEvent event;
+        while (net_client_poll(&again, &event))
+        {
+            ready = ready || event.type == NetClientEventType::ready;
+        }
+    }
+    uint32_t new_peer = peer_of(loop, 0, NetAccessPeerState::authorized);
+    check(ready && loop->host_authorized == authorized_before + 1, "device back: the new session is authorized");
+    check(new_peer != NET_NO_PEER && new_peer != old_peer && loop->host_replaced == old_peer,
+          "device back: ... replacing the older one (authorized's `replaced`)");
+    check(net_access_session_count(&loop->host) == 1, "device back: one place, not two");
+    pump_for(loop, 1500);
+    check(loop->host_closed == 0, "device back: no `closed` for the older session");
+    check(net_access_session_count(&loop->host) == 1 && peer_of(loop, 0, NetAccessPeerState::authorized) == new_peer,
+          "device back: the new session holds the one place");
+    net_client_close(&again);
+    for (int i = 0; i < 40 && again.state != NetClientState::idle; i++)
+    {
+        pump_for(loop, 50);
+        NetClientEvent event;
+        while (net_client_poll(&again, &event))
+        {
+        }
+    }
+    net_client_destroy(&again);
+    phone->poll_session = true;
+    close_all(loop);
+    light_destroy(loop);
+}
+
+// Review 2026-12-17 (2), 3: silence counts any datagram, not only acks.
+// One way only (the phone sends its pads and never reads: what the host
+// sends is lost, its pings never acked): the host keeps hearing it.
+static void test_one_way(const char* folder)
+{
+    LightLoop* loop = light_create(folder, "one_way");
+    Phone* phone = loop->phones[0];
+    connect_session(loop, 0);
+    pump_for(loop, 600);
+    uint32_t peer = peer_of(loop, 0, NetAccessPeerState::authorized);
+    check(phone->session_ready && peer != NET_NO_PEER, "one way: the session is up");
+    phone->poll_session = false;
+    double start = net_seconds();
+    uint32_t most_silent = 0;
+    uint8_t pad[8] = {};
+    while (net_seconds() - start < 4.0)
+    {
+        net_client_send(&phone->session, NetChannel::input, pad, sizeof(pad));
+        enet_host_flush(phone->session.session.host.enet);   // sent, nothing read
+        pump_once(loop);
+        uint32_t silent = net_access_peer_silent_ms(&loop->host, peer);
+        most_silent = silent > most_silent ? silent : most_silent;
+        pump_once(loop);
+    }
+    std::printf("one way: the host's longest silence from the phone %u ms\n", static_cast<unsigned>(most_silent));
+    check(most_silent < 200, "one way: the host hears a phone whose pads come in (never silent)");
+    check(loop->host_closed == 0, "one way: ... and keeps its session");
+    phone->poll_session = true;
+    close_all(loop);
+    light_destroy(loop);
+}
+
 // The hold's end (60 s; Andrés, 2026-12-17), on both ends at once: in `gone`
 // the host stops answering (the phone's session closes, timed out, and its
 // paired link is RECONNECTING for 30 s, then not); in `quiet` the phone stops
@@ -848,6 +971,9 @@ int main(int argc, char** argv)
         test_links_dont_count(argv[1]);
         test_host_silent(argv[1]);
         test_phone_silent(argv[1]);
+        test_close_while_silent(argv[1]);
+        test_device_back(argv[1]);
+        test_one_way(argv[1]);
         test_hold_ends(argv[1]);
         test_refusals(argv[1]);
         test_slots(argv[1]);

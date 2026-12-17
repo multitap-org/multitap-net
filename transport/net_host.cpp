@@ -102,6 +102,27 @@ static void answer_request(NetHost* host, const ENetAddress* from, uint32_t nonc
 
 // --- the intercept: our datagrams before ENet -------------------------------
 
+// A datagram for ENet came from `from`: its connected peer was heard now
+// (every kind counts: acks, pings, data). Peers are few (NET_MAX_PEERS).
+static void stamp_heard(NetHost* host, const ENetAddress* from)
+{
+    ENetHost* enet = host->enet;
+    for (size_t i = 0; i < enet->peerCount && i < NET_MAX_PEERS; i++)
+    {
+        const ENetPeer* peer = &enet->peers[i];
+        if (peer->state == ENET_PEER_STATE_DISCONNECTED || peer->address.port != from->port ||
+            !enet_host_equal(peer->address.host, from->host))
+        {
+            continue;
+        }
+        uint32_t slot = host->enet_slot[i];
+        if (slot != NET_NO_PEER)
+        {
+            host->slots[slot].heard_at = net_seconds();
+        }
+    }
+}
+
 // Our datagrams, before ENet looks at them. 1 = ours (handled), 0 = ENet's.
 // Anything that isn't exactly one of our packets goes on to ENet, which drops
 // what isn't its own (see net_discovery.h for why ours never look like ENet's).
@@ -138,7 +159,12 @@ static int ENET_CALLBACK intercept(ENetHost* enet, void* event)
     }
 
     NetDiscoveryReply reply;
-    if (net_discovery_read_reply(data, size, &reply))
+    bool discovery_reply = net_discovery_read_reply(data, size, &reply);
+    if (!discovery_reply)
+    {
+        stamp_heard(host, &enet->receivedAddress);   // ENet's: from a peer (an ack, a ping, data)
+    }
+    if (discovery_reply)
     {
         // Only answers to our own last request; a full queue drops the rest
         // (the client asks again).
@@ -505,6 +531,37 @@ static bool take_beacon(NetHost* host, NetEvent* event)
     return true;
 }
 
+// Our own timeout on ENet peers (net_timing.h): one connected (or closing)
+// whose silence, counted from its last datagram, reached its timeout is let
+// go now: `disconnected`, timed out unless we were closing it.
+static bool take_enet_timeout(NetHost* host, NetEvent* event)
+{
+    double now = net_seconds();
+    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+    {
+        NetHostSlot* slot = &host->slots[i];
+        if (!slot->used || slot->transport != NetTransport::enet || slot->timeout_seconds <= 0.0 ||
+            slot->heard_at < 0.0 || now - slot->heard_at < slot->timeout_seconds || slot->index >= host->enet->peerCount)
+        {
+            continue;
+        }
+        ENetPeer* enet_peer = &host->enet->peers[slot->index];
+        if (enet_peer->state != ENET_PEER_STATE_CONNECTED && enet_peer->state != ENET_PEER_STATE_DISCONNECT_LATER &&
+            enet_peer->state != ENET_PEER_STATE_DISCONNECTING)
+        {
+            continue;   // (still connecting: ENet's own timeout)
+        }
+        event->peer = i;
+        event->address = net_address_from_enet(&enet_peer->address);
+        event->type = NetEventType::disconnected;
+        event->timed_out = !slot->said_bye;
+        enet_peer_reset(enet_peer);   // no ENet event follows
+        net_host_slot_free(host, i);
+        return true;
+    }
+    return false;
+}
+
 bool net_host_poll(NetHost* host, NetEvent* event)
 {
     *event = {};
@@ -519,6 +576,11 @@ bool net_host_poll(NetHost* host, NetEvent* event)
     }
     discovery_socket_read(host);
     if (take_discovered(host, event) || take_beacon(host, event))
+    {
+        return true;
+    }
+
+    if (take_enet_timeout(host, event))
     {
         return true;
     }
@@ -550,6 +612,7 @@ bool net_host_poll(NetHost* host, NetEvent* event)
             return net_host_poll_rtc(host, event);
         }
         event->type = NetEventType::connected;
+        host->slots[event->peer].heard_at = net_seconds();
         break;
     case ENET_EVENT_TYPE_DISCONNECT:
     case ENET_EVENT_TYPE_DISCONNECT_TIMEOUT:   // zpl-c's ENet tells a timeout apart (we never flush:
@@ -846,38 +909,42 @@ bool net_host_peer_set_timeout(NetHost* host, uint32_t peer, uint32_t ping_ms, u
     {
         return false;
     }
+    NetHostSlot* slot = &host->slots[peer];
+    slot->timeout_seconds = static_cast<double>(timeout_ms) / 1000.0;
+    if (slot->heard_at < 0.0)
+    {
+        slot->heard_at = net_seconds();
+    }
     enet_peer_ping_interval(enet_peer, ping_ms);
     // The minimum and the maximum both: past either, unanswered, it's gone
-    // (the limit on resends stays ENet's).
-    enet_peer_timeout(enet_peer, 0, timeout_ms, timeout_ms);
+    // (the limit on resends stays ENet's). Connected, ours closes it first
+    // (take_enet_timeout, from its last datagram): ENet's a margin later.
+    // Still connecting, ENet's is the only one: exact (a try to nobody fails
+    // in that time).
+    uint32_t enet_ms = timeout_ms;
+    if (timeout_ms != 0 && enet_peer->state == ENET_PEER_STATE_CONNECTED)
+    {
+        enet_ms = timeout_ms + NET_HOST_ENET_TIMEOUT_MARGIN_MS;
+    }
+    enet_peer_timeout(enet_peer, 0, enet_ms, enet_ms);
     return true;
 }
 
 uint32_t net_host_peer_silent_ms(const NetHost* host, uint32_t peer)
 {
-    if (net_host_is_rtc(host, peer))
-    {
-        const NetHostSlot* slot = &host->slots[peer];
-        double silent = net_seconds() - slot->heard_at;
-        if (slot->heard_at < 0.0 || silent <= 0.0)
-        {
-            return 0;
-        }
-        return static_cast<uint32_t>(silent * 1000.0);
-    }
-    const ENetPeer* enet_peer = enet_peer_of(host, peer);
-    if (enet_peer == nullptr || enet_peer->state != ENET_PEER_STATE_CONNECTED || enet_peer->lastReceiveTime == 0)
+    const NetHostSlot* slot = slot_get(host, peer);
+    if (slot == nullptr || slot->heard_at < 0.0)
     {
         return 0;
     }
-    // ENet's own clock (lastReceiveTime is in it); a time ahead of it (set
-    // during this very service) is no silence.
-    enet_uint32 now = enet_time_get();
-    if (ENET_TIME_LESS(now, enet_peer->lastReceiveTime))
+    double silent = net_seconds() - slot->heard_at;
+    if (silent <= 0.0)
     {
         return 0;
     }
-    return ENET_TIME_DIFFERENCE(now, enet_peer->lastReceiveTime);
+    constexpr double MOST_MS = 4000000000.0;   // (clamped: fits a uint32_t)
+    double silent_ms = silent * 1000.0;
+    return static_cast<uint32_t>(silent_ms < MOST_MS ? silent_ms : MOST_MS);
 }
 
 void net_host_disconnect(NetHost* host, uint32_t peer)
@@ -890,6 +957,17 @@ void net_host_disconnect(NetHost* host, uint32_t peer)
     ENetPeer* enet_peer = enet_peer_of(host, peer);
     if (enet_peer != nullptr)
     {
+        // Its goodbye gets NET_HOST_CLOSE_GRACE_MS: on a dead path (a
+        // session silent in its hold) it's let go then, not after the hold,
+        // so a new connection never waits on it.
+        NetHostSlot* slot = &host->slots[peer];
+        slot->said_bye = true;
+        slot->timeout_seconds = static_cast<double>(NET_HOST_CLOSE_GRACE_MS) / 1000.0;
+        if (slot->heard_at < 0.0 || net_seconds() - slot->heard_at < 0.0)
+        {
+            slot->heard_at = net_seconds();
+        }
+        enet_peer_timeout(enet_peer, 0, NET_HOST_CLOSE_GRACE_MS, NET_HOST_CLOSE_GRACE_MS);
         enet_peer_disconnect_later(enet_peer, 0);
     }
 }

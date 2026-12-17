@@ -55,6 +55,7 @@
 #include "beacon_wire.h"
 #include "net_address.h"
 #include "net_discovery.h"
+#include "net_timing.h"
 
 struct _ENetHost;
 struct _ENetPacket;
@@ -148,12 +149,12 @@ struct NetHostSlot
     float        round_trip_ms = 0.0f;  // smoothed like ENet's (1/8 per sample)
     float        jitter_ms = 0.0f;      // its mean deviation (1/4 per sample)
     float        loss = 0.0f;           // of the last full window, 0..1
-    // net_host_peer_set_timeout on a WebRTC peer: a ping this often, and the
-    // peer closed once nothing came from it for `timeout_seconds` (0 = never:
-    // the browser's or libdatachannel's own 10-15 s).
+    // net_host_peer_set_timeout: the peer closed once nothing came from it
+    // for `timeout_seconds` (0 = never: ENet's own, or the browser's or
+    // libdatachannel's 10-15 s). WebRTC: a ping this often too.
     double       ping_seconds = NET_HOST_PING_SECONDS;
     double       timeout_seconds = 0.0;
-    double       heard_at = -1.0;       // the last time anything came from it (-1 = not yet looked)
+    double       heard_at = -1.0;       // the last time anything came from it, either transport (-1 = not yet)
     bool         timed_out = false;     // closed by that timeout
     bool         heard_bye = false;     // it said bye
     bool         said_bye = false;      // we did (net_host_disconnect)

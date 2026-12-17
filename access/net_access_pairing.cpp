@@ -312,6 +312,7 @@ void net_access_on_pair_confirm(NetAccess* access, uint32_t index, const uint8_t
     peer->state = NetAccessPeerState::authorized;
     peer->device = static_cast<int32_t>(device);
     net_access_edit_end(access);
+    net_access_session_timers(access, index);   // it holds through a silence (NET_SESSION_*), as a hello's does
     net_access_send_control(access, index, net_message_write_pair_result(access->out.data(), access->out.size(), true));
     // What it may use here (our user's ticks ∩ what it uses).
     net_access_send_welcome(access, index);

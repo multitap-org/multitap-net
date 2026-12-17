@@ -50,6 +50,18 @@ constexpr double   NET_LINK_DROP_SECONDS = 5.0;
 constexpr double   NET_LINK_DROP_LATE_SECONDS = 1.0;
 constexpr double   NET_LINK_PRESENCE_SECONDS = 2.0;
 
+// Below the sessions and links (net_host.cpp): every peer's silence is
+// counted from the last datagram of any kind that came from it (ENet: seen
+// before ENet takes it, acks and pings too; WebRTC: any frame), and a peer
+// with a timeout is closed by us once that silence reaches it, the same
+// clock the screens' countdowns use. ENet's own timeout is set
+// NET_HOST_ENET_TIMEOUT_MARGIN_MS later (a backstop that never fires
+// first). A peer we close (net_host_disconnect) gets NET_HOST_CLOSE_GRACE_MS
+// for its goodbye: on a dead path it's let go then, never after the
+// session's hold.
+constexpr uint32_t NET_HOST_ENET_TIMEOUT_MARGIN_MS = 2000;
+constexpr uint32_t NET_HOST_CLOSE_GRACE_MS = 1000;
+
 constexpr uint32_t NET_SESSION_PING_MS = 500;
 constexpr uint32_t NET_SESSION_SILENT_MS = 1000;
 constexpr uint32_t NET_SESSION_HOLD_MS = 60000;

@@ -160,6 +160,10 @@ struct NetAccessEvent
     bool           retry = false;                          // pairing_requested: the last code was wrong
     bool           guest = false;                          // message / closed / guest_joined: from a guest
     NetGuestLevel  guest_level = NetGuestLevel::watch;     // guest_joined, a guest's message
+    uint32_t       replaced = NET_NO_PEER;                 // authorized: the same device's older session, closed
+                                                           // now (it came back before that one timed out; no
+                                                           // `closed` follows for it): its pads and places go
+                                                           // to this one
 };
 
 struct NetAccess

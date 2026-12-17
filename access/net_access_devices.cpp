@@ -163,6 +163,22 @@ void net_access_on_paired_hello(NetAccess* access, uint32_t index, const uint8_t
         take_link(access, index);
         return;
     }
+    // The same device's older session (one it lost and came back from,
+    // before that one's hold ran out) is closed: one session per device,
+    // the newest wins, as with links. Its place is this one's.
+    uint32_t replaced = NET_NO_PEER;
+    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+    {
+        NetAccessPeer* other = &access->peers[i];
+        if (i != index && other->state == NetAccessPeerState::authorized &&
+            std::memcmp(other->key, peer->key, NET_KEY_SIZE) == 0)
+        {
+            host_log(LogLevel::info, "Network: \"%s\" is back: its older session is closed", peer->info.name);
+            net_session_close(&access->session, i);
+            other->state = NetAccessPeerState::none;   // its `closed` isn't reported: `replaced` says it
+            replaced = replaced == NET_NO_PEER ? i : replaced;
+        }
+    }
     if (net_access_session_count(access) >= NET_MAX_SESSIONS)
     {
         // No place: it's told the session is full (NetClientRefusal::guest_full,
@@ -177,6 +193,7 @@ void net_access_on_paired_hello(NetAccess* access, uint32_t index, const uint8_t
     net_access_session_timers(access, index);   // it holds through a silence (NET_SESSION_*)
     net_access_send_welcome(access, index);
     event->type = NetAccessEventType::authorized;
+    event->replaced = replaced;
     event->device = peer->device;
     std::memcpy(event->key, peer->key, NET_KEY_SIZE);
     event->caps = net_access_effective_caps(access, peer);
