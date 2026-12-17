@@ -404,9 +404,9 @@ static void store_host(NetClient* client)
 // What the host may use here, as our list says.
 static void send_grant(NetClient* client)
 {
-    if (client->device < 0 || client->link)
+    if (client->device < 0)
     {
-        return;   // (a paired link only listens: the feature connections say it)
+        return;   // (a paired link says it too: the host's record stays fresh between modes)
     }
     NetCaps grants = client->trust.devices[static_cast<size_t>(client->device)].grants;
     send_control(client, net_message_write_grant(client->out.data(), client->out.size(), grants));
@@ -606,6 +606,12 @@ static void on_control(NetClient* client, const uint8_t* data, size_t size, NetC
         on_control_ready(client, data, size, type, event);
         return;
     }
+    if (net_message_read_full(data, size))
+    {
+        // No place there now: the guests' SESSION FULL. The host closes.
+        net_client_refuse(client, NetClientRefusal::guest_full, false, event);
+        return;
+    }
     if (client->state == NetClientState::waiting)
     {
         if (on_control_waiting(client, data, size, event))
@@ -626,7 +632,7 @@ static void on_control(NetClient* client, const uint8_t* data, size_t size, NetC
 
 // The connection closed: WebRTC through the signaling if UDP never came up
 // through the beacon, else back to idle and what to tell the frontend.
-static void on_closed(NetClient* client, NetClientEvent* event)
+static void on_closed(NetClient* client, bool timed_out, NetClientEvent* event)
 {
     NetClientState state = client->state;
     bool via_beacon = client->via_beacon;
@@ -646,6 +652,7 @@ static void on_closed(NetClient* client, NetClientEvent* event)
     client->via_beacon = false;
     client->via_signal = false;
     client->state = NetClientState::idle;
+    event->timed_out = timed_out;
     bool guest = client->guest;
     event->guest = guest;
     event->guest_bye = client->guest_bye;
@@ -779,7 +786,7 @@ static bool poll_event(NetClient* client, NetClientEvent* event)
             }
             break;
         case NetSessionEventType::closed:
-            on_closed(client, event);
+            on_closed(client, session_event.timed_out, event);
             break;
         }
         if (event->type != NetClientEventType::none)

@@ -18,9 +18,15 @@
 // (net_access.h). So a link stays up while a feature connection (GAMEPAD,
 // REMOTE PLAY) to the same host runs beside it, and a host that dies mid-game
 // is seen within a second. Which devices, and at which LAN address, is the
-// app's word (net_paired_links_sync, each frame). A link that closes, or
-// can't be made, is tried again NET_PAIRED_LINK_RETRY_SECONDS later at the
-// address the app gives.
+// app's word (net_paired_links_sync, each frame). A link that went silent, or
+// a try nobody answered, is tried again NET_PAIRED_LINK_RETRY_SECONDS later at
+// the address the app gives. One the host refused or closed on purpose (full,
+// an older piccolo that doesn't know link_hello, ...) waits longer at each
+// refusal in a row: NET_PAIRED_LINK_BACKOFF_SECONDS, doubled up to
+// NET_PAIRED_LINK_BACKOFF_MAX_SECONDS, until it's up again or the app gives
+// another address (review 2026-12-17: fast tries would use up the address's
+// handshakes there, NET_SESSION_ATTEMPTS_PER_ADDRESS, and the app's real
+// connection would be refused).
 //
 // Quick to notice a host gone (net_client_set_timeout): a ping after
 // NET_PAIRED_LINK_PING_MS of silence, gone once one isn't answered for
@@ -36,7 +42,12 @@
 // NET_LINK_REMOTE_TIMEOUT_MS of silence (net_host.h), on both ends. A try
 // that finds nobody is tried again NET_PAIRED_LINK_REMOTE_RETRY_SECONDS later
 // (the beacon is asked each time); at most NET_PAIRED_LINKS_REMOTE_MAX of
-// them (a browser has a few WebRTC instances: net_rtc_emscripten.cpp).
+// them (a browser has a few WebRTC instances: net_rtc_emscripten.cpp). A
+// link's client holds its WebRTC instance until the client goes: a slot let
+// go has its client destroyed once its close is done (NET_PAIRED_LINK_DROP_SECONDS
+// at the earliest, twice that at the latest), a new device takes a slot whose client is still there
+// first, and no link starts a try through the beacon while
+// NET_PAIRED_LINKS_REMOTE_MAX clients hold one.
 //
 // Presence across the internet for the rest (a phone away from home): the
 // beacon asked every NET_PAIRED_LINKS_PRESENCE_SECONDS which paired devices
@@ -60,6 +71,9 @@ constexpr uint32_t NET_PAIRED_LINK_PING_MS = NET_LINK_PING_MS;         // a ping
 constexpr uint32_t NET_PAIRED_LINK_TIMEOUT_MS = NET_LINK_TIMEOUT_MS;   // unanswered this long: gone (700 ms; ping + timeout < 1 s)
 constexpr double   NET_PAIRED_LINK_RETRY_SECONDS = 0.2;   // after a close or a failed try
 constexpr double   NET_PAIRED_LINK_REMOTE_RETRY_SECONDS = 3.0;   // ... through the beacon (it's asked each time)
+constexpr double   NET_PAIRED_LINK_BACKOFF_SECONDS = 1.0;       // after the host refused or closed it, doubled
+constexpr double   NET_PAIRED_LINK_BACKOFF_MAX_SECONDS = 30.0;  // ... at each refusal in a row, up to this
+constexpr double   NET_PAIRED_LINK_DROP_SECONDS = 1.0;          // a slot let go: its client destroyed this later
 constexpr uint32_t NET_PAIRED_LINKS_REMOTE_MAX = 4;       // links through the beacon at once (more are left out)
 constexpr double   NET_PAIRED_LINKS_PRESENCE_SECONDS = 2.0;   // the beacon asked this often
 constexpr double   NET_PAIRED_LINKS_LOOKUP_RETRY_SECONDS = 10.0;   // a beacon name that didn't resolve
@@ -100,7 +114,9 @@ struct NetPairedLink
     bool       up = false;           // welcomed: messages flow
     bool       failed = false;       // its last try or connection ended (nobody there): not up
     double     retry_at = 0.0;
-    bool       made = false;         // `client` is created (kept until stop: a slot moves to another device)
+    uint32_t   refusals = 0;         // refused or closed by the host, in a row (the wait grows)
+    bool       made = false;         // `client` is created (destroyed DROP_SECONDS after the slot is let go)
+    double     drop_at = -1.0;       // let go: its client destroyed then (-1 = wanted, or none)
     NetClient  client;
 };
 

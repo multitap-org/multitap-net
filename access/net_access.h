@@ -45,11 +45,14 @@
 // `closed`, no message; it isn't `authorized` in the peer table (state
 // `link`), net_access_send refuses it and net_access_peer_caps says 0, so
 // DEVICES, FILE TRANSFER and the players never see it. Only its unpair
-// (FORGET) comes through, as `unpaired`. At most NET_MAX_LINKS at once and
-// one per device (a newer link from the same key replaces the older). Both
-// ends ping it every NET_LINK_PING_MS (net_pairing.h): when a device's link
-// is lost, its real sessions get NET_LINK_LOST_TIMEOUT_MS until it's back,
-// so a device that vanished is let go within about a second.
+// (FORGET) comes through, as `unpaired`; its grant is saved, with no event.
+// At most NET_MAX_LINKS at once (one more is told `full` and closed) and one
+// per device (a newer link from the same key replaces the older). Both ends
+// ping it every NET_LINK_PING_MS (net_pairing.h): when a device's link is
+// lost (it went silent: a timeout, never a close on purpose or a refusal),
+// its real sessions get NET_LINK_LOST_TIMEOUT_MS until it's back, so a device
+// that vanished is let go within about a second; a link closed on purpose
+// gives them back ENet's defaults.
 
 #include <cstddef>
 #include <cstdint>
@@ -74,7 +77,8 @@ constexpr NetCaps  NET_CAPS_UNSIGNED_OFF = NET_CAP_SHARE | NET_CAP_SETTINGS;   /
 // place: when none is left, the oldest waiting one is closed.
 constexpr uint32_t NET_MAX_WAITING_PEERS = 2;
 // Real sessions at once (Andrés: 8 places): authorized paired devices and
-// guests; a paired device's hello past it is closed. Paired links don't
+// guests; a paired device's hello past it, or a pairing that ends past it,
+// is told `full` (SESSION FULL there) and closed. Paired links don't
 // count (they have NET_MAX_LINKS of their own). With waiting peers that is
 // 8 + 16 + 2 of the transport's NET_MAX_PEERS = 32, the rest for handshakes.
 constexpr uint32_t NET_MAX_SESSIONS = 8;

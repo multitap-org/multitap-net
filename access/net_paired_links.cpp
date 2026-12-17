@@ -31,8 +31,9 @@ static void push_event(NetPairedLinks* links, NetPairedLinkEventType type, const
 
 // --- one link ---------------------------------------------------------------
 
-// Its client, made the first time a slot is used (its own socket); kept until
-// stop, for whichever device the slot holds next.
+// Its client, made when a wanted slot has none (its own socket); kept while
+// the slot is wanted, and for whichever device the slot holds next until
+// drop_client.
 static bool make_client(NetPairedLinks* links, NetPairedLink* link)
 {
     if (link->made)
@@ -45,9 +46,54 @@ static bool make_client(NetPairedLinks* links, NetPairedLink* link)
         net_client_destroy(&link->client);
         return false;
     }
-    net_client_set_link(&link->client, true);   // (its timeouts are set at each try: LAN or the beacon)   // link_hello: no place on the host, invisible there
-    link->made = true;
+    net_client_set_link(&link->client, true);   // link_hello: no place on the host, invisible there
+    link->made = true;   // (its timeouts are set at each try: LAN or the beacon)
     return true;
+}
+
+// A slot let go, its close done: its client goes (its socket, and its WebRTC
+// instance: a browser has few). net_client_create makes it again if the slot
+// is wanted later (an idle client keeps nothing of its last connection).
+static void drop_client(NetPairedLink* link)
+{
+    net_client_destroy(&link->client);
+    link->made = false;
+    link->drop_at = -1.0;
+}
+
+// Link clients holding a WebRTC instance (a try through the beacon took one).
+static uint32_t rtc_held(const NetPairedLinks* links)
+{
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < NET_PAIRED_LINKS_MAX; i++)
+    {
+        count += links->links[i].made && links->links[i].client.session.host.rtc != nullptr ? 1u : 0u;
+    }
+    return count;
+}
+
+// When to try again after a refusal or a close. Went silent, or nobody
+// answered (no host there, the beacon doesn't know it): soon. Refused or
+// closed by the host on purpose: a wait that doubles at each one in a row.
+static double retry_delay(NetPairedLink* link, const NetClientEvent* event)
+{
+    bool remote = link->address.port == 0;
+    double base = remote ? NET_PAIRED_LINK_REMOTE_RETRY_SECONDS : NET_PAIRED_LINK_RETRY_SECONDS;
+    NetClientRefusal refusal = event->refusal;
+    bool unanswered = event->timed_out || refusal == NetClientRefusal::host_offline ||
+                      refusal == NetClientRefusal::beacon_unreachable || refusal == NetClientRefusal::no_route;
+    if (unanswered)
+    {
+        return base;
+    }
+    double wait = NET_PAIRED_LINK_BACKOFF_SECONDS;
+    for (uint32_t i = 0; i < link->refusals && wait < NET_PAIRED_LINK_BACKOFF_MAX_SECONDS; i++)
+    {
+        wait *= 2.0;
+    }
+    link->refusals++;
+    wait = wait < NET_PAIRED_LINK_BACKOFF_MAX_SECONDS ? wait : NET_PAIRED_LINK_BACKOFF_MAX_SECONDS;
+    return wait > base ? wait : base;
 }
 
 // What the link's connection reported. Only a wanted link tells the app; an
@@ -59,6 +105,7 @@ static void take_client_event(NetPairedLinks* links, NetPairedLink* link, const 
     case NetClientEventType::ready:
         link->up = true;
         link->failed = false;
+        link->refusals = 0;
         if (link->wanted)
         {
             push_event(links, NetPairedLinkEventType::up, link->key, event->caps, &event->host);
@@ -86,7 +133,7 @@ static void take_client_event(NetPairedLinks* links, NetPairedLink* link, const 
         bool was_up = link->up;
         link->up = false;
         link->failed = true;
-        link->retry_at = now + (link->address.port == 0 ? NET_PAIRED_LINK_REMOTE_RETRY_SECONDS : NET_PAIRED_LINK_RETRY_SECONDS);
+        link->retry_at = now + retry_delay(link, event);
         if (was_up && link->wanted)
         {
             push_event(links, NetPairedLinkEventType::down, link->key, 0, nullptr);
@@ -118,19 +165,37 @@ static void step_link(NetPairedLinks* links, NetPairedLink* link, double now)
     NetClient* client = &link->client;
     if (!link->wanted)
     {
-        // Let go (FORGET, the app left it out): closed politely, the client
-        // stays for the slot's next device.
+        // Let go (FORGET, the app left it out): closed politely; the client
+        // stays a moment (its close leaves, a new device may take the slot),
+        // then goes.
         if (client->state != NetClientState::idle)
         {
             net_client_close(client);
         }
         link->up = false;
+        if (link->drop_at < 0.0)
+        {
+            link->drop_at = now + NET_PAIRED_LINK_DROP_SECONDS;
+        }
+        else if (now >= link->drop_at &&
+                 (client->state == NetClientState::idle || now >= link->drop_at + NET_PAIRED_LINK_DROP_SECONDS))
+        {
+            // Idle: its close went out (or it timed out). A try closed
+            // before it connected never says so (ENet resets it without an
+            // event): it goes a moment later all the same.
+            drop_client(link);
+        }
         return;
     }
+    link->drop_at = -1.0;
     bool remote = link->address.port == 0;
     if (client->state != NetClientState::idle || now < link->retry_at || (remote && link->beacon.empty()))
     {
         return;
+    }
+    if (remote && client->session.host.rtc == nullptr && rtc_held(links) >= NET_PAIRED_LINKS_REMOTE_MAX)
+    {
+        return;   // as many WebRTC instances as links may hold: once one is let go
     }
     // Only a device still in our paired list (one that forgot us would
     // answer `not_paired` at every try).
@@ -358,14 +423,22 @@ static NetPairedLink* find_link(NetPairedLinks* links, const uint8_t* key)
     return nullptr;
 }
 
-// A slot for a new device: one never used, else one let go whose connection
-// has closed.
+// A slot for a new device: one let go whose client is still there (it's
+// reused, with its socket and WebRTC instance), else one with none.
 static NetPairedLink* free_link(NetPairedLinks* links)
 {
     for (uint32_t i = 0; i < NET_PAIRED_LINKS_MAX; i++)
     {
         NetPairedLink* link = &links->links[i];
-        if (!link->wanted && (!link->made || link->client.state == NetClientState::idle))
+        if (!link->wanted && link->made && link->client.state == NetClientState::idle)
+        {
+            return link;
+        }
+    }
+    for (uint32_t i = 0; i < NET_PAIRED_LINKS_MAX; i++)
+    {
+        NetPairedLink* link = &links->links[i];
+        if (!link->wanted && !link->made)
         {
             return link;
         }
@@ -373,20 +446,50 @@ static NetPairedLink* free_link(NetPairedLinks* links)
     return nullptr;
 }
 
+// Whether a want is held: one through the beacon needs the beacon's name, and
+// only NET_PAIRED_LINKS_REMOTE_MAX are (as many as a browser holds).
+static bool want_held(const NetPairedLinkWant* want, uint32_t* remote_count)
+{
+    if (want->address.port != 0)
+    {
+        return true;
+    }
+    if (want->beacon.empty() || *remote_count == NET_PAIRED_LINKS_REMOTE_MAX)
+    {
+        return false;
+    }
+    (*remote_count)++;
+    return true;
+}
+
 void net_paired_links_sync(NetPairedLinks* links, const NetPairedLinkWant* wants, uint32_t count)
 {
     std::lock_guard<std::mutex> guard(links->lock);
+    // First the slots let go, so a new device can take one whose client is
+    // still there (free_link).
     bool keep[NET_PAIRED_LINKS_MAX] = {};
     uint32_t remote_count = 0;
     for (uint32_t w = 0; w < count; w++)
     {
-        if (wants[w].address.port == 0)
+        NetPairedLink* link = want_held(&wants[w], &remote_count) ? find_link(links, wants[w].key) : nullptr;
+        if (link != nullptr)
         {
-            if (wants[w].beacon.empty() || remote_count == NET_PAIRED_LINKS_REMOTE_MAX)
-            {
-                continue;   // nowhere to reach it, or as many through the beacon as a browser holds
-            }
-            remote_count++;
+            keep[static_cast<size_t>(link - links->links)] = true;
+        }
+    }
+    for (uint32_t i = 0; i < NET_PAIRED_LINKS_MAX; i++)
+    {
+        if (!keep[i])
+        {
+            links->links[i].wanted = false;   // the thread closes it
+        }
+    }
+    remote_count = 0;
+    for (uint32_t w = 0; w < count; w++)
+    {
+        if (!want_held(&wants[w], &remote_count))
+        {
+            continue;
         }
         NetPairedLink* link = find_link(links, wants[w].key);
         if (link == nullptr)
@@ -402,26 +505,21 @@ void net_paired_links_sync(NetPairedLinks* links, const NetPairedLinkWant* wants
             link->up = false;
             link->failed = false;
             link->retry_at = 0.0;
+            link->refusals = 0;
         }
         if ((!net_address_equal(link->address, wants[w].address) || link->beacon != wants[w].beacon) && !link->up)
         {
             link->address = wants[w].address;
             link->beacon = wants[w].beacon;
             link->retry_at = 0.0;   // somewhere new: try there now
+            link->refusals = 0;
         }
         if (!link->wanted)
         {
             link->retry_at = 0.0;   // held again: at once
+            link->refusals = 0;
         }
         link->wanted = true;
-        keep[static_cast<size_t>(link - links->links)] = true;
-    }
-    for (uint32_t i = 0; i < NET_PAIRED_LINKS_MAX; i++)
-    {
-        if (!keep[i])
-        {
-            links->links[i].wanted = false;   // the thread closes it
-        }
     }
 }
 

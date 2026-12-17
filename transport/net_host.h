@@ -154,6 +154,9 @@ struct NetHostSlot
     double       ping_seconds = NET_HOST_PING_SECONDS;
     double       timeout_seconds = 0.0;
     double       heard_at = -1.0;       // the last time anything came from it (-1 = not yet looked)
+    bool         timed_out = false;     // closed by that timeout
+    bool         heard_bye = false;     // it said bye
+    bool         said_bye = false;      // we did (net_host_disconnect)
 };
 
 struct NetEvent
@@ -164,6 +167,9 @@ struct NetEvent
     NetChannel   channel = NetChannel::control;
     const uint8_t* data = nullptr;     // received: valid until the next net_host_poll
     size_t       size = 0;
+    // disconnected: the peer went silent (ENet's or our WebRTC timeout, or a
+    // WebRTC channel lost without a bye), not closed on purpose by either side.
+    bool         timed_out = false;
     NetDiscoveryReply discovered;
     BeaconMessage  beacon;
 };

@@ -58,7 +58,7 @@ enum class NetClientRefusal
     beacon_unreachable,   // across the internet: no beacon server answered
     host_offline,     // across the internet: the beacon doesn't know the host (not running, internet off there)
     no_route,         // across the internet: the beacon introduced us, but no path got through the NATs
-    guest_full,       // guest: every seat is taken
+    guest_full,       // guest: every seat is taken; paired: the host has no place now (NetMessage::full)
     guest_link,       // guest: the link doesn't work any more (the session ended, or the host made a new one)
     guest_kicked,     // guest: the host kicked us, or banned us (net_access_ban_guest: refused for the rest of its session)
 };
@@ -106,6 +106,9 @@ struct NetClientEvent
     bool           guest = false;
     NetGuestLevel  guest_level = NetGuestLevel::watch;
     NetGuestBye    guest_bye = NetGuestBye::none;
+    // closed / refused: the connection went silent (the host gone or out of
+    // reach), not closed or refused by the host on purpose.
+    bool           timed_out = false;
 };
 
 // A beacon's name looked up on a thread of its own (DNS blocks): for the

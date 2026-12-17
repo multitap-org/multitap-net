@@ -57,6 +57,7 @@ static bool take_host_frame(NetHost* host, uint32_t slot, const uint8_t* data, s
     if (data[3] == HOST_FRAME_BYE)
     {
         host->rtc_byes_received++;
+        peer->heard_bye = true;
         net_rtc_close(host->rtc, peer->index);   // `disconnected` follows
     }
     else if (data[3] == HOST_FRAME_PING)
@@ -117,6 +118,7 @@ static void tend_rtc_peers(NetHost* host, double now)
             // Nothing came for that long (not even a pong): gone. Closed as
             // a bye would, without one (nobody to hear it).
             peer->timeout_seconds = 0.0;
+            peer->timed_out = true;
             net_rtc_close(host->rtc, peer->index);   // `disconnected` follows
             continue;
         }
@@ -167,6 +169,7 @@ void net_host_rtc_close_slot(NetHost* host, uint32_t peer)
     // The other side learns at once (a bye, twice: it's unreliable),
     // then the channels close once it had time to leave.
     NetHostSlot* slot = &host->slots[peer];
+    slot->said_bye = true;
     if (slot->closing_at < 0.0)
     {
         double now = net_seconds();
@@ -185,8 +188,9 @@ bool net_host_poll_rtc(NetHost* host, NetEvent* event)
     {
         return false;
     }
+    // What came in first, then pings and timeouts (tend_rtc_peers): a poll
+    // that came late mustn't take a peer whose pongs wait in the queue for gone.
     double now = net_seconds();
-    tend_rtc_peers(host, now);
     NetRtcEvent rtc_event;
     while (net_rtc_poll(host->rtc, &rtc_event, now))
     {
@@ -204,9 +208,14 @@ bool net_host_poll_rtc(NetHost* host, NetEvent* event)
             event->type = NetEventType::connected;
             return true;
         case NetRtcEventType::disconnected:
+        {
+            // Lost: our timeout, or the channel closed with no bye either way.
+            const NetHostSlot* gone = &host->slots[slot];
+            event->timed_out = gone->timed_out || (!gone->heard_bye && !gone->said_bye);
             net_host_slot_free(host, slot);
             event->type = NetEventType::disconnected;
             return true;
+        }
         case NetRtcEventType::received:
             host->slots[slot].heard_at = now;   // anything counts as alive (a pong, a ping, a message)
             if (rtc_event.channel == NetChannel::input && take_host_frame(host, slot, rtc_event.data, rtc_event.size, now))
@@ -225,6 +234,7 @@ bool net_host_poll_rtc(NetHost* host, NetEvent* event)
             return true;
         }
     }
+    tend_rtc_peers(host, now);
     return false;
 }
 

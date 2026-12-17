@@ -18,6 +18,12 @@ void net_access_send_refusal(NetAccess* access, uint32_t index)
     net_session_close(&access->session, index);
 }
 
+void net_access_send_full(NetAccess* access, uint32_t index)
+{
+    net_access_send_control(access, index, net_message_write_full(access->out.data(), access->out.size()));
+    net_session_close(&access->session, index);
+}
+
 // What a device would get here by default: what it uses and we offer; for an
 // unsigned build not FILE TRANSFER or SETTINGS (Andrés, 2026-11-25).
 static NetCaps default_grants(const NetAccess* access, const NetAccessPeer* peer, NetCaps base)
@@ -280,6 +286,19 @@ void net_access_on_pair_confirm(NetAccess* access, uint32_t index, const uint8_t
         // honest client.
         peer->state = NetAccessPeerState::unpaired;
         net_access_send_refusal(access, index);
+        event->type = NetAccessEventType::pairing_failed;
+        *filled = true;
+        return;
+    }
+    if (net_access_session_count(access) >= NET_MAX_SESSIONS)
+    {
+        // The places filled while it paired: it isn't paired (nothing is
+        // saved on either side) and is told the session is full, as a paired
+        // device's hello would be. It can pair once one is free.
+        host_log(LogLevel::info, "Network: %u sessions are in already: \"%s\" isn't paired", static_cast<unsigned>(NET_MAX_SESSIONS),
+                 peer->info.name);
+        peer->state = NetAccessPeerState::unpaired;
+        net_access_send_full(access, index);
         event->type = NetAccessEventType::pairing_failed;
         *filled = true;
         return;

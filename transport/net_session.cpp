@@ -302,6 +302,7 @@ bool net_session_poll(NetSession* session, NetSessionEvent* event)
                 event->peer = net.peer;
                 event->address = net.address;
                 event->was_secured = peer->secured_reported;
+                event->timed_out = net.timed_out;
                 net_link_wipe(&peer->link);
                 *peer = {};
                 return true;

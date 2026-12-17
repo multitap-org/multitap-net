@@ -73,6 +73,7 @@ struct NetSessionEvent
     const uint8_t* data = nullptr;   // message: valid until the next net_session_poll
     size_t         size = 0;
     bool           was_secured = false;
+    bool           timed_out = false;   // closed: it went silent (NetEvent's), not closed on purpose
     uint8_t        remote_key[NET_KEY_SIZE] = {};
     uint8_t        handshake_hash[NET_HASH_SIZE] = {};
     NetDiscoveryReply discovered;

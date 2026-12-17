@@ -552,7 +552,8 @@ bool net_host_poll(NetHost* host, NetEvent* event)
         event->type = NetEventType::connected;
         break;
     case ENET_EVENT_TYPE_DISCONNECT:
-    case ENET_EVENT_TYPE_DISCONNECT_TIMEOUT:   // zpl-c's ENet tells a timeout apart; same to us
+    case ENET_EVENT_TYPE_DISCONNECT_TIMEOUT:   // zpl-c's ENet tells a timeout apart (we never flush:
+                                               // enet_host_flush would report one as a plain disconnect)
         event->peer = host->enet_slot[index];
         if (event->peer == NET_NO_PEER)
         {
@@ -560,6 +561,7 @@ bool net_host_poll(NetHost* host, NetEvent* event)
         }
         net_host_slot_free(host, event->peer);
         event->type = NetEventType::disconnected;
+        event->timed_out = enet_event.type == ENET_EVENT_TYPE_DISCONNECT_TIMEOUT;
         break;
     case ENET_EVENT_TYPE_RECEIVE:
         event->peer = host->enet_slot[index];

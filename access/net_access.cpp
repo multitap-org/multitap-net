@@ -608,11 +608,13 @@ bool net_access_poll(NetAccess* access, NetAccessEvent* event)
             if (link)
             {
                 // A paired link went: nothing to the frontend (it never saw
-                // it). If it was lost rather than replaced, the device's real
-                // sessions are given up on faster (it may have vanished).
+                // it). Lost (it went silent) and not replaced: the device's
+                // real sessions are given up on faster (it may have vanished).
+                // Closed on purpose (the phone let it go, or we refused it):
+                // they keep, or get back, ENet's defaults.
                 if (!forgotten && !net_access_device_linked(access, closed_key))
                 {
-                    net_access_sessions_link_lost(access, closed_key, true);
+                    net_access_sessions_link_lost(access, closed_key, session_event.timed_out);
                 }
                 break;
             }

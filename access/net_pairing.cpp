@@ -466,3 +466,13 @@ bool net_message_read_unpair(const uint8_t* data, size_t size)
 {
     return size == 1 && data[0] == static_cast<uint8_t>(NetMessage::unpair);
 }
+
+size_t net_message_write_full(uint8_t* out, size_t capacity)
+{
+    return write_type_only(out, capacity, NetMessage::full);
+}
+
+bool net_message_read_full(const uint8_t* data, size_t size)
+{
+    return size == 1 && data[0] == static_cast<uint8_t>(NetMessage::full);
+}

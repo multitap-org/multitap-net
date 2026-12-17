@@ -96,9 +96,11 @@ static void take_link(NetAccess* access, uint32_t index)
     }
     if (net_access_link_count(access) >= NET_MAX_LINKS)
     {
+        // Told (full), so the phone waits before it tries again
+        // (net_paired_links.cpp) instead of using up its address's tries.
         host_log(LogLevel::info, "Network: %u paired links are up already: \"%s\"'s is closed",
                  static_cast<unsigned>(NET_MAX_LINKS), peer->info.name);
-        net_session_close(&access->session, index);
+        net_access_send_full(access, index);
         peer->state = NetAccessPeerState::none;
         peer->link = true;
         return;
@@ -164,11 +166,11 @@ void net_access_on_paired_hello(NetAccess* access, uint32_t index, const uint8_t
     }
     if (net_access_session_count(access) >= NET_MAX_SESSIONS)
     {
-        // As a full host always was to a 9th connection: no place (it sees
-        // the connection close).
+        // No place: it's told the session is full (NetClientRefusal::guest_full,
+        // the guests' SESSION FULL).
         host_log(LogLevel::info, "Network: %u sessions are in already: \"%s\" is closed",
                  static_cast<unsigned>(NET_MAX_SESSIONS), peer->info.name);
-        net_session_close(&access->session, index);
+        net_access_send_full(access, index);
         peer->state = NetAccessPeerState::none;
         return;
     }
@@ -184,6 +186,28 @@ void net_access_on_paired_hello(NetAccess* access, uint32_t index, const uint8_t
 }
 
 // --- its messages: unpair, grant --------------------------------------------
+
+// What a paired device lets us use there (grant), from a session or its link.
+// Saved only when it changed (review 2026-11-29, access A8): every grant is a
+// load and a save under the file lock, and a device could send them as fast
+// as it likes.
+static void store_grant(NetAccess* access, const NetAccessPeer* peer, NetCaps granted)
+{
+    NetAccessPeerState state = peer->state;
+    bool changed = (state == NetAccessPeerState::authorized || state == NetAccessPeerState::link) && peer->device >= 0 &&
+                   static_cast<size_t>(peer->device) < access->trust.devices.size() &&
+                   access->trust.devices[static_cast<size_t>(peer->device)].granted != granted;
+    if (!changed)
+    {
+        return;
+    }
+    net_access_edit_begin(access);
+    if (peer->state == state && peer->device >= 0 && static_cast<size_t>(peer->device) < access->trust.devices.size())
+    {
+        access->trust.devices[static_cast<size_t>(peer->device)].granted = granted;
+    }
+    net_access_edit_end(access);
+}
 
 // Forgets a paired device (saved at once). Its connections stop reaching
 // the frontend (their `closed` still does). Each is told (unpair) and
@@ -253,21 +277,7 @@ bool net_access_on_authorized_control(NetAccess* access, uint32_t index, const N
     NetCaps granted = 0;
     if (net_message_read_grant(data, size, &granted))
     {
-        // Saved only when it changed (review 2026-11-29, access A8): every
-        // grant is a load and a save under the file lock, and a device could
-        // send them as fast as it likes.
-        bool changed = peer->state == NetAccessPeerState::authorized && peer->device >= 0 &&
-                       static_cast<size_t>(peer->device) < access->trust.devices.size() &&
-                       access->trust.devices[static_cast<size_t>(peer->device)].granted != granted;
-        if (changed)
-        {
-            net_access_edit_begin(access);
-            if (peer->state == NetAccessPeerState::authorized)
-            {
-                access->trust.devices[static_cast<size_t>(peer->device)].granted = granted;
-            }
-            net_access_edit_end(access);
-        }
+        store_grant(access, peer, granted);
         if (peer->state != NetAccessPeerState::authorized)
         {
             return false;
@@ -299,6 +309,15 @@ bool net_access_on_link_message(NetAccess* access, uint32_t index, const NetSess
                                 NetAccessEvent* event)
 {
     NetAccessPeer* peer = &access->peers[index];
+    NetCaps granted = 0;
+    if (session_event->channel == NetChannel::control &&
+        net_message_read_grant(session_event->data, session_event->size, &granted))
+    {
+        // Kept up to date (saved when it changed) with no event: the
+        // frontend never sees a link, and reads it from the paired list.
+        store_grant(access, peer, granted);
+        return false;
+    }
     if (session_event->channel != NetChannel::control ||
         !net_message_read_unpair(session_event->data, session_event->size))
     {

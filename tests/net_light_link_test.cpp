@@ -3,7 +3,12 @@
 // to the host's frontend (no event, not authorized, nothing sent to it), is
 // one per device, still hears grant changes and FORGET, stays up beside a
 // real session, and tells both ends within about a second that the other one
-// vanished: the link itself, then the device's real sessions.
+// vanished: the link itself, then the device's real sessions. The review of
+// 2026-12-17: a full host says so (`full`: SESSION FULL for a session); a link
+// refused or closed on purpose waits longer at each try, and doesn't make the
+// device's sessions short (only a link that went silent does); a slot let go
+// has its client destroyed, and links hold no more WebRTC instances than
+// NET_PAIRED_LINKS_REMOTE_MAX.
 //
 // Exit code 0 = all checks passed. Each failure is printed.
 
@@ -55,9 +60,13 @@ struct Phone
     bool link_unpaired = false;
     NetCaps link_caps = 0;
     uint32_t link_caps_events = 0;
+    NetClientRefusal link_refusal = NetClientRefusal::none;
+    bool link_timed_out = false;
+    NetClientRefusal session_refusal = NetClientRefusal::none;
+    bool poll_link = true;   // false: its link stops answering (the rest of the phone goes on)
 };
 
-constexpr uint32_t PHONES = NET_MAX_SESSIONS + 2;
+constexpr uint32_t PHONES = NET_MAX_LINKS + 1;
 
 struct LightLoop
 {
@@ -85,6 +94,11 @@ static void client_take(Phone* phone, NetClient* client, bool link)
             phone->link_ready = phone->link_ready || ready;
             phone->link_closed = phone->link_closed || closed;
             phone->link_unpaired = phone->link_unpaired || event.type == NetClientEventType::unpaired;
+            if (closed)
+            {
+                phone->link_refusal = event.refusal;
+                phone->link_timed_out = event.timed_out;
+            }
             if (ready || event.type == NetClientEventType::caps)
             {
                 phone->link_caps = event.caps;
@@ -95,6 +109,10 @@ static void client_take(Phone* phone, NetClient* client, bool link)
         {
             phone->session_ready = phone->session_ready || ready;
             phone->session_closed = phone->session_closed || closed;
+            if (event.type == NetClientEventType::refused)
+            {
+                phone->session_refusal = event.refusal;
+            }
         }
     }
 }
@@ -128,7 +146,10 @@ static void pump_once(LightLoop* loop)
     for (uint32_t i = 0; i < PHONES && loop->poll_phones; i++)
     {
         client_take(loop->phones[i], &loop->phones[i]->session, false);
-        client_take(loop->phones[i], &loop->phones[i]->link, true);
+        if (loop->phones[i]->poll_link)
+        {
+            client_take(loop->phones[i], &loop->phones[i]->link, true);
+        }
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
 }
@@ -161,6 +182,9 @@ static void phone_reset_flags(Phone* phone)
     phone->link_closed = false;
     phone->link_unpaired = false;
     phone->link_caps_events = 0;
+    phone->link_refusal = NetClientRefusal::none;
+    phone->link_timed_out = false;
+    phone->session_refusal = NetClientRefusal::none;
 }
 
 static void connect_session(LightLoop* loop, uint32_t i)
@@ -173,6 +197,8 @@ static void connect_link(LightLoop* loop, uint32_t i)
 {
     loop->phones[i]->link_ready = false;
     loop->phones[i]->link_closed = false;
+    loop->phones[i]->link_refusal = NetClientRefusal::none;
+    loop->phones[i]->link_timed_out = false;
     check(net_client_connect(&loop->phones[i]->link, loop->address, false), "a link starts connecting");
 }
 
@@ -355,6 +381,8 @@ static void test_links_dont_count(const char* folder)
     pump_until(loop, &loop->phones[ninth]->session_closed, 3.0);
     check(loop->phones[ninth]->session_closed && !loop->phones[ninth]->session_ready,
           "count: a 9th session is closed (8 places for real sessions)");
+    check(loop->phones[ninth]->session_refusal == NetClientRefusal::guest_full,
+          "count: ... and told why: SESSION FULL (not a bare COULDN'T CONNECT)");
     check(net_access_session_count(&loop->host) == NET_MAX_SESSIONS && net_access_link_count(&loop->host) == NET_MAX_SESSIONS + 1,
           "count: still 8 sessions, and 9 links");
     check(loop->host_authorized == NET_MAX_SESSIONS, "count: the frontend heard of 8 devices, not of the links");
@@ -449,6 +477,251 @@ static void test_phone_vanishes(const char* folder)
     light_destroy(loop);
 }
 
+// Whether the host gave up early on phone `i`'s session (its link was lost).
+static bool session_shortened(const LightLoop* loop, uint32_t i)
+{
+    uint32_t peer = peer_of(loop, i, NetAccessPeerState::authorized);
+    return peer != NET_NO_PEER && loop->host.peers[peer].link_lost;
+}
+
+// Pumps until phone `i`'s session is shortened (or not, `want`), at most `seconds`.
+static bool pump_until_shortened(LightLoop* loop, uint32_t i, bool want, double seconds)
+{
+    double start = net_seconds();
+    while (session_shortened(loop, i) != want && net_seconds() - start < seconds)
+    {
+        pump_once(loop);
+    }
+    return session_shortened(loop, i) == want;
+}
+
+// Review 2026-12-17, 1 and 2: a link refused (links full) is told so, waits
+// longer at each try, and doesn't make the device's session short; a link
+// closed on purpose doesn't either; only one that went silent does, until
+// it's back.
+static void test_refusals(const char* folder)
+{
+    LightLoop* loop = light_create(folder, "refusals");
+    for (uint32_t i = 0; i < NET_MAX_LINKS; i++)
+    {
+        connect_link(loop, i);
+    }
+    pump_for(loop, 1000);
+    check(net_access_link_count(&loop->host) == NET_MAX_LINKS, "refusals: 16 links are up");
+
+    // The 17th device: its session gets in, its link is refused as full.
+    uint32_t last = NET_MAX_LINKS;
+    Phone* phone = loop->phones[last];
+    connect_session(loop, last);
+    pump_until(loop, &phone->session_ready, 3.0);
+    connect_link(loop, last);
+    pump_until(loop, &phone->link_closed, 3.0);
+    check(phone->session_ready && phone->link_closed && !phone->link_ready, "refusals: a 17th link is refused");
+    check(phone->link_refusal == NetClientRefusal::guest_full && !phone->link_timed_out,
+          "refusals: ... told it's full (not a silence)");
+    pump_for(loop, 200);
+    check(!session_shortened(loop, last), "refusals: a refused link leaves the device's session on ENet's defaults");
+
+    // NetPairedLinks against that full host: a few tries, ever further apart.
+    NetPairedLinks* links = new NetPairedLinks();
+    NetDeviceInfo phone_info = make_info("Phone", NetAppKind::piccoletto, 0, NET_CAP_GAMEPAD | NET_CAP_STREAM);
+    check(net_paired_links_start(links, &phone->key, &phone_info, phone->trust_path.c_str()), "refusals: the phone's links start");
+    NetPairedLinkWant want;
+    std::memcpy(want.key, loop->host_key.public_key, NET_KEY_SIZE);
+    want.address = loop->address;
+    net_paired_links_sync(links, &want, 1);
+    pump_for(loop, 4500);
+    uint32_t refusals = 0;
+    {
+        std::lock_guard<std::mutex> guard(links->lock);
+        for (uint32_t i = 0; i < NET_PAIRED_LINKS_MAX; i++)
+        {
+            if (links->links[i].wanted)
+            {
+                refusals = links->links[i].refusals;
+            }
+        }
+    }
+    std::printf("refusals: %u tries refused in 4.5 s\n", refusals);
+    check(refusals >= 2 && refusals <= 4, "refusals: a refused link waits 1, 2, 4... s (not a try every 0.2 s)");
+    check(!net_paired_links_up(links, loop->host_key.public_key), "refusals: and isn't up");
+    check(!session_shortened(loop, last), "refusals: its tries leave the session alone");
+    net_paired_links_stop(links);
+    delete links;
+
+    // A link closed on purpose next to a session: the session stays as it is.
+    connect_session(loop, 0);
+    pump_until(loop, &loop->phones[0]->session_ready, 3.0);
+    net_client_close(&loop->phones[0]->link);
+    pump_for(loop, 400);
+    check(net_access_link_count(&loop->host) == NET_MAX_LINKS - 1, "refusals: phone 0's link closed");
+    check(!session_shortened(loop, 0), "refusals: a link closed on purpose doesn't make the session short");
+
+    // A link that goes silent: the session is made short, until the link is back.
+    connect_session(loop, 1);
+    pump_until(loop, &loop->phones[1]->session_ready, 3.0);
+    loop->phones[1]->poll_link = false;
+    check(pump_until_shortened(loop, 1, true, 2.0), "refusals: a link gone silent makes the session short");
+    check(!session_shortened(loop, 0), "refusals: (phone 0's, closed on purpose, still isn't)");
+    loop->phones[1]->poll_link = true;
+    pump_until(loop, &loop->phones[1]->link_closed, 2.0);
+    check(loop->phones[1]->link_closed && loop->phones[1]->link_timed_out, "refusals: the phone saw its link time out");
+    connect_link(loop, 1);
+    pump_until(loop, &loop->phones[1]->link_ready, 3.0);
+    check(loop->phones[1]->link_ready && pump_until_shortened(loop, 1, false, 1.0),
+          "refusals: the link back, the session gets ENet's defaults again");
+    close_all(loop);
+    light_destroy(loop);
+}
+
+static uint32_t slot_of(NetPairedLinks* links, const uint8_t* key)
+{
+    for (uint32_t i = 0; i < NET_PAIRED_LINKS_MAX; i++)
+    {
+        if (std::memcmp(links->links[i].key, key, NET_KEY_SIZE) == 0 && (links->links[i].wanted || links->links[i].made))
+        {
+            return i;
+        }
+    }
+    return NET_PAIRED_LINKS_MAX;
+}
+
+static uint32_t made_count(NetPairedLinks* links)
+{
+    std::lock_guard<std::mutex> guard(links->lock);
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < NET_PAIRED_LINKS_MAX; i++)
+    {
+        count += links->links[i].made ? 1u : 0u;
+    }
+    return count;
+}
+
+static uint32_t rtc_count(NetPairedLinks* links)
+{
+    std::lock_guard<std::mutex> guard(links->lock);
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < NET_PAIRED_LINKS_MAX; i++)
+    {
+        count += links->links[i].made && links->links[i].client.session.host.rtc != nullptr ? 1u : 0u;
+    }
+    return count;
+}
+
+// Review 2026-12-17, 3: slots let go have their clients destroyed, a new
+// device takes a slot whose client is still there, and links never hold more
+// WebRTC instances than NET_PAIRED_LINKS_REMOTE_MAX (a browser has 8 in all).
+static void test_slots(const char* folder)
+{
+    LightLoop* loop = light_create(folder, "slots");
+    Phone* phone = loop->phones[0];
+    NetPairedLinks* links = new NetPairedLinks();
+    NetDeviceInfo phone_info = make_info("Phone", NetAppKind::piccoletto, 0, NET_CAP_GAMEPAD | NET_CAP_STREAM);
+    check(net_paired_links_start(links, &phone->key, &phone_info, phone->trust_path.c_str()), "slots: the links start");
+    NetKeypair strangers[8];
+    for (uint32_t i = 0; i < 8; i++)
+    {
+        net_keypair_generate(&strangers[i]);   // keys we aren't paired with: their slots never try
+    }
+
+    // Let go: its client goes.
+    NetPairedLinkWant want;
+    std::memcpy(want.key, strangers[0].public_key, NET_KEY_SIZE);
+    want.address = loop->address;
+    net_paired_links_sync(links, &want, 1);
+    pump_for(loop, 150);
+    check(made_count(links) == 1, "slots: a wanted slot has a client");
+    net_paired_links_sync(links, nullptr, 0);
+    pump_for(loop, 150);
+    check(made_count(links) == 1, "slots: let go, its client stays a moment");
+    pump_for(loop, static_cast<int>(NET_PAIRED_LINK_DROP_SECONDS * 1000.0) + 300);
+    check(made_count(links) == 0, "slots: then it's destroyed");
+
+    // A new device takes the slot whose client is still there.
+    std::memcpy(want.key, strangers[1].public_key, NET_KEY_SIZE);
+    net_paired_links_sync(links, &want, 1);
+    pump_for(loop, 150);
+    uint32_t first = 0;
+    {
+        std::lock_guard<std::mutex> guard(links->lock);
+        first = slot_of(links, strangers[1].public_key);
+    }
+    std::memcpy(want.key, strangers[2].public_key, NET_KEY_SIZE);
+    net_paired_links_sync(links, &want, 1);
+    pump_for(loop, 150);
+    uint32_t second = 0;
+    {
+        std::lock_guard<std::mutex> guard(links->lock);
+        second = slot_of(links, strangers[2].public_key);
+    }
+    check(first < NET_PAIRED_LINKS_MAX && second == first && made_count(links) == 1,
+          "slots: a new device reuses the made slot (no second client)");
+    net_paired_links_sync(links, nullptr, 0);
+    pump_for(loop, static_cast<int>(NET_PAIRED_LINK_DROP_SECONDS * 1000.0) + 300);
+
+    // WebRTC instances: four slots hold one each and are still closing; a
+    // fifth device through the beacon waits until one goes.
+    if (net_rtc_available())
+    {
+        NetPairedLinkWant remote[NET_PAIRED_LINKS_REMOTE_MAX];
+        for (uint32_t i = 0; i < NET_PAIRED_LINKS_REMOTE_MAX; i++)
+        {
+            std::memcpy(remote[i].key, strangers[3 + i].public_key, NET_KEY_SIZE);
+            remote[i].beacon = "127.0.0.1";
+        }
+        net_paired_links_sync(links, remote, NET_PAIRED_LINKS_REMOTE_MAX);
+        pump_for(loop, 150);
+        {
+            std::lock_guard<std::mutex> guard(links->lock);
+            for (uint32_t i = 0; i < NET_PAIRED_LINKS_MAX; i++)
+            {
+                NetPairedLink* link = &links->links[i];
+                if (link->made)
+                {
+                    // As if each had tried through the beacon (an instance
+                    // each) and were still connecting when let go.
+                    net_session_enable_rtc(&link->client.session, nullptr);
+                    link->client.state = NetClientState::connecting;
+                }
+            }
+        }
+        check(rtc_count(links) == NET_PAIRED_LINKS_REMOTE_MAX, "slots: four links hold an instance each");
+        NetPairedLinkWant host_want;
+        std::memcpy(host_want.key, loop->host_key.public_key, NET_KEY_SIZE);
+        host_want.beacon = "127.0.0.1";
+        net_paired_links_sync(links, &host_want, 1);
+        uint32_t most = 0;
+        bool tried_early = false;
+        double start = net_seconds();
+        while (net_seconds() - start < 0.6)
+        {
+            pump_once(loop);
+            uint32_t held = rtc_count(links);
+            most = held > most ? held : most;
+            std::lock_guard<std::mutex> guard(links->lock);
+            uint32_t slot = slot_of(links, loop->host_key.public_key);
+            tried_early = tried_early || (slot < NET_PAIRED_LINKS_MAX && links->links[slot].client.state != NetClientState::idle);
+        }
+        check(most <= NET_PAIRED_LINKS_REMOTE_MAX && !tried_early,
+              "slots: a fifth link through the beacon waits while four instances are held");
+        bool tried = false;
+        start = net_seconds();
+        while (!tried && net_seconds() - start < 3.0 * NET_PAIRED_LINK_DROP_SECONDS)
+        {
+            pump_once(loop);
+            std::lock_guard<std::mutex> guard(links->lock);
+            uint32_t slot = slot_of(links, loop->host_key.public_key);
+            tried = slot < NET_PAIRED_LINKS_MAX && links->links[slot].client.state != NetClientState::idle;
+        }
+        check(tried, "slots: ... and tries once the let-go ones are destroyed");
+        check(rtc_count(links) <= NET_PAIRED_LINKS_REMOTE_MAX, "slots: never more instances than the cap");
+    }
+    net_paired_links_stop(links);
+    delete links;
+    close_all(loop);
+    light_destroy(loop);
+}
+
 int main(int argc, char** argv)
 {
     if (!net_init())
@@ -465,6 +738,8 @@ int main(int argc, char** argv)
         test_links_dont_count(argv[1]);
         test_host_vanishes(argv[1]);
         test_phone_vanishes(argv[1]);
+        test_refusals(argv[1]);
+        test_slots(argv[1]);
     }
     else
     {

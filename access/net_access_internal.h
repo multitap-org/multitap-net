@@ -36,6 +36,8 @@ void net_access_sessions_link_lost(NetAccess* access, const uint8_t* key, bool l
 
 // net_access_pairing.cpp: refusals and default grants
 void net_access_send_refusal(NetAccess* access, uint32_t index);
+// full, then closes: no place for another session or link (NET_MAX_SESSIONS / NET_MAX_LINKS).
+void net_access_send_full(NetAccess* access, uint32_t index);
 
 // net_access_pairing.cpp: the shown code
 void net_access_end_exhausted_code(NetAccess* access, NetAccessEvent* event);

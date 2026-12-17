@@ -19,7 +19,7 @@
 // kind, what it offers, what it uses, its build proof):
 //   client -> host  hello            my info (first, on every connection)
 //   client -> host  link_hello       the same, for a paired link (net_paired_links.h): a quiet
-//                                    connection that only listens (welcome, unpair); the host
+//                                    connection (welcome, grant, unpair, its pings); the host
 //                                    counts it apart from real sessions and shows it nowhere
 //   host -> client  welcome          you're a paired device: what you may use here + my info
 //   host -> client  pairing_needed   you're not; pairing open?  + my info
@@ -30,6 +30,8 @@
 //   host -> client  pair_result      ok / refused
 //   either side     grant            what you may use on me (after pairing, and whenever it changes)
 //   either side     unpair           I forget you: forget me (then the sender closes)
+//   host -> client  full             no place here now (NET_MAX_SESSIONS sessions or NET_MAX_LINKS
+//                                    links are in): the host closes after it
 //
 // Unpairing (Andrés, 2026-11-19) starts on either side: if the other side is
 // connected now it's told (unpair) and forgets the sender too; if not, the
@@ -81,6 +83,7 @@ enum class NetMessage : uint8_t
     unpair = 9,
     grant = 10,
     link_hello = 11,
+    full = 12,
 };
 // A paired link's timing (link_hello; Andrés, 2026-12-17: online / offline
 // within a second), on both of its ends (net_host_peer_set_timeout): a ping
@@ -220,3 +223,5 @@ size_t net_message_write_grant(uint8_t* out, size_t capacity, NetCaps caps);
 bool   net_message_read_grant(const uint8_t* data, size_t size, NetCaps* caps);
 size_t net_message_write_unpair(uint8_t* out, size_t capacity);
 bool   net_message_read_unpair(const uint8_t* data, size_t size);
+size_t net_message_write_full(uint8_t* out, size_t capacity);
+bool   net_message_read_full(const uint8_t* data, size_t size);
