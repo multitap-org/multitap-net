@@ -224,6 +224,10 @@ struct NetClient
     // next one starts.
     NetDeviceInfo  next_name;
     bool           has_next_name = false;
+    // net_client_set_timeout: how fast a direct connection gives up on a
+    // host that stops answering (0 = ENet's defaults).
+    uint32_t       timeout_ping_ms = 0;
+    uint32_t       timeout_ms = 0;
 };
 
 // `info`: this device (its name is what the host shows). `trust_path`: the
@@ -236,6 +240,15 @@ void net_client_set_verify_build(NetClient* client, NetVerifyBuildFn verify, voi
 // connection on (now if none runs; a connection that runs keeps the name its
 // hello carried: pairing binds it). Cut and cleaned as net_device_info_set_name.
 void net_client_set_name(NetClient* client, const char* name);
+
+// How fast the direct connections (net_client_connect) give up on a host
+// that stops answering, from the next one on (net_host_peer_set_timeout):
+// a ping after `ping_ms` of silence, gone (`closed`, or `refused`
+// connection while connecting) after `timeout_ms` unanswered. 0, 0 = ENet's
+// defaults (5 to 30 s). A paired link that only says who is there
+// (net_paired_links.h) wants it short; a connection that carries a stream or
+// a speed test keeps the defaults (a full link delays the acks).
+void net_client_set_timeout(NetClient* client, uint32_t ping_ms, uint32_t timeout_ms);
 
 // Connects to the host at `address`. `pair` false: it must know us (`ready`
 // or `refused` not_paired). `pair` true: if it doesn't know us we ask, and

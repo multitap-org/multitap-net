@@ -104,6 +104,8 @@ bool net_session_connect(NetSession* session, NetAddress address, uint32_t* peer
 // Only to a secured peer; at most NET_LINK_MAX_PAYLOAD bytes.
 bool net_session_send(NetSession* session, uint32_t peer, NetChannel channel, const uint8_t* data, size_t size);
 void net_session_close(NetSession* session, uint32_t peer);
+// net_host_peer_set_timeout for one of the session's peers.
+bool net_session_set_timeout(NetSession* session, uint32_t peer, uint32_t ping_ms, uint32_t timeout_ms);
 
 // WebRTC (net_host.h): the same session over data channels. The side that
 // offers is the Noise initiator, like the side that connects over ENet.

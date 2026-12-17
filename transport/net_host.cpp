@@ -828,6 +828,20 @@ bool net_host_peer_address(const NetHost* host, uint32_t peer, NetAddress* addre
     return true;
 }
 
+bool net_host_peer_set_timeout(NetHost* host, uint32_t peer, uint32_t ping_ms, uint32_t timeout_ms)
+{
+    ENetPeer* enet_peer = enet_peer_of(host, peer);
+    if (enet_peer == nullptr)
+    {
+        return false;
+    }
+    enet_peer_ping_interval(enet_peer, ping_ms);
+    // The minimum and the maximum both: past either, unanswered, it's gone
+    // (the limit on resends stays ENet's).
+    enet_peer_timeout(enet_peer, 0, timeout_ms, timeout_ms);
+    return true;
+}
+
 void net_host_disconnect(NetHost* host, uint32_t peer)
 {
     if (net_host_is_rtc(host, peer))

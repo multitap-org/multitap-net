@@ -232,12 +232,22 @@ bool net_client_connect(NetClient* client, NetAddress address, bool pair)
     {
         return false;
     }
+    if (client->timeout_ms != 0 || client->timeout_ping_ms != 0)
+    {
+        net_session_set_timeout(&client->session, client->peer, client->timeout_ping_ms, client->timeout_ms);
+    }
     client->direct_address = address;   // kept in the host's record once it's ready
     client->reach_beacon.clear();
     client->state = NetClientState::connecting;
     client->via_beacon = false;
     client->expect_key = false;
     return true;
+}
+
+void net_client_set_timeout(NetClient* client, uint32_t ping_ms, uint32_t timeout_ms)
+{
+    client->timeout_ping_ms = ping_ms;
+    client->timeout_ms = timeout_ms;
 }
 
 // --- pairing by code --------------------------------------------------------

@@ -269,6 +269,15 @@ bool net_host_peer_address(const NetHost* host, uint32_t peer, NetAddress* addre
 // that is still in its handshake holds its number).
 uint32_t net_host_free_slots(const NetHost* host);
 
+// How fast a quiet peer that stops answering is given up (ENet's own
+// defaults: a ping every 500 ms, gone after 5 to 30 s). `ping_ms`: a ping
+// after this much silence; `timeout_ms`: a reliable packet (a ping too) not
+// acknowledged for this long ends the connection (`disconnected`). A
+// connection still being made fails in that time too. 0 = ENet's default.
+// Only ENet peers (WebRTC's are NetHost's own pings: NET_HOST_PING_SECONDS).
+// False if `peer` isn't an ENet peer.
+bool net_host_peer_set_timeout(NetHost* host, uint32_t peer, uint32_t ping_ms, uint32_t timeout_ms);
+
 // Polite: queued data is sent first, then `disconnected` follows.
 void net_host_disconnect(NetHost* host, uint32_t peer);
 NetTransport net_host_peer_transport(const NetHost* host, uint32_t peer);

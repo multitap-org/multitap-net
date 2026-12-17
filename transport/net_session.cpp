@@ -380,3 +380,8 @@ void net_session_close(NetSession* session, uint32_t peer)
 {
     net_host_disconnect(&session->host, peer);
 }
+
+bool net_session_set_timeout(NetSession* session, uint32_t peer, uint32_t ping_ms, uint32_t timeout_ms)
+{
+    return net_host_peer_set_timeout(&session->host, peer, ping_ms, timeout_ms);
+}
