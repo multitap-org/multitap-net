@@ -16,7 +16,10 @@ pair with and talk to each other. No GUI: no SDL, ImGui or Vulkan.
   offers ∩ what it uses), on the host (`net_access`, with
   `net_access_devices`, `net_access_pairing`, `net_access_guest`) and the
   client's side (`net_client`, with `net_client_meeting`, `net_client_guest`);
-  guest links (`net_guest`) and the host link (`net_pair_link`).
+  guest links (`net_guest`) and the host link (`net_pair_link`); paired
+  links (`net_paired_links`): a quiet connection kept to every paired device
+  on the LAN, so FORGET, a change of permissions and presence (online /
+  offline within a second) reach the other side with no feature in use.
 - **Across the internet**: the
   [beacon](https://github.com/multitap-org/multitap-beacon) introduces peers
   and helps punch through NATs (`net_beacon`); it never relays. WebRTC data

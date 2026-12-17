@@ -196,6 +196,7 @@ add_library(multitap_net STATIC
     access/net_access_pairing.cpp
     access/net_access_guest.cpp
     access/net_client.cpp
+    access/net_paired_links.cpp
     access/net_client_meeting.cpp
     access/net_client_guest.cpp
     access/net_discovery_list.cpp
