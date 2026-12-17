@@ -36,6 +36,20 @@
 // A guest may only start / stop the stream and ask for keyframes, plus send
 // its pad when the link's level is PLAY; the host only sends it what runs and
 // the stream. A wrong or old token is closed without a word.
+//
+// Paired links (net_paired_links.h; Andrés, 2026-12-17: "light", they show
+// "connected" on the other side and nothing more, and take no place): a
+// paired device that says link_hello instead of hello is a link. It is
+// welcomed (and told a change of grants, or FORGET) like any paired
+// connection, but nothing about it reaches the frontend: no `authorized`, no
+// `closed`, no message; it isn't `authorized` in the peer table (state
+// `link`), net_access_send refuses it and net_access_peer_caps says 0, so
+// DEVICES, FILE TRANSFER and the players never see it. Only its unpair
+// (FORGET) comes through, as `unpaired`. At most NET_MAX_LINKS at once and
+// one per device (a newer link from the same key replaces the older). Both
+// ends ping it every NET_LINK_PING_MS (net_pairing.h): when a device's link
+// is lost, its real sessions get NET_LINK_LOST_TIMEOUT_MS until it's back,
+// so a device that vanished is let go within about a second.
 
 #include <cstddef>
 #include <cstdint>
@@ -59,6 +73,12 @@ constexpr NetCaps  NET_CAPS_UNSIGNED_OFF = NET_CAP_SHARE | NET_CAP_SETTINGS;   /
 // closed as it arrives; and waiting peers never hold the transport's last free
 // place: when none is left, the oldest waiting one is closed.
 constexpr uint32_t NET_MAX_WAITING_PEERS = 2;
+// Real sessions at once (Andrés: 8 places): authorized paired devices and
+// guests; a paired device's hello past it is closed. Paired links don't
+// count (they have NET_MAX_LINKS of their own). With waiting peers that is
+// 8 + 16 + 2 of the transport's NET_MAX_PEERS = 32, the rest for handshakes.
+constexpr uint32_t NET_MAX_SESSIONS = 8;
+constexpr uint32_t NET_MAX_LINKS = 16;
 constexpr double   NET_ACCESS_GUEST_HELLO_SECONDS = 10.0;    // a device that can't pair has this long to say guest_hello
 
 enum class NetAccessPeerState
@@ -70,6 +90,7 @@ enum class NetAccessPeerState
     pairing,      // pair_response sent, waiting for pair_confirm (or a new pair_ask: wrong code)
     authorized,
     guest,        // proved the guest link's token: a guest (no device)
+    link,         // a paired link (link_hello): welcomed, invisible to the frontend
 };
 
 struct NetAccessPeer
@@ -92,6 +113,8 @@ struct NetAccessPeer
     char     guest_name[NET_GUEST_MAX_NAME + 1] = {};   // a guest: what its app calls itself (unverified)
     bool     guest_leaving = false;   // kicked or the session ended: closing, no seat, nothing from it
     bool     closing = false;         // closed by the waiting limits: it no longer counts as waiting, its slot is as good as free
+    bool     link = false;            // a paired link (said link_hello): its `closed` isn't reported either
+    bool     link_lost = false;       // a real session whose device's link was lost: NET_LINK_LOST_TIMEOUT_MS
 };
 
 enum class NetAccessEventType
@@ -213,7 +236,7 @@ void net_access_remove_device(NetAccess* access, uint32_t device);
 // told (a new welcome).
 void net_access_set_grants(NetAccess* access, uint32_t device, NetCaps grants);
 // What an authorized peer may use now: grant ∩ our offers ∩ its uses (0 if
-// it isn't authorized).
+// it isn't authorized: a paired link too).
 NetCaps net_access_peer_caps(const NetAccess* access, uint32_t peer);
 // How the connection to an authorized peer is doing (ping). False if it isn't.
 bool net_access_peer_stats(const NetAccess* access, uint32_t peer, NetLinkStats* stats);
@@ -252,6 +275,12 @@ void net_access_ban_guest(NetAccess* access, uint32_t peer);
 // its rooms go, the banned list is forgotten.
 void net_access_guest_close(NetAccess* access);
 uint32_t net_access_guest_count(const NetAccess* access);
+// Real sessions now (authorized and guests: what NET_MAX_SESSIONS counts) and
+// paired links.
+uint32_t net_access_session_count(const NetAccess* access);
+uint32_t net_access_link_count(const NetAccess* access);
+// The device with `key` holds a paired link to us now (it's there).
+bool net_access_device_linked(const NetAccess* access, const uint8_t* key);
 // The open link's room is on the beacon (its signaling answered our JOIN):
 // guests coming through WebRTC can find us, and its card can be uploaded.
 bool net_access_guest_ready(const NetAccess* access);

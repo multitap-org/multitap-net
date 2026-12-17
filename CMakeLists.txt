@@ -335,6 +335,11 @@ if(MULTITAP_BUILD_TESTS)
                           "net share folders: all checks passed"
                           ARGS "${CMAKE_CURRENT_BINARY_DIR}/net_share_folders_test")
 
+    # Light paired links: they take no session place, stay invisible to the
+    # host's frontend, and tell both ends within a second that the other vanished.
+    multitap_net_add_test(multitap_net_light_link tests/net_light_link_test.cpp "net light link: all checks passed"
+                          ARGS "${CMAKE_CURRENT_BINARY_DIR}/net_light_link_test")
+
     # Pairing's steps (net_pair_flow.h): a fake connection for every step, then
     # the real NetAccess + NetClient over loopback.
     multitap_net_add_test(multitap_net_pair_flow tests/net_pair_flow_test.cpp "net pair flow: all checks passed"

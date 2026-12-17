@@ -46,6 +46,7 @@ static bool make_client(NetPairedLinks* links, NetPairedLink* link)
         return false;
     }
     net_client_set_timeout(&link->client, NET_PAIRED_LINK_PING_MS, NET_PAIRED_LINK_TIMEOUT_MS);
+    net_client_set_link(&link->client, true);   // link_hello: no place on the host, invisible there
     link->made = true;
     return true;
 }
@@ -116,8 +117,8 @@ static void step_link(NetPairedLinks* links, NetPairedLink* link, double now)
     NetClient* client = &link->client;
     if (!link->wanted)
     {
-        // Let go (FORGET, its feature connection took over, the app left it
-        // out): closed politely, the client stays for the slot's next device.
+        // Let go (FORGET, the app left it out): closed politely, the client
+        // stays for the slot's next device.
         if (client->state != NetClientState::idle)
         {
             net_client_close(client);
@@ -383,7 +384,7 @@ void net_paired_links_sync(NetPairedLinks* links, const NetPairedLinkWant* wants
         }
         if (!link->wanted)
         {
-            link->retry_at = 0.0;   // held again (its feature connection ended): at once
+            link->retry_at = 0.0;   // held again: at once
         }
         link->wanted = true;
         keep[static_cast<size_t>(link - links->links)] = true;

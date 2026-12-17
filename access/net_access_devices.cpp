@@ -19,14 +19,16 @@ void net_access_load_trust(NetAccess* access)
     access->trust_readable = net_trust_load_copy(&access->trust, access->trust_path.c_str(), &access->trust_generation);
 }
 
-// After the list was loaded again: each authorized peer finds its device by
-// key; one whose device is gone was unpaired on the other side (forgotten).
+// After the list was loaded again: each authorized peer (or paired link)
+// finds its device by key; one whose device is gone was unpaired on the other
+// side (forgotten).
 static void remap_peers(NetAccess* access)
 {
     for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
     {
         NetAccessPeer* peer = &access->peers[i];
-        if (peer->state != NetAccessPeerState::authorized && peer->state != NetAccessPeerState::hello_wait)
+        if (peer->state != NetAccessPeerState::authorized && peer->state != NetAccessPeerState::hello_wait &&
+            peer->state != NetAccessPeerState::link)
         {
             continue;
         }
@@ -76,13 +78,48 @@ void net_access_edit_end(NetAccess* access)
 
 // --- a paired device's hello ------------------------------------------------
 
+// A paired link (link_hello) is welcomed like any paired device, quietly
+// (net_access.h): one per device, the newest wins (the older is its last try,
+// or a link the device let go of); at most NET_MAX_LINKS. Its pings are as
+// short as the other end's, so a device that vanished is seen here too.
+static void take_link(NetAccess* access, uint32_t index)
+{
+    NetAccessPeer* peer = &access->peers[index];
+    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+    {
+        NetAccessPeer* other = &access->peers[i];
+        if (i != index && other->state == NetAccessPeerState::link && std::memcmp(other->key, peer->key, NET_KEY_SIZE) == 0)
+        {
+            net_session_close(&access->session, i);
+            other->state = NetAccessPeerState::none;   // still `link`: its `closed` isn't reported
+        }
+    }
+    if (net_access_link_count(access) >= NET_MAX_LINKS)
+    {
+        host_log(LogLevel::info, "Network: %u paired links are up already: \"%s\"'s is closed",
+                 static_cast<unsigned>(NET_MAX_LINKS), peer->info.name);
+        net_session_close(&access->session, index);
+        peer->state = NetAccessPeerState::none;
+        peer->link = true;
+        return;
+    }
+    peer->state = NetAccessPeerState::link;
+    peer->link = true;
+    net_session_set_timeout(&access->session, index, NET_LINK_PING_MS, NET_LINK_TIMEOUT_MS);
+    net_access_send_welcome(access, index);
+    net_access_sessions_link_lost(access, peer->key, false);   // it's back: its sessions keep ENet's defaults again
+}
+
 // hello from a paired device: welcome it with what it may use, and keep its
-// name, kind and build up to date.
-void net_access_on_paired_hello(NetAccess* access, uint32_t index, const uint8_t* data, size_t size,
+// name, kind and build up to date. A real session only while fewer than
+// NET_MAX_SESSIONS are in; a paired link (`link`) doesn't count (take_link).
+void net_access_on_paired_hello(NetAccess* access, uint32_t index, const uint8_t* data, size_t size, bool link,
                                 NetAccessEvent* event, bool* filled)
 {
     NetAccessPeer* peer = &access->peers[index];
-    if (!net_message_read_hello(data, size, &peer->info))
+    bool read = link ? net_message_read_link_hello(data, size, &peer->info)
+                     : net_message_read_hello(data, size, &peer->info);
+    if (!read)
     {
         host_log(LogLevel::warning, "Network: a paired device's hello didn't read: closed");
         net_session_close(&access->session, index);
@@ -113,7 +150,22 @@ void net_access_on_paired_hello(NetAccess* access, uint32_t index, const uint8_t
     {
         return;
     }
-    peer->state = NetAccessPeerState::authorized;
+    if (link)
+    {
+        take_link(access, index);
+        return;
+    }
+    if (net_access_session_count(access) >= NET_MAX_SESSIONS)
+    {
+        // As a full host always was to a 9th connection: no place (it sees
+        // the connection close).
+        host_log(LogLevel::info, "Network: %u sessions are in already: \"%s\" is closed",
+                 static_cast<unsigned>(NET_MAX_SESSIONS), peer->info.name);
+        net_session_close(&access->session, index);
+        peer->state = NetAccessPeerState::none;
+        return;
+    }
+    peer->state = NetAccessPeerState::authorized;   // ENet's timeouts (link_lost false) until its link is lost
     net_access_send_welcome(access, index);
     event->type = NetAccessEventType::authorized;
     event->device = peer->device;
@@ -143,7 +195,8 @@ static void forget_device(NetAccess* access, const uint8_t* key, uint32_t unpair
     for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
     {
         NetAccessPeer* peer = &access->peers[i];
-        if (peer->state != NetAccessPeerState::authorized && peer->state != NetAccessPeerState::hello_wait)
+        if (peer->state != NetAccessPeerState::authorized && peer->state != NetAccessPeerState::hello_wait &&
+            peer->state != NetAccessPeerState::link)
         {
             continue;
         }
@@ -233,6 +286,27 @@ bool net_access_on_authorized_control(NetAccess* access, uint32_t index, const N
     return false;   // the caller reports it as a message
 }
 
+// A message on a paired link: only its unpair (FORGET on the device) counts,
+// as from any paired connection; the rest is dropped (a link only listens).
+bool net_access_on_link_message(NetAccess* access, uint32_t index, const NetSessionEvent* session_event,
+                                NetAccessEvent* event)
+{
+    NetAccessPeer* peer = &access->peers[index];
+    if (session_event->channel != NetChannel::control ||
+        !net_message_read_unpair(session_event->data, session_event->size))
+    {
+        access->dropped_by_access++;
+        return false;
+    }
+    event->type = NetAccessEventType::unpaired;
+    event->peer = index;
+    event->device = -1;
+    event->address = session_event->address;
+    event->info = peer->info;
+    forget_device(access, peer->key, index);
+    return true;
+}
+
 // --- removing a device, setting its grants ----------------------------------
 
 void net_access_remove_device(NetAccess* access, uint32_t device)
@@ -261,10 +335,13 @@ void net_access_set_grants(NetAccess* access, uint32_t device, NetCaps grants)
         access->trust.devices[static_cast<size_t>(found)].grants = grants & NET_CAPS_ALL;
     }
     net_access_edit_end(access);
-    // A connected device gets a new welcome (to show what it can use).
+    // A connected device gets a new welcome (to show what it can use), on its
+    // paired link too.
     for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
     {
-        if (found >= 0 && access->peers[i].state == NetAccessPeerState::authorized &&
+        if (found >= 0 &&
+            (access->peers[i].state == NetAccessPeerState::authorized ||
+             access->peers[i].state == NetAccessPeerState::link) &&
             access->peers[i].device == found)
         {
             net_access_send_welcome(access, i);

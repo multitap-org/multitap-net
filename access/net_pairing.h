@@ -18,6 +18,9 @@
 // Both sides describe themselves once per connection (NetDeviceInfo: name,
 // kind, what it offers, what it uses, its build proof):
 //   client -> host  hello            my info (first, on every connection)
+//   client -> host  link_hello       the same, for a paired link (net_paired_links.h): a quiet
+//                                    connection that only listens (welcome, unpair); the host
+//                                    counts it apart from real sessions and shows it nowhere
 //   host -> client  welcome          you're a paired device: what you may use here + my info
 //   host -> client  pairing_needed   you're not; pairing open?  + my info
 //   client -> host  pair_ask         please pair (the host makes and shows a code)
@@ -77,7 +80,19 @@ enum class NetMessage : uint8_t
     hello = 8,
     unpair = 9,
     grant = 10,
+    link_hello = 11,
 };
+// A paired link's timing (link_hello; Andrés, 2026-12-17: online / offline
+// within a second), on both of its ends (net_host_peer_set_timeout): a ping
+// after NET_LINK_PING_MS of silence, gone once one isn't answered for
+// NET_LINK_TIMEOUT_MS. A link carries nothing but those pings, so a short
+// timeout doesn't drop a healthy one. When a device's link is lost, its real
+// sessions (which keep ENet's defaults: a stream fills them and delays the
+// acks) get NET_LINK_LOST_TIMEOUT_MS until the link is back: a device that
+// vanished is let go about a second later, a busy one that answers stays.
+constexpr uint32_t NET_LINK_PING_MS = 150;
+constexpr uint32_t NET_LINK_TIMEOUT_MS = 700;
+constexpr uint32_t NET_LINK_LOST_TIMEOUT_MS = 1000;
 constexpr uint8_t NET_MESSAGE_FIRST_APP = 16;
 constexpr uint8_t NET_MESSAGE_FIRST_STREAM = 64;
 constexpr uint8_t NET_MESSAGE_FIRST_SETTINGS = 128;
@@ -179,6 +194,8 @@ uint8_t net_message_type(const uint8_t* data, size_t size);
 // kinds are refused: a newer device's message isn't half-read).
 size_t net_message_write_hello(uint8_t* out, size_t capacity, const NetDeviceInfo* info);
 bool   net_message_read_hello(const uint8_t* data, size_t size, NetDeviceInfo* info);
+size_t net_message_write_link_hello(uint8_t* out, size_t capacity, const NetDeviceInfo* info);
+bool   net_message_read_link_hello(const uint8_t* data, size_t size, NetDeviceInfo* info);
 size_t net_message_write_welcome(uint8_t* out, size_t capacity, NetCaps caps, const NetDeviceInfo* host);
 bool   net_message_read_welcome(const uint8_t* data, size_t size, NetCaps* caps, NetDeviceInfo* host);
 size_t net_message_write_pairing_needed(uint8_t* out, size_t capacity, bool open, const NetDeviceInfo* host);

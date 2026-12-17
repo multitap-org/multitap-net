@@ -271,6 +271,22 @@ bool net_message_read_hello(const uint8_t* data, size_t size, NetDeviceInfo* inf
     return size >= 1 && data[0] == static_cast<uint8_t>(NetMessage::hello) && read_info(data + 1, size - 1, info);
 }
 
+size_t net_message_write_link_hello(uint8_t* out, size_t capacity, const NetDeviceInfo* info)
+{
+    size_t size = net_message_write_hello(out, capacity, info);
+    if (size > 0)
+    {
+        out[0] = static_cast<uint8_t>(NetMessage::link_hello);
+    }
+    return size;
+}
+
+bool net_message_read_link_hello(const uint8_t* data, size_t size, NetDeviceInfo* info)
+{
+    return size >= 1 && data[0] == static_cast<uint8_t>(NetMessage::link_hello) &&
+           read_info(data + 1, size - 1, info);
+}
+
 size_t net_message_write_welcome(uint8_t* out, size_t capacity, NetCaps caps, const NetDeviceInfo* host)
 {
     if (capacity < 5 + info_size(host))

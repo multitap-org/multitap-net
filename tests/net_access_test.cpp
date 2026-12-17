@@ -1072,8 +1072,11 @@ static void test_pairing(const char* folder)
 // Devices that are not paired never cost a paired one its place (review
 // 2026-11-29, access A5). Many clients, each with its own key: the first ones
 // unpaired (they ask to pair and wait), the others paired (their keys are in
-// the host's file, the host's key in theirs).
+// the host's file, the host's key in theirs). The transport has NET_MAX_PEERS
+// places (32: paired links don't take one of the 8 sessions'); bare ENet
+// connections that never finish their handshake fill it up to the last ones.
 constexpr uint32_t WAIT_CLIENTS = 12;
+constexpr uint32_t WAIT_FILLERS = NET_MAX_PEERS;
 
 struct WaitLoop
 {
@@ -1084,6 +1087,8 @@ struct WaitLoop
     bool ready[WAIT_CLIENTS] = {};
     bool closed[WAIT_CLIENTS] = {};
     uint32_t host_requests = 0;
+    NetHost fillers[WAIT_FILLERS];   // bare ENet clients: they hold a place, never a session
+    uint32_t filler_count = 0;
 };
 
 static void wait_pump(WaitLoop* loop, int milliseconds)
@@ -1112,6 +1117,13 @@ static void wait_pump(WaitLoop* loop, int milliseconds)
                 {
                     loop->last[i] = event;
                 }
+            }
+        }
+        for (uint32_t i = 0; i < loop->filler_count; i++)
+        {
+            NetEvent event;
+            while (net_host_poll(&loop->fillers[i], &event))
+            {
             }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -1152,6 +1164,36 @@ static void wait_close_all(WaitLoop* loop)
     {
         wait_pump(loop, 100);
     }
+}
+
+// Bare connections until `free_places` are left on the host (they sit in the
+// handshake: the test makes its deadline long).
+static void wait_fill(WaitLoop* loop, NetAddress address, uint32_t free_places)
+{
+    for (int i = 0; i < 100 && net_host_free_slots(&loop->host.session.host) > free_places; i++)
+    {
+        uint32_t want = net_host_free_slots(&loop->host.session.host) - free_places;
+        for (uint32_t f = 0; f < want && loop->filler_count < WAIT_FILLERS; f++)
+        {
+            NetHost* filler = &loop->fillers[loop->filler_count];
+            uint32_t peer = NET_NO_PEER;
+            if (net_host_create_client(filler) && net_host_connect(filler, address, &peer))
+            {
+                loop->filler_count++;
+            }
+        }
+        wait_pump(loop, 100);
+    }
+}
+
+static void wait_unfill(WaitLoop* loop)
+{
+    for (uint32_t i = 0; i < loop->filler_count; i++)
+    {
+        net_host_destroy(&loop->fillers[i]);
+        loop->fillers[i] = NetHost{};
+    }
+    loop->filler_count = 0;
 }
 
 static void test_waiting_limits(const char* folder)
@@ -1214,9 +1256,11 @@ static void test_waiting_limits(const char* folder)
     wait_close_all(loop);
     check(net_host_free_slots(&loop->host.session.host) == NET_MAX_PEERS, "everyone left: every place is free again");
 
-    // (b) Seven paired devices are in, one place is left: an unpaired device
-    // that takes it is closed (waiting never holds the last place), and the
-    // eighth paired device gets in.
+    // (b) Seven paired devices are in, and handshakes that never finish take
+    // the transport's places but one: an unpaired device that takes it is
+    // closed (waiting never holds the last place), and the eighth paired
+    // device gets in.
+    loop->host.session.handshake_seconds = 120.0;
     loop->host_requests = 0;
     for (uint32_t i = 4; i < 11; i++)
     {
@@ -1228,6 +1272,7 @@ static void test_waiting_limits(const char* folder)
     {
         seven = seven && loop->ready[i];
     }
+    wait_fill(loop, address, 1);
     check(seven && net_host_free_slots(&loop->host.session.host) == 1, "seven paired devices are connected, one place is left");
     wait_connect(loop, 0, address, true, 700);
     check(loop->host_requests == 0 && wait_count(loop) == 0 && loop->clients[0]->state != NetClientState::code_wait,
@@ -1238,6 +1283,7 @@ static void test_waiting_limits(const char* folder)
     }
     wait_connect(loop, 11, address, false, 600);
     check(loop->ready[11], "the eighth paired device gets in");
+    wait_unfill(loop);
     wait_close_all(loop);
 
     // (c) Six paired devices, then two unpaired ones: the second takes the last
@@ -1247,6 +1293,7 @@ static void test_waiting_limits(const char* folder)
         wait_connect(loop, i, address, false, 100);
     }
     wait_pump(loop, 600);
+    wait_fill(loop, address, 2);
     wait_connect(loop, 0, address, true, 500);
     check(loop->clients[0]->state == NetClientState::code_wait && wait_count(loop) == 1,
           "with two places left, one unpaired device waits");
@@ -1260,6 +1307,7 @@ static void test_waiting_limits(const char* folder)
     }
     wait_connect(loop, 10, address, false, 600);
     check(loop->ready[10], "and a paired device gets in");
+    wait_unfill(loop);
     wait_close_all(loop);
 
     for (uint32_t i = 0; i < WAIT_CLIENTS; i++)

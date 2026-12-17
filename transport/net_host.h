@@ -67,7 +67,13 @@ constexpr uint16_t NET_DEFAULT_PORT = 25601;
 // NET_DISCOVERY_PORT too (net_host_discover_devices asks both). Still in the
 // random range: piccolino's to move.
 constexpr uint16_t NET_PICCOLINO_PORT = 55421;
-constexpr uint32_t NET_MAX_PEERS = 8;
+// Connections at once, of every kind (Andrés, 2026-12-17: paired links don't
+// take a place): the transport's count, for its tables and ENet's. NetAccess
+// keeps its own limits inside it (net_access.h): NET_MAX_SESSIONS real
+// sessions (pads, streams, guests, file transfers), NET_MAX_LINKS paired
+// links, NET_MAX_WAITING_PEERS unpaired ones, and handshakes in flight in
+// what is left.
+constexpr uint32_t NET_MAX_PEERS = 32;
 constexpr uint32_t NET_NO_PEER = UINT32_MAX;
 constexpr uint32_t NET_MAX_DISCOVERED = 16;   // replies kept between two polls; more are dropped
 constexpr uint32_t NET_MAX_BEACON_QUEUED = 16;   // beacon messages kept between two polls; more are dropped

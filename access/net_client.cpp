@@ -250,6 +250,20 @@ void net_client_set_timeout(NetClient* client, uint32_t ping_ms, uint32_t timeou
     client->timeout_ms = timeout_ms;
 }
 
+bool net_client_set_connection_timeout(NetClient* client, uint32_t ping_ms, uint32_t timeout_ms)
+{
+    if (client->state == NetClientState::idle || client->peer == NET_NO_PEER)
+    {
+        return false;
+    }
+    return net_session_set_timeout(&client->session, client->peer, ping_ms, timeout_ms);
+}
+
+void net_client_set_link(NetClient* client, bool link)
+{
+    client->link = link;
+}
+
 // --- pairing by code --------------------------------------------------------
 
 static void send_control(NetClient* client, size_t size)
@@ -390,9 +404,9 @@ static void store_host(NetClient* client)
 // What the host may use here, as our list says.
 static void send_grant(NetClient* client)
 {
-    if (client->device < 0)
+    if (client->device < 0 || client->link)
     {
-        return;
+        return;   // (a paired link only listens: the feature connections say it)
     }
     NetCaps grants = client->trust.devices[static_cast<size_t>(client->device)].grants;
     send_control(client, net_message_write_grant(client->out.data(), client->out.size(), grants));
@@ -731,8 +745,11 @@ static bool poll_event(NetClient* client, NetClientEvent* event)
             client->state = NetClientState::waiting;
             if (!client->guest)
             {
-                // Who we are, before anything else.
-                send_control(client, net_message_write_hello(client->out.data(), client->out.size(), &client->info));
+                // Who we are, before anything else (a paired link says it's one).
+                send_control(client, client->link ? net_message_write_link_hello(client->out.data(), client->out.size(),
+                                                                                  &client->info)
+                                                  : net_message_write_hello(client->out.data(), client->out.size(),
+                                                                            &client->info));
             }
             else
             {

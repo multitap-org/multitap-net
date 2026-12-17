@@ -52,7 +52,7 @@ constexpr size_t NET_GUEST_MAX_BEACON = 128;     // a beacon's host name in a li
 constexpr size_t NET_GUEST_MAX_TITLE = 64;       // the card's title, bytes of UTF-8
 constexpr size_t NET_GUEST_MAX_NAME = 32;        // a guest's app name, as the host shows it
 constexpr size_t NET_GUEST_MAX_LINK = 256;
-constexpr uint32_t NET_GUEST_MAX_SEATS = 8;      // NET_MAX_PEERS
+constexpr uint32_t NET_GUEST_MAX_SEATS = 8;      // NET_MAX_SESSIONS (net_access.h)
 // The card upload's limits (the beacon refuses more).
 constexpr size_t NET_GUEST_CARD_MAX_PNG = 256 * 1024;
 constexpr uint32_t NET_GUEST_CARD_MAX_WIDTH = 1280;

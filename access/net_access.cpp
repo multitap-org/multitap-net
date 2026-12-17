@@ -28,10 +28,11 @@ void net_access_send_control(NetAccess* access, uint32_t peer, size_t size)
     }
 }
 
-// What a peer may use now: the stored grant, what we offer, what it uses.
+// What a peer may use now: the stored grant, what we offer, what it uses. A
+// paired link's too: its welcome says it (the link shows it on the other side).
 NetCaps net_access_effective_caps(const NetAccess* access, const NetAccessPeer* peer)
 {
-    if (peer->state != NetAccessPeerState::authorized || peer->device < 0 ||
+    if ((peer->state != NetAccessPeerState::authorized && peer->state != NetAccessPeerState::link) || peer->device < 0 ||
         static_cast<size_t>(peer->device) >= access->trust.devices.size())
     {
         return 0;
@@ -41,7 +42,11 @@ NetCaps net_access_effective_caps(const NetAccess* access, const NetAccessPeer* 
 
 NetCaps net_access_peer_caps(const NetAccess* access, uint32_t peer)
 {
-    return peer < NET_MAX_PEERS ? net_access_effective_caps(access, &access->peers[peer]) : 0;
+    if (peer >= NET_MAX_PEERS || access->peers[peer].state != NetAccessPeerState::authorized)
+    {
+        return 0;   // a paired link uses nothing here
+    }
+    return net_access_effective_caps(access, &access->peers[peer]);
 }
 
 void net_access_send_welcome(NetAccess* access, uint32_t index)
@@ -243,8 +248,10 @@ static uint32_t waiting_count(const NetAccess* access)
 // secured: if no place is left (the transport's count, secured or not, plus the
 // ones we already closed that haven't let go yet) and someone is waiting, the
 // oldest waiting peer is closed (it may be the one that just came). A device
-// whose key is paired can then always connect while fewer than 8 paired
-// devices and guests are in.
+// whose key is paired can then always connect while fewer than
+// NET_MAX_SESSIONS paired devices and guests are in (and a paired link while
+// fewer than NET_MAX_LINKS links): 8 + 16 + 2 waiting leave the transport's 32
+// places room for handshakes.
 static void enforce_waiting_slot(NetAccess* access)
 {
     uint32_t free_places = net_host_free_slots(&access->session.host);
@@ -412,6 +419,10 @@ static bool on_message(NetAccess* access, const NetSessionEvent* session_event, 
     {
         return net_access_on_guest_message(access, index, session_event, event);
     }
+    if (peer->state == NetAccessPeerState::link)
+    {
+        return net_access_on_link_message(access, index, session_event, event);
+    }
     if (session_event->channel != NetChannel::control)
     {
         return false;   // input from someone not authorized: ignored
@@ -421,7 +432,11 @@ static bool on_message(NetAccess* access, const NetSessionEvent* session_event, 
     {
         if (type == static_cast<uint8_t>(NetMessage::hello))
         {
-            net_access_on_paired_hello(access, index, session_event->data, session_event->size, event, &filled);
+            net_access_on_paired_hello(access, index, session_event->data, session_event->size, false, event, &filled);
+        }
+        else if (type == static_cast<uint8_t>(NetMessage::link_hello))
+        {
+            net_access_on_paired_hello(access, index, session_event->data, session_event->size, true, event, &filled);
         }
         else
         {
@@ -588,7 +603,19 @@ bool net_access_poll(NetAccess* access, NetAccessEvent* event)
             std::memcpy(closed_key, peer->key, NET_KEY_SIZE);   // peer_reset wipes it
             bool forgotten = peer->forgotten;
             bool shown = peer->shown_code;
+            bool link = peer->link;
             peer_reset(peer);
+            if (link)
+            {
+                // A paired link went: nothing to the frontend (it never saw
+                // it). If it was lost rather than replaced, the device's real
+                // sessions are given up on faster (it may have vanished).
+                if (!forgotten && !net_access_device_linked(access, closed_key))
+                {
+                    net_access_sessions_link_lost(access, closed_key, true);
+                }
+                break;
+            }
             if ((state == NetAccessPeerState::requested && !shown) || state == NetAccessPeerState::pairing)
             {
                 // A request went (cancelled on the other side, or closed): the
@@ -662,6 +689,75 @@ bool net_access_send(NetAccess* access, uint32_t peer, NetChannel channel, const
 void net_access_close(NetAccess* access, uint32_t peer)
 {
     net_session_close(&access->session, peer);
+}
+
+// --- counts, and what paired links say --------------------------------------
+
+uint32_t net_access_session_count(const NetAccess* access)
+{
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+    {
+        const NetAccessPeer* peer = &access->peers[i];
+        if (peer->state == NetAccessPeerState::authorized ||
+            (peer->state == NetAccessPeerState::guest && !peer->guest_leaving))
+        {
+            count++;
+        }
+    }
+    return count;
+}
+
+uint32_t net_access_link_count(const NetAccess* access)
+{
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+    {
+        count += access->peers[i].state == NetAccessPeerState::link ? 1u : 0u;
+    }
+    return count;
+}
+
+bool net_access_device_linked(const NetAccess* access, const uint8_t* key)
+{
+    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+    {
+        if (access->peers[i].state == NetAccessPeerState::link &&
+            std::memcmp(access->peers[i].key, key, NET_KEY_SIZE) == 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The real sessions of the device with `key`: `lost` = its link was lost, so
+// they give up after NET_LINK_LOST_TIMEOUT_MS unanswered (it may be gone);
+// back to ENet's defaults when its link is back (a stream fills a session and
+// delays its acks: a short timeout would drop a healthy one). WebRTC sessions
+// have NetHost's own pings, not ENet's: left alone.
+void net_access_sessions_link_lost(NetAccess* access, const uint8_t* key, bool lost)
+{
+    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+    {
+        NetAccessPeer* peer = &access->peers[i];
+        if (peer->state != NetAccessPeerState::authorized || peer->link_lost == lost ||
+            std::memcmp(peer->key, key, NET_KEY_SIZE) != 0)
+        {
+            continue;
+        }
+        peer->link_lost = lost;
+        if (lost)
+        {
+            host_log(LogLevel::info, "Network: \"%s\"'s paired link was lost: its session (peer %u) is given %u ms",
+                     peer->info.name, static_cast<unsigned>(i), static_cast<unsigned>(NET_LINK_LOST_TIMEOUT_MS));
+            net_session_set_timeout(&access->session, i, NET_LINK_PING_MS, NET_LINK_LOST_TIMEOUT_MS);
+        }
+        else
+        {
+            net_session_set_timeout(&access->session, i, 0, 0);
+        }
+    }
 }
 
 static bool peer_in(const NetAccess* access, uint32_t peer)

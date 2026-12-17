@@ -21,12 +21,18 @@ void net_access_edit_begin(NetAccess* access);
 void net_access_edit_end(NetAccess* access);
 
 // net_access_devices.cpp: a paired device's hello
-void net_access_on_paired_hello(NetAccess* access, uint32_t index, const uint8_t* data, size_t size,
+// `link`: it said link_hello (a paired link, net_access.h).
+void net_access_on_paired_hello(NetAccess* access, uint32_t index, const uint8_t* data, size_t size, bool link,
                                 NetAccessEvent* event, bool* filled);
 
 // net_access_devices.cpp: its messages: unpair, grant
 bool net_access_on_authorized_control(NetAccess* access, uint32_t index, const NetSessionEvent* session_event,
                                       NetAccessEvent* event);
+// net_access_devices.cpp: a paired link's messages (only its unpair counts)
+bool net_access_on_link_message(NetAccess* access, uint32_t index, const NetSessionEvent* session_event,
+                                NetAccessEvent* event);
+// net_access.cpp: counts, and what paired links say
+void net_access_sessions_link_lost(NetAccess* access, const uint8_t* key, bool lost);
 
 // net_access_pairing.cpp: refusals and default grants
 void net_access_send_refusal(NetAccess* access, uint32_t index);

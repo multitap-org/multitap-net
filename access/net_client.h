@@ -228,6 +228,7 @@ struct NetClient
     // host that stops answering (0 = ENet's defaults).
     uint32_t       timeout_ping_ms = 0;
     uint32_t       timeout_ms = 0;
+    bool           link = false;         // a paired link (net_client_set_link): link_hello, no grant
 };
 
 // `info`: this device (its name is what the host shows). `trust_path`: the
@@ -249,6 +250,16 @@ void net_client_set_name(NetClient* client, const char* name);
 // (net_paired_links.h) wants it short; a connection that carries a stream or
 // a speed test keeps the defaults (a full link delays the acks).
 void net_client_set_timeout(NetClient* client, uint32_t ping_ms, uint32_t timeout_ms);
+// The same for the connection running now only (the next ones keep
+// net_client_set_timeout's): piccoletto shortens its feature connection's
+// while the host's paired link is lost (NET_LINK_LOST_TIMEOUT_MS) and puts
+// ENet's defaults back (0, 0) when it's back. False if no direct connection
+// runs (a WebRTC one has NetHost's own pings).
+bool net_client_set_connection_timeout(NetClient* client, uint32_t ping_ms, uint32_t timeout_ms);
+// This client is a paired link (net_paired_links.h): its hello says so
+// (link_hello), so the host counts it apart and shows it nowhere, and it
+// sends no grant (it only listens). From the next connection on.
+void net_client_set_link(NetClient* client, bool link);
 
 // Connects to the host at `address`. `pair` false: it must know us (`ready`
 // or `refused` not_paired). `pair` true: if it doesn't know us we ask, and

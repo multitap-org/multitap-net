@@ -70,8 +70,10 @@ void net_access_on_guest_hello(NetAccess* access, uint32_t index, const uint8_t*
         peer->state = NetAccessPeerState::none;
         return;
     }
-    if (net_access_guest_count(access) >= access->guest_seats)
+    if (net_access_guest_count(access) >= access->guest_seats || net_access_session_count(access) >= NET_MAX_SESSIONS)
     {
+        // No seat, or no place: every real session (paired devices and
+        // guests together) is taken (NET_MAX_SESSIONS).
         uint8_t host_mac[NET_GUEST_MAC_SIZE];
         net_guest_mac(&access->guest_link, true, peer->handshake_hash, host_mac);
         net_access_send_control(access, index, net_guest_write_full(access->out.data(), access->out.size(), host_mac));
