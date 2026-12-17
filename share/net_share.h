@@ -36,6 +36,13 @@
 //                                                                    of the whole file)
 //   receiver        result          id u32 | status u8               (ok: checked and in place)
 //   either          cancel          id u32
+//   either          why             id u32 | reason u8               (right before a result that
+//                                                                    isn't ok, or a cancel: why the
+//                                                                    copy stopped, NetShareReason)
+//
+// `why` came later (Andrés, 2026-12-17: the side that didn't stop a copy
+// shows why it stopped). A build from before doesn't know the type and
+// ignores it; one that gets no why shows the status alone.
 //
 // While the host holds a get back on purpose (it plays remotely, so its
 // chunks wait), it repeats that get's get_ready (ok) every NET_SHARE_HOLD_PING
@@ -84,7 +91,25 @@ enum class NetShareMessage : uint8_t
     delete_request = 204,
     folder_request = 205,
     op_result = 206,
+    why = 207,
 };
+
+// Why a copy stopped (the `why` message; NetShareProgress and
+// NetShareClientDone keep it): one code, translated by each app (never log
+// text). A code past these (a newer build's) reads as `other`.
+enum class NetShareReason : uint8_t
+{
+    none,           // nothing said (ok, or an older build)
+    other,          // a reason this build doesn't know
+    read_failed,    // the file couldn't be read
+    write_failed,   // the file couldn't be written (or put in place)
+    changed,        // the file changed while it was sent
+    damaged,        // it arrived different from what was sent (thrown away)
+    protocol,       // the other side sent something out of turn
+    stalled,        // nothing moved for NET_SHARE_IDLE_TIMEOUT
+    stopped,        // stopped on purpose (CANCEL, the device lost FILE TRANSFER, a disconnect)
+};
+constexpr uint8_t NET_SHARE_REASON_LAST = static_cast<uint8_t>(NetShareReason::stopped);
 
 constexpr size_t   NET_SHARE_HASH_SIZE = 32;      // BLAKE2b-256
 constexpr size_t   NET_SHARE_CHUNK = 16384;       // bytes of file in one chunk (piccolo-netcode: ENet fragments it)
@@ -189,6 +214,9 @@ bool   net_share_read_result(const uint8_t* data, size_t size, uint32_t* id, Net
 
 size_t net_share_write_cancel(uint8_t* out, size_t capacity, uint32_t id);
 bool   net_share_read_cancel(const uint8_t* data, size_t size, uint32_t* id);
+
+size_t net_share_write_why(uint8_t* out, size_t capacity, uint32_t id, NetShareReason reason);
+bool   net_share_read_why(const uint8_t* data, size_t size, uint32_t* id, NetShareReason* reason);
 
 size_t net_share_write_rename_request(uint8_t* out, size_t capacity, uint32_t id, const char* from, const char* to);
 bool   net_share_read_rename_request(const uint8_t* data, size_t size, uint32_t* id, std::string* from,

@@ -567,6 +567,8 @@ static void handle_copy(NetShareHost* share, NetAccess* access, const NetAccessE
         net_share_engine_progress(engine, &progress);
         if (progress.finished && progress.status == NetShareStatus::failed && progress.id == id)
         {
+            send_control(share, access, event->peer,
+                         net_share_engine_take_why(engine, share->out.data(), share->out.size()));
             send_control(share, access, event->peer, net_share_write_cancel(share->out.data(), share->out.size(), id));
             net_share_engine_cancel(engine);
         }

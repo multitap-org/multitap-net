@@ -40,6 +40,7 @@ struct NetShareClientDone
 {
     NetShareClientCopy copy;
     NetShareStatus     status = NetShareStatus::ok;
+    NetShareReason     reason = NetShareReason::none;   // why it stopped (ours, or the host's why); none if it didn't say
 };
 
 // The file manager's changes on the host (net_share.h: rename / delete /

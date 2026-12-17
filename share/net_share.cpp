@@ -46,7 +46,7 @@ static size_t writer_end(const NetWriter* writer)
 bool net_share_is_message(uint8_t type)
 {
     return type >= static_cast<uint8_t>(NetShareMessage::list_request) &&
-           type <= static_cast<uint8_t>(NetShareMessage::op_result);
+           type <= static_cast<uint8_t>(NetShareMessage::why);
 }
 
 // ---------------------------------------------------------------------------
@@ -321,6 +321,21 @@ size_t net_share_write_cancel(uint8_t* out, size_t capacity, uint32_t id)
 bool net_share_read_cancel(const uint8_t* data, size_t size, uint32_t* id)
 {
     NetReader reader = reader_begin(data, size, NetShareMessage::cancel, id);
+    return net_wire_done(&reader);
+}
+
+size_t net_share_write_why(uint8_t* out, size_t capacity, uint32_t id, NetShareReason reason)
+{
+    NetWriter writer = writer_begin(out, capacity, NetShareMessage::why, id);
+    net_wire_put_u8(&writer, static_cast<uint8_t>(reason));
+    return writer_end(&writer);
+}
+
+bool net_share_read_why(const uint8_t* data, size_t size, uint32_t* id, NetShareReason* reason)
+{
+    NetReader reader = reader_begin(data, size, NetShareMessage::why, id);
+    uint8_t code = net_wire_get_u8(&reader);
+    *reason = code > NET_SHARE_REASON_LAST ? NetShareReason::other : static_cast<NetShareReason>(code);
     return net_wire_done(&reader);
 }
 

@@ -14,6 +14,7 @@
 #include "net_link.h"
 #include "net_pairing.h"
 #include "net_share.h"
+#include "net_share_client.h"
 
 static int g_failures = 0;
 
@@ -29,13 +30,49 @@ static void check(bool condition, const char* what)
 static void test_types()
 {
     for (uint32_t type = static_cast<uint32_t>(NetShareMessage::list_request);
-         type <= static_cast<uint32_t>(NetShareMessage::op_result); type++)
+         type <= static_cast<uint32_t>(NetShareMessage::why); type++)
     {
         if (net_message_required_cap(static_cast<uint8_t>(type)) != NET_CAP_SHARE)
         {
             std::printf("FAIL share type %u doesn't need SHARE\n", type);
             g_failures++;
         }
+    }
+}
+
+// The why (why a copy stopped): read back, a code past ours as `other`, and
+// the result before it unchanged (an older build's still reads).
+static void test_why()
+{
+    uint8_t out[NET_LINK_MAX_PAYLOAD];
+    uint32_t id = 0;
+    NetShareReason reason = NetShareReason::none;
+    size_t size = net_share_write_why(out, sizeof(out), 41, NetShareReason::protocol);
+    if (size == 0 || !net_share_read_why(out, size, &id, &reason) || id != 41 || reason != NetShareReason::protocol)
+    {
+        std::printf("FAIL why reads back\n");
+        g_failures++;
+    }
+    if (!net_share_is_message(out[0]) || net_share_channel(out[0]) != NetChannel::control)
+    {
+        std::printf("FAIL why is a share message, on control\n");
+        g_failures++;
+    }
+    out[size - 1] = 250;   // a newer build's reason
+    if (!net_share_read_why(out, size, &id, &reason) || reason != NetShareReason::other)
+    {
+        std::printf("FAIL a reason this build doesn't know reads as other\n");
+        g_failures++;
+    }
+    // An older build's result (id | status, nothing after it) still reads.
+    const uint8_t old_result[] = {static_cast<uint8_t>(NetShareMessage::result), 7, 0, 0, 0,
+                                  static_cast<uint8_t>(NetShareStatus::failed)};
+    NetShareStatus status = NetShareStatus::ok;
+    if (!net_share_read_result(old_result, sizeof(old_result), &id, &status) || id != 7 ||
+        status != NetShareStatus::failed)
+    {
+        std::printf("FAIL an older build's result reads\n");
+        g_failures++;
     }
 }
 
@@ -306,12 +343,13 @@ static void test_file_manager()
     out[5] = NET_SHARE_STATUS_COUNT;
     check(!net_share_read_op_result(out, size, &id, &status), "op_result with an unknown status refused");
 
-    check(net_share_is_message(206) && !net_share_is_message(207), "op_result is the last share message");
+    check(net_share_is_message(207) && !net_share_is_message(208), "why is the last share message");
 }
 
 int main()
 {
     test_types();
+    test_why();
     test_requests();
     test_answers();
     test_chunks();

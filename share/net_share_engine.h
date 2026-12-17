@@ -103,6 +103,8 @@ struct NetShareEngine
     bool     finished = false;    // the copy is over: `status` says how
     bool     result_sent = false;
     NetShareStatus status = NetShareStatus::ok;
+    NetShareReason reason = NetShareReason::none;   // why it stopped: ours, or the other side's (its why)
+    bool           why_sent = false;                // ours told, before the result or cancel
 
     // The idle timeout (net_share_engine_check_idle): `activity` counts what
     // moved on the network thread's side; `idle_mark` is it plus `disk` when
@@ -139,9 +141,12 @@ bool net_share_engine_on_chunk(NetShareEngine* engine, uint32_t id, uint64_t off
 bool net_share_engine_on_progress(NetShareEngine* engine, uint32_t id, uint64_t received);
 bool net_share_engine_on_end(NetShareEngine* engine, uint32_t id, const uint8_t* hash);
 bool net_share_engine_on_result(NetShareEngine* engine, uint32_t id, NetShareStatus status);
+// The other side's why (before its result or cancel): kept unless this side
+// already knows its own.
+bool net_share_engine_on_why(NetShareEngine* engine, uint32_t id, NetShareReason reason);
 
 // A copy message from the other side (`data[0]`, `size` >= 1): a chunk, progress,
-// end or result is read and given to the engine. `*id` is the message's id (0
+// end, result or why is read and given to the engine. `*id` is the message's id (0
 // if it didn't read) and `*broken` is true when it didn't read or the engine
 // refused it (the same false as the on_* above). False for any other type:
 // the caller handles it (a cancel is the callers' own).
@@ -159,8 +164,14 @@ bool net_share_engine_check_idle(NetShareEngine* engine, double now, double limi
 void net_share_engine_hold(NetShareEngine* engine);
 
 // Stops the copy (cancel from the other side, or ours). A receiver keeps its
-// part file, so a later try resumes.
+// part file, so a later try resumes. Its reason, if none was known yet:
+// `stopped`.
 void net_share_engine_cancel(NetShareEngine* engine);
+
+// Before a cancel the caller sends itself (the copy failed: the other side
+// broke the protocol): the why that goes first, if this side has one not
+// told yet (0 = none).
+size_t net_share_engine_take_why(NetShareEngine* engine, uint8_t* out, size_t capacity);
 
 struct NetShareProgress
 {
@@ -170,6 +181,7 @@ struct NetShareProgress
     uint64_t       done = 0;   // bytes the receiver has written (both sides)
     bool           finished = false;
     NetShareStatus status = NetShareStatus::ok;
+    NetShareReason reason = NetShareReason::none;   // why it stopped (this side's, or the other's why)
 };
 
 void net_share_engine_progress(NetShareEngine* engine, NetShareProgress* progress);

@@ -25,13 +25,14 @@ static bool should_stop(const NetShareEngine* engine)
     return engine->quit || engine->cancelled || engine->finished;
 }
 
-static void finish(NetShareEngine* engine, NetShareStatus status)
+static void finish(NetShareEngine* engine, NetShareStatus status, NetShareReason reason)
 {
     std::lock_guard<std::mutex> guard(engine->lock);
     if (!engine->finished)
     {
         engine->finished = true;
         engine->status = status;
+        engine->reason = reason;
     }
 }
 
@@ -76,7 +77,7 @@ static void run_sender(NetShareEngine* engine)
     if (file == nullptr || !hash_prefix(engine, file, position, &context))
     {
         host_fs_file_close(file);
-        finish(engine, NetShareStatus::failed);
+        finish(engine, NetShareStatus::failed, NetShareReason::read_failed);
         return;
     }
     while (position < size)
@@ -104,7 +105,7 @@ static void run_sender(NetShareEngine* engine)
         {
             host_log(LogLevel::error, "Network: share: %s changed while it was sent", path.c_str());
             host_fs_file_close(file);
-            finish(engine, NetShareStatus::failed);
+            finish(engine, NetShareStatus::failed, NetShareReason::changed);
             return;
         }
         crypto_blake2b_update(&context, slot_data(engine, slot), got);
@@ -150,14 +151,14 @@ static void run_receiver(NetShareEngine* engine)
         host_fs_file_close(before);
         if (!ok)
         {
-            finish(engine, NetShareStatus::failed);
+            finish(engine, NetShareStatus::failed, NetShareReason::read_failed);
             return;
         }
     }
     HostFsFile* file = host_fs_open_append(part.c_str());
     if (file == nullptr)
     {
-        finish(engine, NetShareStatus::failed);
+        finish(engine, NetShareStatus::failed, NetShareReason::write_failed);
         return;
     }
     for (;;)
@@ -187,7 +188,7 @@ static void run_receiver(NetShareEngine* engine)
         if (!host_fs_file_write(file, slot_data(engine, slot), count))
         {
             host_fs_file_close(file);
-            finish(engine, NetShareStatus::failed);
+            finish(engine, NetShareStatus::failed, NetShareReason::write_failed);
             return;
         }
         crypto_blake2b_update(&context, slot_data(engine, slot), count);
@@ -198,7 +199,7 @@ static void run_receiver(NetShareEngine* engine)
     }
     if (!host_fs_file_close(file))
     {
-        finish(engine, NetShareStatus::failed);
+        finish(engine, NetShareStatus::failed, NetShareReason::write_failed);
         return;
     }
     uint8_t hash[NET_SHARE_HASH_SIZE];
@@ -213,11 +214,12 @@ static void run_receiver(NetShareEngine* engine)
         host_log(LogLevel::warning, "Network: share: %s arrived different from what was sent, thrown away",
                  target.c_str());
         net_share_discard_put(part.c_str());
-        finish(engine, NetShareStatus::mismatch);
+        finish(engine, NetShareStatus::mismatch, NetShareReason::damaged);
         return;
     }
-    finish(engine, net_share_finish_put(part.c_str(), target.c_str(), mtime) ? NetShareStatus::ok
-                                                                              : NetShareStatus::failed);
+    bool placed = net_share_finish_put(part.c_str(), target.c_str(), mtime);
+    finish(engine, placed ? NetShareStatus::ok : NetShareStatus::failed,
+           placed ? NetShareReason::none : NetShareReason::write_failed);
 }
 
 static void run(NetShareEngine* engine)
@@ -305,6 +307,8 @@ static void reset(NetShareEngine* engine)
     engine->finished = false;
     engine->result_sent = false;
     engine->status = NetShareStatus::ok;
+    engine->reason = NetShareReason::none;
+    engine->why_sent = false;
     engine->activity = 0;
     engine->idle_mark = 0;
     engine->idle_since = -1.0;
@@ -347,12 +351,29 @@ bool net_share_engine_receive(NetShareEngine* engine, uint32_t id, const char* p
     return begin(engine, NetShareRole::receiver, id, part, target, file_size, mtime, offset);
 }
 
+// With the lock held: this side's why, once, before its result or cancel
+// (0 = none to tell).
+static size_t take_why(NetShareEngine* engine, uint8_t* out, size_t capacity)
+{
+    if (engine->why_sent || engine->reason == NetShareReason::none || engine->reason == NetShareReason::other)
+    {
+        return 0;
+    }
+    engine->why_sent = true;
+    return net_share_write_why(out, capacity, engine->id, engine->reason);
+}
+
 static size_t take_sender(NetShareEngine* engine, bool may_send, uint8_t* out, size_t capacity)
 {
     if (engine->finished)
     {
         if (engine->status != NetShareStatus::ok && !engine->result_sent)
         {
+            size_t why = take_why(engine, out, capacity);
+            if (why > 0)
+            {
+                return why;
+            }
             engine->result_sent = true;   // ours failed (the file couldn't be read): the other side is told
             return net_share_write_cancel(out, capacity, engine->id);
         }
@@ -399,11 +420,20 @@ static size_t take_receiver(NetShareEngine* engine, uint8_t* out, size_t capacit
     }
     if (engine->finished && !engine->result_sent)
     {
-        engine->result_sent = true;
         if (engine->cancelled)
         {
+            engine->result_sent = true;
             return 0;   // cancelled: the cancel says it
         }
+        if (engine->status != NetShareStatus::ok)
+        {
+            size_t why = take_why(engine, out, capacity);
+            if (why > 0)
+            {
+                return why;
+            }
+        }
+        engine->result_sent = true;
         if (engine->status == NetShareStatus::timed_out)
         {
             return net_share_write_cancel(out, capacity, engine->id);   // the sender stops too
@@ -435,6 +465,7 @@ static bool violation(NetShareEngine* engine, const char* what)
     {
         engine->finished = true;
         engine->status = NetShareStatus::failed;
+        engine->reason = NetShareReason::protocol;
     }
     engine->wake.notify_all();
     return false;
@@ -527,6 +558,27 @@ bool net_share_engine_on_result(NetShareEngine* engine, uint32_t id, NetShareSta
     return true;
 }
 
+bool net_share_engine_on_why(NetShareEngine* engine, uint32_t id, NetShareReason reason)
+{
+    std::lock_guard<std::mutex> guard(engine->lock);
+    if (engine->role == NetShareRole::none || engine->id != id)
+    {
+        return false;
+    }
+    if (engine->reason == NetShareReason::none)
+    {
+        engine->reason = reason;   // (our own, when we stopped first, stays)
+    }
+    engine->activity++;
+    return true;
+}
+
+size_t net_share_engine_take_why(NetShareEngine* engine, uint8_t* out, size_t capacity)
+{
+    std::lock_guard<std::mutex> guard(engine->lock);
+    return take_why(engine, out, capacity);
+}
+
 bool net_share_engine_handle(NetShareEngine* engine, const uint8_t* data, size_t size, uint32_t* id, bool* broken)
 {
     uint8_t type = data[0];
@@ -557,6 +609,15 @@ bool net_share_engine_handle(NetShareEngine* engine, const uint8_t* data, size_t
         *broken = !net_share_read_result(data, size, id, &status) ||
                   !net_share_engine_on_result(engine, *id, status);
     }
+    else if (type == static_cast<uint8_t>(NetShareMessage::why))
+    {
+        // Never breaks a copy: a late one (after its cancel) is simply not this copy's.
+        NetShareReason reason = NetShareReason::none;
+        if (net_share_read_why(data, size, id, &reason))
+        {
+            net_share_engine_on_why(engine, *id, reason);
+        }
+    }
     else
     {
         return false;
@@ -585,6 +646,7 @@ bool net_share_engine_check_idle(NetShareEngine* engine, double now, double limi
         }
         engine->finished = true;
         engine->status = NetShareStatus::timed_out;
+        engine->reason = NetShareReason::stalled;
     }
     engine->wake.notify_all();   // the worker lets go of the file
     return true;
@@ -611,6 +673,10 @@ void net_share_engine_cancel(NetShareEngine* engine)
             engine->finished = true;
             engine->status = NetShareStatus::failed;
         }
+        if (engine->reason == NetShareReason::none)
+        {
+            engine->reason = NetShareReason::stopped;
+        }
     }
     engine->wake.notify_all();
 }
@@ -624,6 +690,7 @@ void net_share_engine_progress(NetShareEngine* engine, NetShareProgress* progres
     progress->done = engine->role == NetShareRole::sender ? engine->acked : engine->disk;
     progress->finished = engine->finished;
     progress->status = engine->status;
+    progress->reason = engine->reason;
 }
 
 bool net_share_engine_clear(NetShareEngine* engine)

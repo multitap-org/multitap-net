@@ -121,11 +121,13 @@ uint32_t net_share_client_copy(NetShareClient* client, bool to_remote, const cha
     return copy.id;
 }
 
-static void finish_current(NetShareClient* client, NetShareStatus status)
+static void finish_current(NetShareClient* client, NetShareStatus status,
+                           NetShareReason reason = NetShareReason::none)
 {
     NetShareClientDone done;
     done.copy = client->current;
     done.status = status;
+    done.reason = reason;
     client->done.push_back(done);
     client->step = NetShareClientStep::idle;
     client->request_due = false;
@@ -425,6 +427,11 @@ size_t net_share_client_take(NetShareClient* client, bool may_send, uint8_t* out
     }
     if (client->cancel_due)
     {
+        size_t why = net_share_engine_take_why(&client->engine, out, capacity);   // (the host broke the protocol)
+        if (why > 0)
+        {
+            return why;
+        }
         client->cancel_due = false;
         return net_share_write_cancel(out, capacity, client->current.id);
     }
@@ -471,7 +478,7 @@ size_t net_share_client_take(NetShareClient* client, bool may_send, uint8_t* out
     net_share_engine_progress(&client->engine, &progress);
     if (progress.finished && net_share_engine_clear(&client->engine))
     {
-        finish_current(client, progress.status);
+        finish_current(client, progress.status, progress.reason);
         return net_share_client_take(client, may_send, out, capacity, channel);   // the next copy may start now
     }
     return 0;

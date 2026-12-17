@@ -111,6 +111,11 @@ static void deliver_to_sender(NetShareEngine* sender, std::vector<uint8_t>* mess
             net_share_engine_on_result(sender, id, status);
         }
     }
+    else if (data[0] == static_cast<uint8_t>(NetShareMessage::why))
+    {
+        bool broken = false;
+        net_share_engine_handle(sender, data, size, &id, &broken);
+    }
 }
 
 // One round: each side sends what it has, then gets what arrived. Up to
@@ -415,6 +420,9 @@ int main(int argc, char** argv)
         net_share_engine_progress(&sender, &a);
         net_share_engine_progress(&receiver, &b);
         check(b.status == NetShareStatus::mismatch && a.status == NetShareStatus::mismatch, "mismatch on both sides");
+        // The receiver's why reaches the sender before its result.
+        check(b.reason == NetShareReason::damaged && a.reason == NetShareReason::damaged,
+              "the receiver's reason (damaged) reaches the sender");
         check(!host_fs_exists(target.c_str()) && !host_fs_exists(part.c_str()), "nothing kept");
         clear_both(&sender, &receiver);
     }
@@ -519,6 +527,11 @@ int main(int argc, char** argv)
               "sender: timed out");
         uint8_t out[NET_LINK_MAX_PAYLOAD];
         size_t size = net_share_engine_take(&sender, true, out, sizeof(out));
+        uint32_t why_id = 0;
+        NetShareReason why = NetShareReason::none;
+        check(size > 0 && net_share_read_why(out, size, &why_id, &why) && why == NetShareReason::stalled,
+              "the sender says why first (stalled)");
+        size = net_share_engine_take(&sender, true, out, sizeof(out));
         check(size > 0 && out[0] == static_cast<uint8_t>(NetShareMessage::cancel), "the sender cancels");
         NetShareProgress a;
         net_share_engine_progress(&sender, &a);
