@@ -405,6 +405,27 @@ static void discovery_socket_read(NetHost* host)
 
 // --- create and destroy -----------------------------------------------------
 
+// Windows: a datagram sent to a port nobody holds any more (a phone gone, a
+// handshake that will never finish) comes back as an ICMP "port unreachable",
+// and Windows then fails the socket's next read with WSAECONNRESET. ENet takes
+// that as "nothing to read" and stops reading for the round, so every packet
+// to a vanished peer slows everyone else's (seen in multitap_net_access's
+// waiting limits on Windows CI). Off: the read just goes on. Elsewhere UDP
+// sockets that aren't connected never see it.
+static void ignore_port_unreachable(ENetSocket socket)
+{
+#if defined(_WIN32)
+#ifndef SIO_UDP_CONNRESET
+#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
+#endif
+    BOOL report = FALSE;
+    DWORD returned = 0;
+    WSAIoctl(socket, SIO_UDP_CONNRESET, &report, sizeof(report), nullptr, 0, &returned, nullptr, nullptr);
+#else
+    (void)socket;
+#endif
+}
+
 static bool host_create(NetHost* host, const ENetAddress* bind_address)
 {
     slots_reset(host);
@@ -420,6 +441,7 @@ static bool host_create(NetHost* host, const ENetAddress* bind_address)
     {
         return false;
     }
+    ignore_port_unreachable(host->enet->socket);
     host->enet->intercept = intercept;
     host->enet->maximumPacketSize = NET_HOST_MAX_PACKET;
     host->enet->maximumWaitingData = NET_HOST_MAX_WAITING;

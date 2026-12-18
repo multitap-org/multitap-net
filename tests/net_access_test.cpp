@@ -1166,6 +1166,16 @@ static void wait_close_all(WaitLoop* loop)
     }
 }
 
+// What the waiting test sees, printed so a failure on another platform says
+// where it stood (Windows CI).
+static void wait_say(WaitLoop* loop, const char* when)
+{
+    std::printf("     %s: %u free, %u waiting, fillers %u, client 0 state %d, client 1 state %d\n", when,
+                static_cast<unsigned>(net_host_free_slots(&loop->host.session.host)), static_cast<unsigned>(wait_count(loop)),
+                static_cast<unsigned>(loop->filler_count), static_cast<int>(loop->clients[0]->state),
+                static_cast<int>(loop->clients[1]->state));
+}
+
 // Bare connections until `free_places` are left on the host (they sit in the
 // handshake: the test makes its deadline long).
 static void wait_fill(WaitLoop* loop, NetAddress address, uint32_t free_places)
@@ -1295,9 +1305,11 @@ static void test_waiting_limits(const char* folder)
     wait_pump(loop, 600);
     wait_fill(loop, address, 2);
     wait_connect(loop, 0, address, true, 500);
+    wait_say(loop, "(c) after the first unpaired one");
     check(loop->clients[0]->state == NetClientState::code_wait && wait_count(loop) == 1,
           "with two places left, one unpaired device waits");
     wait_connect(loop, 1, address, true, 700);
+    wait_say(loop, "(c) after the second unpaired one");
     check(loop->clients[1]->state == NetClientState::code_wait && wait_count(loop) == 1 &&
               loop->clients[0]->state != NetClientState::code_wait,
           "the second one took the last place: the oldest waiting one was closed, the newer stays");
