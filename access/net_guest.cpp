@@ -580,3 +580,19 @@ bool net_guest_card_body(const NetGuestLink* link, const char* title, const uint
     }
     return true;
 }
+
+bool net_guest_seats_body(const NetGuestLink* link, const NetGuestSeats* seats, std::vector<uint8_t>* out)
+{
+    if (seats->player_seats > NET_GUEST_SEATS_LIMIT || seats->spectator_seats > NET_GUEST_SEATS_LIMIT ||
+        seats->players > seats->player_seats || seats->spectators > seats->spectator_seats ||
+        seats->player_seats + seats->spectator_seats == 0)
+    {
+        return false;
+    }
+    out->assign(link->card_key, link->card_key + NET_GUEST_KEY_SIZE);
+    out->push_back(seats->players);
+    out->push_back(seats->player_seats);
+    out->push_back(seats->spectators);
+    out->push_back(seats->spectator_seats);
+    return true;
+}

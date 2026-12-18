@@ -236,6 +236,23 @@ static void test_card()
           "a card with only its title");
     std::vector<uint8_t> big(NET_GUEST_CARD_MAX_PNG + 1, 0);
     check(!net_guest_card_body(&link, "Zelda", big.data(), big.size(), &body), "a PNG too big");
+
+    // The seats upload: card key, then players in / seats, spectators in / seats.
+    NetGuestSeats seats;
+    seats.players = 1;
+    seats.player_seats = 2;
+    seats.spectators = 0;
+    seats.spectator_seats = 3;
+    check(net_guest_seats_body(&link, &seats, &body) && body.size() == NET_GUEST_SEATS_BODY &&
+              std::memcmp(body.data(), link.card_key, NET_GUEST_KEY_SIZE) == 0 && body[32] == 1 && body[33] == 2 &&
+              body[34] == 0 && body[35] == 3,
+          "a seats body");
+    seats.players = 3;
+    check(!net_guest_seats_body(&link, &seats, &body), "more players than seats");
+    seats = NetGuestSeats{};
+    check(!net_guest_seats_body(&link, &seats, &body), "no seat at all");
+    seats.spectator_seats = NET_GUEST_SEATS_LIMIT + 1;
+    check(!net_guest_seats_body(&link, &seats, &body), "too many seats");
 }
 
 // What a guest may send: the stream's start / stop / keyframe request, its pad

@@ -145,3 +145,21 @@ void net_guest_title_clean(const char* name, char* out);
 // PNG is out of bounds.
 bool net_guest_card_body(const NetGuestLink* link, const char* title, const uint8_t* png, size_t png_size,
                          std::vector<uint8_t>* out);
+
+// How many are in a guest session, for the join page (Andrés, 2026-12-18:
+// numbers only, never names): players and spectators, in and seats.
+struct NetGuestSeats
+{
+    uint8_t players = 0;
+    uint8_t player_seats = 0;
+    uint8_t spectators = 0;
+    uint8_t spectator_seats = 0;
+};
+constexpr uint8_t NET_GUEST_SEATS_LIMIT = 16;   // per role, what the beacon takes (more than NET_GUEST_MAX_SEATS: room to grow)
+constexpr size_t  NET_GUEST_SEATS_BODY = NET_GUEST_KEY_SIZE + 4;
+
+// The beacon's seats upload body (POST /join/<room>/seats, PROTOCOL.md):
+// card key, players in, player seats, spectators in, spectator seats. False
+// if a count is out of bounds (more in than seats, more than
+// NET_GUEST_SEATS_LIMIT, or no seat at all).
+bool net_guest_seats_body(const NetGuestLink* link, const NetGuestSeats* seats, std::vector<uint8_t>* out);
