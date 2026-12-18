@@ -97,6 +97,12 @@ struct NetRtcPeer
     double   started = -1.0;          // net_rtc_poll's clock, set at its first look
     int      pc = -1;
     int      dc[NET_CHANNEL_COUNT] = {};   // -1 = none (set by open_peer / teardown)
+    // The candidates each side offered, by kind (candidate_kind), for the
+    // line said when the connection comes up or fails (which pairs could
+    // there be: Andrés, 2026-12-17, a browser that never reached a VM host).
+    uint16_t ours[6] = {};
+    uint16_t theirs[6] = {};
+    bool     told = false;            // that line was said for this connection
 };
 
 struct NetRtc
@@ -157,6 +163,87 @@ static void push_signal(NetRtcPeer* peer, char tag, const char* short_text, cons
     push(peer, Queued::signal, head, short_size + 2, long_text);
 }
 
+// --- What each side offered -------------------------------------------------
+
+enum CandidateKind
+{
+    CANDIDATE_HOST_V4,
+    CANDIDATE_HOST_V6,
+    CANDIDATE_HOST_MDNS,   // a browser's host address hidden behind a .local name (useless across the internet)
+    CANDIDATE_SRFLX_V4,    // the address STUN saw (what a pair across the internet needs)
+    CANDIDATE_SRFLX_V6,
+    CANDIDATE_OTHER,       // relay, prflx, unreadable
+};
+
+// "candidate:1 1 UDP 2122 192.168.1.2 51234 typ host" (an "a=" before it in an SDP).
+static int candidate_kind(const char* candidate)
+{
+    char foundation[64];
+    char component[16];
+    char transport[16];
+    char priority[32];
+    char address[128];
+    char port[16];
+    char typ[8];
+    char type[16];
+    const char* text = std::strncmp(candidate, "a=", 2) == 0 ? candidate + 2 : candidate;
+    if (std::sscanf(text, "%63s %15s %15s %31s %127s %15s %7s %15s", foundation, component, transport, priority, address, port,
+                    typ, type) != 8 ||
+        std::strcmp(typ, "typ") != 0)
+    {
+        return CANDIDATE_OTHER;
+    }
+    bool v6 = std::strchr(address, ':') != nullptr;
+    size_t length = std::strlen(address);
+    bool mdns = length > 6 && std::strcmp(address + length - 6, ".local") == 0;
+    if (std::strcmp(type, "host") == 0)
+    {
+        return mdns ? CANDIDATE_HOST_MDNS : v6 ? CANDIDATE_HOST_V6 : CANDIDATE_HOST_V4;
+    }
+    if (std::strcmp(type, "srflx") == 0)
+    {
+        return v6 ? CANDIDATE_SRFLX_V6 : CANDIDATE_SRFLX_V4;
+    }
+    return CANDIDATE_OTHER;
+}
+
+// Counts every "a=candidate:" line of an SDP (a browser may put them there
+// instead of sending them one by one).
+static void count_sdp_candidates(const char* sdp, uint16_t* counts)
+{
+    for (const char* line = std::strstr(sdp, "a=candidate:"); line != nullptr; line = std::strstr(line + 1, "a=candidate:"))
+    {
+        counts[candidate_kind(line)]++;
+    }
+}
+
+static void say_candidates(NetRtcPeer* peer, const char* outcome)
+{
+    if (peer->told)
+    {
+        return;
+    }
+    peer->told = true;
+    const uint16_t* o = peer->ours;
+    const uint16_t* t = peer->theirs;
+    host_log(LogLevel::info,
+             "WebRTC: peer %u %s. Ours: host %u IPv4 / %u IPv6, STUN %u IPv4 / %u IPv6, other %u. Theirs: host %u IPv4 / "
+             "%u IPv6 / %u hidden (.local), STUN %u IPv4 / %u IPv6, other %u",
+             peer->index, outcome, o[CANDIDATE_HOST_V4], o[CANDIDATE_HOST_V6] + o[CANDIDATE_HOST_MDNS], o[CANDIDATE_SRFLX_V4],
+             o[CANDIDATE_SRFLX_V6], o[CANDIDATE_OTHER], t[CANDIDATE_HOST_V4], t[CANDIDATE_HOST_V6], t[CANDIDATE_HOST_MDNS],
+             t[CANDIDATE_SRFLX_V4], t[CANDIDATE_SRFLX_V6], t[CANDIDATE_OTHER]);
+    if (std::strcmp(outcome, "failed") == 0 && t[CANDIDATE_SRFLX_V4] + t[CANDIDATE_SRFLX_V6] == 0)
+    {
+        host_log(LogLevel::warning, "WebRTC: peer %u: the other side offered no STUN address: across the internet there is "
+                                    "no pair to try (its STUN got no answer, or a firewall blocks UDP)", peer->index);
+    }
+    else if (std::strcmp(outcome, "failed") == 0 && o[CANDIDATE_SRFLX_V4] + o[CANDIDATE_SRFLX_V6] == 0)
+    {
+        host_log(LogLevel::warning, "WebRTC: peer %u: this side has no STUN address (the beacon's STUN didn't answer)",
+                 peer->index);
+    }
+}
+
 static void RTC_API on_description(int pc, const char* sdp, const char* type, void* user)
 {
     (void)pc;
@@ -166,12 +253,22 @@ static void RTC_API on_description(int pc, const char* sdp, const char* type, vo
 static void RTC_API on_candidate(int pc, const char* candidate, const char* mid, void* user)
 {
     (void)pc;
-    push_signal(static_cast<NetRtcPeer*>(user), 'c', mid, candidate);
+    NetRtcPeer* peer = static_cast<NetRtcPeer*>(user);
+    peer->ours[candidate_kind(candidate)]++;
+    push_signal(peer, 'c', mid, candidate);
 }
 
 static void RTC_API on_state(int pc, rtcState state, void* user)
 {
     (void)pc;
+    if (state == RTC_CONNECTED)
+    {
+        say_candidates(static_cast<NetRtcPeer*>(user), "connected");
+    }
+    if (state == RTC_FAILED)
+    {
+        say_candidates(static_cast<NetRtcPeer*>(user), "failed");
+    }
     if (state == RTC_FAILED || state == RTC_CLOSED || state == RTC_DISCONNECTED)
     {
         push(static_cast<NetRtcPeer*>(user), Queued::failed, nullptr, 0, nullptr);
@@ -208,6 +305,27 @@ static void RTC_API on_log(rtcLogLevel level, const char* message)
     {
         first = now;
     }
+    // The same line again (libjuice says "Send failed, errno=101" for every
+    // packet to an address there's no route to, an IPv6 one on a host
+    // without IPv6): said once, then counted, and the count said with the
+    // next different line or after 10 s.
+    static std::mutex repeat_lock;
+    static std::string last;
+    static uint32_t repeats = 0;
+    static double last_said = 0.0;
+    std::lock_guard<std::mutex> guard(repeat_lock);
+    if (last == message && now - last_said < 10.0)
+    {
+        repeats++;
+        return;
+    }
+    if (repeats > 0)
+    {
+        host_log(ours, "WebRTC: (the line before, %u more time(s))", repeats);
+    }
+    repeats = 0;
+    last = message;
+    last_said = now;
     host_log(ours, "WebRTC: [%.3f] %s", now - first, message);
 }
 
@@ -286,6 +404,9 @@ static void teardown(NetRtc* rtc, NetRtcPeer* peer)
     peer->open_reported = false;
     peer->channels_open = 0;
     peer->started = -1.0;
+    std::memset(peer->ours, 0, sizeof(peer->ours));
+    std::memset(peer->theirs, 0, sizeof(peer->theirs));
+    peer->told = false;
     rtc->lock.unlock();
 }
 
@@ -425,6 +546,7 @@ bool net_rtc_signal(NetRtc* rtc, uint32_t index, const uint8_t* data, size_t siz
         {
             return false;
         }
+        count_sdp_candidates(long_text, peer->theirs);
         if (rtcSetRemoteDescription(peer->pc, long_text, short_text) < 0)
         {
             return false;
@@ -437,6 +559,7 @@ bool net_rtc_signal(NetRtc* rtc, uint32_t index, const uint8_t* data, size_t siz
     }
     if (data[0] == 'c')
     {
+        peer->theirs[candidate_kind(long_text)]++;
         return rtcAddRemoteCandidate(peer->pc, long_text, short_text[0] != '\0' ? short_text : nullptr) >= 0;
     }
     return false;

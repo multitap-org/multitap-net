@@ -44,6 +44,41 @@ var LibraryNetWebRtc = {
       console.warn('net_webrtc: ' + text);
     },
 
+    // A candidate's kind: host / host-ipv6 / mdns (a host hidden behind a
+    // .local name, useless across the internet) / srflx / srflx-ipv6 / other.
+    candidateKind: function(line) {
+      var words = line.replace(/^a=/, '').split(' ');
+      var at = words.indexOf('typ');
+      if (at < 5 || at + 1 >= words.length) return 'other';
+      var address = words[4], type = words[at + 1];
+      var v6 = address.indexOf(':') >= 0;
+      if (type === 'host') return /\.local$/.test(address) ? 'mdns' : v6 ? 'host-ipv6' : 'host';
+      if (type === 'srflx') return v6 ? 'srflx-ipv6' : 'srflx';
+      return 'other';
+    },
+
+    countCandidate: function(counts, line) {
+      var kind = NetWebRtc.candidateKind(line);
+      counts[kind] = (counts[kind] || 0) + 1;
+    },
+
+    // Once per connection, when it comes up or fails: what each side offered
+    // (Andrés, 2026-12-17: a browser that never reached a VM host).
+    sayCandidates: function(instance, index, peer, outcome) {
+      if (peer.told) return;
+      peer.told = true;
+      var say = function(counts) {
+        var kinds = Object.keys(counts);
+        return kinds.length ? kinds.map(function(k) { return k + ' ' + counts[k]; }).join(', ') : 'none';
+      };
+      NetWebRtc.log('connection ' + index + ' ' + outcome + '. STUN: ' + (instance.stun || 'none') +
+                    '. Ours: ' + say(peer.ours) + '. Theirs: ' + say(peer.theirs));
+      if (outcome === 'failed' && !peer.ours.srflx && !peer.ours['srflx-ipv6']) {
+        NetWebRtc.log('connection ' + index + ': this browser got no STUN address (the STUN server didn\'t answer, ' +
+                      'or a firewall blocks UDP): across the internet there is no pair to try');
+      }
+    },
+
     text: function(bytes) {
       if (!NetWebRtc.decoder) NetWebRtc.decoder = new TextDecoder();
       return NetWebRtc.decoder.decode(bytes);
@@ -183,7 +218,7 @@ var LibraryNetWebRtc = {
         return;
       }
       var peer = {pc: pc, channels: [], open: 0, connected: false, closed: false, offers: offers,
-                  chain: Promise.resolve(), lost: 0};
+                  chain: Promise.resolve(), lost: 0, ours: {}, theirs: {}, told: false};
       instance.peers[index] = peer;
       var fail = function(error) {
         if (peer.closed) return;
@@ -227,6 +262,7 @@ var LibraryNetWebRtc = {
       }
       pc.onicecandidate = function(event) {
         if (peer.closed || !event.candidate || !event.candidate.candidate) return;
+        NetWebRtc.countCandidate(peer.ours, event.candidate.candidate);
         NetWebRtc.emit(id, instance, NetWebRtc.EV_SIGNAL, 0, index,
                        NetWebRtc.blob('c', event.candidate.sdpMid || '', event.candidate.candidate), false);
       };
@@ -237,6 +273,7 @@ var LibraryNetWebRtc = {
       // network hiccup; otherwise the connection is over.
       pc.onconnectionstatechange = function() {
         var state = pc.connectionState;
+        if (state === 'connected' || state === 'failed') NetWebRtc.sayCandidates(instance, index, peer, state);
         if (state === 'failed' || state === 'closed') {
           fail(state);
         } else if (state === 'disconnected') {
@@ -282,6 +319,7 @@ var LibraryNetWebRtc = {
         var answer = shortText === 'answer';
         if ((offer && peer.offers) || (answer && !peer.offers) || (!offer && !answer)) return;
         peer.chain = peer.chain.then(function() {
+          (longText.match(/^a=candidate:.*$/mg) || []).forEach(function(line) { NetWebRtc.countCandidate(peer.theirs, line); });
           return pc.setRemoteDescription({type: shortText, sdp: longText});
         }).then(function() {
           if (!offer || peer.closed) return;
@@ -294,6 +332,7 @@ var LibraryNetWebRtc = {
           });
         }).catch(fail);
       } else if (bytes[0] === 99) {   // 'c'
+        NetWebRtc.countCandidate(peer.theirs, longText);
         var candidate = {candidate: longText, sdpMid: shortText !== '' ? shortText : null};
         if (shortText === '') candidate.sdpMLineIndex = 0;
         peer.chain = peer.chain.then(function() {
