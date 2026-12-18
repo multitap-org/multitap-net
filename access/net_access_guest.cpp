@@ -1,5 +1,5 @@
-// Guests on the host side of NetAccess: their hello, what they may send, seats,
-// level, kick, close. The rest of NetAccess: net_access.cpp (core),
+// Guests on the host side of NetAccess: their hello, what they may send, seats
+// (PLAYERS and SPECTATORS), kick, close. The rest of NetAccess: net_access.cpp (core),
 // net_access_devices.cpp, net_access_pairing.cpp.
 
 #include "net_access.h"
@@ -25,6 +25,35 @@ uint32_t net_access_guest_count(const NetAccess* access)
     return count;
 }
 
+NetGuestSeats net_access_guest_seats(const NetAccess* access)
+{
+    NetGuestSeats seats;
+    seats.player_seats = static_cast<uint8_t>(access->guest_players);
+    seats.spectator_seats = static_cast<uint8_t>(access->guest_spectators);
+    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+    {
+        const NetAccessPeer* peer = &access->peers[i];
+        if (peer->state != NetAccessPeerState::guest || peer->guest_leaving)
+        {
+            continue;
+        }
+        if (peer->guest_level == NetGuestLevel::play)
+        {
+            seats.players++;
+        }
+        else
+        {
+            seats.spectators++;
+        }
+    }
+    return seats;
+}
+
+bool net_guest_seats_full(const NetGuestSeats* seats)
+{
+    return seats->players >= seats->player_seats && seats->spectators >= seats->spectator_seats;
+}
+
 static void send_guest_bye(NetAccess* access, uint32_t index, NetGuestBye reason)
 {
     uint8_t bye[2];
@@ -36,7 +65,8 @@ static void send_guest_welcome(NetAccess* access, uint32_t index)
     uint8_t mac[NET_GUEST_MAC_SIZE];
     net_guest_mac(&access->guest_link, true, access->peers[index].handshake_hash, mac);
     net_access_send_control(access, index,
-                            net_guest_write_welcome(access->out.data(), access->out.size(), mac, access->guest_level));
+                            net_guest_write_welcome(access->out.data(), access->out.size(), mac,
+                                                    access->peers[index].guest_level));
 }
 
 // --- a guest's hello and messages -------------------------------------------
@@ -70,7 +100,8 @@ void net_access_on_guest_hello(NetAccess* access, uint32_t index, const uint8_t*
         peer->state = NetAccessPeerState::none;
         return;
     }
-    if (net_access_guest_count(access) >= access->guest_seats || net_access_session_count(access) >= NET_MAX_SESSIONS)
+    NetGuestSeats seats = net_access_guest_seats(access);
+    if (net_guest_seats_full(&seats) || net_access_session_count(access) >= NET_MAX_SESSIONS)
     {
         // No seat, or no place: every real session (paired devices and
         // guests together) is taken (NET_MAX_SESSIONS).
@@ -86,17 +117,23 @@ void net_access_on_guest_hello(NetAccess* access, uint32_t index, const uint8_t*
         *filled = true;
         return;
     }
+    // A PLAYER while a player seat is free, then a SPECTATOR.
+    peer->guest_level = seats.players < seats.player_seats ? NetGuestLevel::play : NetGuestLevel::watch;
     peer->state = NetAccessPeerState::guest;
     net_access_session_timers(access, index);   // it holds through a silence (NET_SESSION_*)
     peer->guest_only = false;
     peer->since = net_seconds();
     std::snprintf(peer->guest_name, sizeof(peer->guest_name), "%s", name);
     send_guest_welcome(access, index);
-    host_log(LogLevel::info, "Network: guest \"%s\" joined (%u of %u seats)", name,
-             static_cast<unsigned>(net_access_guest_count(access)), static_cast<unsigned>(access->guest_seats));
+    host_log(LogLevel::info, "Network: guest \"%s\" joined as a %s (players %u of %u, spectators %u of %u)", name,
+             peer->guest_level == NetGuestLevel::play ? "player" : "spectator",
+             static_cast<unsigned>(seats.players + (peer->guest_level == NetGuestLevel::play ? 1 : 0)),
+             static_cast<unsigned>(seats.player_seats),
+             static_cast<unsigned>(seats.spectators + (peer->guest_level == NetGuestLevel::play ? 0 : 1)),
+             static_cast<unsigned>(seats.spectator_seats));
     event->type = NetAccessEventType::guest_joined;
     event->guest = true;
-    event->guest_level = access->guest_level;
+    event->guest_level = peer->guest_level;
     event->caps = NET_CAP_STREAM;
     net_device_info_set_name(&event->info, name);
     *filled = true;
@@ -129,7 +166,7 @@ bool net_access_on_guest_message(NetAccess* access, uint32_t index, const NetSes
 {
     NetAccessPeer* peer = &access->peers[index];
     if (peer->guest_leaving ||
-        !net_access_guest_may_send(access->guest_level, session_event->channel, session_event->data, session_event->size))
+        !net_access_guest_may_send(peer->guest_level, session_event->channel, session_event->data, session_event->size))
     {
         access->dropped_by_access++;
         return false;
@@ -137,7 +174,7 @@ bool net_access_on_guest_message(NetAccess* access, uint32_t index, const NetSes
     event->type = NetAccessEventType::message;
     event->caps = NET_CAP_STREAM;
     event->guest = true;
-    event->guest_level = access->guest_level;
+    event->guest_level = peer->guest_level;
     event->peer = index;
     event->device = -1;
     event->address = session_event->address;
@@ -149,45 +186,31 @@ bool net_access_on_guest_message(NetAccess* access, uint32_t index, const NetSes
 
 // --- the link: seats, level, kick, close ------------------------------------
 
-static uint32_t clamp_seats(uint32_t seats)
+void net_access_guest_set_seats(NetAccess* access, uint32_t players, uint32_t spectators)
 {
-    if (seats < 1)
+    if (players > NET_GUEST_MAX_SEATS)
     {
-        return 1;
+        players = NET_GUEST_MAX_SEATS;
     }
-    return seats > NET_GUEST_MAX_SEATS ? NET_GUEST_MAX_SEATS : seats;
-}
-
-void net_access_guest_set_seats(NetAccess* access, uint32_t seats)
-{
-    access->guest_seats = clamp_seats(seats);
-}
-
-void net_access_guest_set_level(NetAccess* access, NetGuestLevel level)
-{
-    access->guest_level = level;
-    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+    if (players + spectators > NET_GUEST_MAX_SEATS)
     {
-        if (access->peers[i].state == NetAccessPeerState::guest && !access->peers[i].guest_leaving)
-        {
-            send_guest_welcome(access, i);
-        }
+        spectators = NET_GUEST_MAX_SEATS - players;
     }
+    if (players + spectators == 0)
+    {
+        players = 1;
+    }
+    access->guest_players = players;
+    access->guest_spectators = spectators;
 }
 
-void net_access_guest_open(NetAccess* access, const NetGuestLink* link, uint32_t seats, NetGuestLevel level)
+void net_access_guest_open(NetAccess* access, const NetGuestLink* link, uint32_t players, uint32_t spectators)
 {
-    bool level_changed = access->guest_open && access->guest_level != level;
     access->guest_link = *link;
-    access->guest_seats = clamp_seats(seats);
-    access->guest_level = level;
+    net_access_guest_set_seats(access, players, spectators);
     access->guest_open = true;
     net_signal_host_set_guest_room(&access->signal, &access->guest_link.meeting, access->guest_link.signal_key);
     net_access_beacon_refresh_ids(access);
-    if (level_changed)
-    {
-        net_access_guest_set_level(access, level);
-    }
 }
 
 // With a guest at `peer`: tells it it was kicked and closes it.

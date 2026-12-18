@@ -31,11 +31,14 @@
 //
 // Guest links (net_guest.h): while a link is open (net_access_guest_open), a
 // device we don't know may prove it has the link's token instead of pairing
-// (guest_hello). It becomes a guest: never saved, at most `seats` at once,
-// reported `guest_joined` and its messages with `guest` set and no device.
-// A guest may only start / stop the stream and ask for keyframes, plus send
-// its pad when the link's level is PLAY; the host only sends it what runs and
-// the stream. A wrong or old token is closed without a word.
+// (guest_hello). It becomes a guest: never saved, reported `guest_joined`
+// and its messages with `guest` set and no device. The link has two caps,
+// PLAYERS and SPECTATORS (together at most NET_GUEST_MAX_SEATS; Andrés,
+// 2026-12-18): a guest comes in as a PLAYER while a player seat is free, then
+// as a SPECTATOR, else it's told FULL. Each guest keeps the role it came in
+// with. A guest may only start / stop the stream and ask for keyframes, plus
+// send its pad when it's a PLAYER; the host only sends it what runs and the
+// stream. A wrong or old token is closed without a word.
 //
 // Paired links (net_paired_links.h; Andrés, 2026-12-17: "light", they show
 // "connected" on the other side and nothing more, and take no place): a
@@ -116,6 +119,7 @@ struct NetAccessPeer
     bool     guest_only = false;  // unpaired while pairing is closed: only guest_hello may follow
     char     guest_name[NET_GUEST_MAX_NAME + 1] = {};   // a guest: what its app calls itself (unverified)
     bool     guest_leaving = false;   // kicked or the session ended: closing, no seat, nothing from it
+    NetGuestLevel guest_level = NetGuestLevel::watch;   // a guest: the role it came in with (PLAYER or SPECTATOR)
     bool     closing = false;         // closed by the waiting limits: it no longer counts as waiting, its slot is as good as free
     bool     link = false;            // a paired link (said link_hello): its `closed` isn't reported either
 };
@@ -195,8 +199,8 @@ struct NetAccess
     // Guest links (net_guest.h).
     bool          guest_open = false;
     NetGuestLink  guest_link;
-    uint32_t      guest_seats = 0;
-    NetGuestLevel guest_level = NetGuestLevel::watch;
+    uint32_t      guest_players = 0;      // PLAYERS: guests that may send their pad
+    uint32_t      guest_spectators = 0;   // SPECTATORS: guests that only watch
     std::vector<uint8_t> guest_banned;   // keys banned this session (NET_KEY_SIZE each): refused
     uint32_t      guest_failures = 0;    // connections that never got through while a link was open
     uint32_t      guest_full_count = 0;  // guests turned away: no seat
@@ -265,13 +269,20 @@ NetBeaconStatus net_access_beacon_status(const NetAccess* access);
 bool net_access_set_signal(NetAccess* access, const char* url, const char* stun);
 NetSignalStatus net_access_signal_status(const NetAccess* access);
 // Guest links. Opens `link` (or replaces the open one: the old token stops
-// working, connected guests stay) with `seats` (1..NET_GUEST_MAX_SEATS) and
-// `level`. Its meeting id and signaling room join the beacon's.
-void net_access_guest_open(NetAccess* access, const NetGuestLink* link, uint32_t seats, NetGuestLevel level);
-// Fewer seats never drop anyone, they only turn newcomers away.
-void net_access_guest_set_seats(NetAccess* access, uint32_t seats);
-// Connected guests are told at once (a new welcome).
-void net_access_guest_set_level(NetAccess* access, NetGuestLevel level);
+// working, connected guests stay) with `players` and `spectators` seats
+// (net_access_guest_set_seats' rule). Its meeting id and signaling room join
+// the beacon's.
+void net_access_guest_open(NetAccess* access, const NetGuestLink* link, uint32_t players, uint32_t spectators);
+// The two caps, together at most NET_GUEST_MAX_SEATS (spectators give way
+// first) and at least one seat (a player). Fewer seats never drop anyone or
+// change anyone's role: they only turn newcomers away.
+void net_access_guest_set_seats(NetAccess* access, uint32_t players, uint32_t spectators);
+// The seats now (net_guest.h's NetGuestSeats): each cap and how many guests
+// hold one. The one source for every count shown (REMOTE PLAY, the invite
+// page's upload).
+NetGuestSeats net_access_guest_seats(const NetAccess* access);
+// No seat left for a newcomer: both roles are taken up to their caps.
+bool net_guest_seats_full(const NetGuestSeats* seats);
 // Tells the guest (bye: kicked) and closes it. It may come back with the link
 // (Andrés, 2026-12-01: a kick is "out now", BAN is the refusal).
 void net_access_guest_kick(NetAccess* access, uint32_t peer);
