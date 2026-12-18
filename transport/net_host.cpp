@@ -860,6 +860,15 @@ static size_t queued_bytes(const ENetList* list)
     return total;
 }
 
+size_t net_host_peer_stream_pending(const NetHost* host, uint32_t peer)
+{
+    if (!net_host_is_rtc(host, peer))
+    {
+        return 0;   // ENet sends unreliable packets at once (no window holds them)
+    }
+    return net_rtc_buffered(host->rtc, host->slots[peer].index, NetChannel::stream);
+}
+
 size_t net_host_peer_pending(const NetHost* host, uint32_t peer)
 {
     if (net_host_is_rtc(host, peer))

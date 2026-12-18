@@ -281,6 +281,11 @@ struct NetLinkStats
 // keeps control from waiting behind file data. 0 if `peer` isn't connected.
 size_t net_host_peer_pending(const NetHost* host, uint32_t peer);
 
+// What the stream channel still holds to send to `peer`: through WebRTC, the
+// data channel's buffer (unreliable, but SCTP's congestion window still
+// holds it back: it grows when the link can't carry the stream). 0 on ENet.
+size_t net_host_peer_stream_pending(const NetHost* host, uint32_t peer);
+
 // False if `peer` isn't connected.
 bool net_host_peer_stats(const NetHost* host, uint32_t peer, NetLinkStats* stats);
 bool net_host_peer_address(const NetHost* host, uint32_t peer, NetAddress* address);
