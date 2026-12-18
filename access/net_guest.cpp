@@ -172,20 +172,46 @@ static bool read_room_token(const char* text, char separator, char* room, char* 
     return true;
 }
 
-bool net_guest_link_looks_like(const char* text)
+// `typed` in lowercase into `out` (NET_GUEST_MAX_LINK + 1 bytes); false if
+// it's longer. A link has no case that matters: base32 has none, and neither
+// have a host name or the keys (piccolo shows its links in capitals, its
+// pixel font has no others, so people type them that way; Andrés,
+// 2026-12-17).
+static bool lower_link(const char* typed, char* out)
 {
+    size_t length = std::strlen(typed);
+    if (length > NET_GUEST_MAX_LINK)
+    {
+        return false;
+    }
+    for (size_t i = 0; i <= length; i++)
+    {
+        char c = typed[i];
+        out[i] = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    }
+    return true;
+}
+
+bool net_guest_link_looks_like(const char* typed)
+{
+    char text[NET_GUEST_MAX_LINK + 1];
+    if (!lower_link(typed, text))
+    {
+        return false;
+    }
     return std::strstr(text, "/join/") != nullptr || std::strstr(text, "join=") != nullptr ||
            std::strncmp(text, "piccoletto://join", 17) == 0 || std::strncmp(text, "piccolo://join", 14) == 0;
 }
 
-bool net_guest_link_parse(const char* text, NetGuestLink* link, char* beacon, size_t beacon_capacity)
+bool net_guest_link_parse(const char* typed, NetGuestLink* link, char* beacon, size_t beacon_capacity)
 {
     *link = {};
     if (beacon_capacity > 0)
     {
         beacon[0] = '\0';
     }
-    if (std::strlen(text) > NET_GUEST_MAX_LINK)
+    char text[NET_GUEST_MAX_LINK + 1];
+    if (!lower_link(typed, text))
     {
         return false;
     }

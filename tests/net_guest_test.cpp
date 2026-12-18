@@ -84,6 +84,10 @@ static void test_links()
         {"join=7hqelxhbgx2e3.abcdefghijklmnopqrstuvwxyz", ""},
         {"#join=7hqelxhbgx2e3.abcdefghijklmnopqrstuvwxyz&b=my.beacon", "my.beacon"},
         {"https://get-piccolo.app/play/piccoletto/#join=7hqelxhbgx2e3.abcdefghijklmnopqrstuvwxyz", ""},
+        // Typed from piccolo's capitals: read in lowercase, the beacon too.
+        {"HTTPS://BEACON.GET-PICCOLO.APP/JOIN/7HQELXHBGX2E3#ABCDEFGHIJKLMNOPQRSTUVWXYZ", "beacon.get-piccolo.app"},
+        {"https://beacon.get-piccolo.app/JOIN/7HQELXHBGX2E3#ABCDEFGHIJKLMNOPQRSTUVWXYZ", "beacon.get-piccolo.app"},
+        {"PICCOLETTO://JOIN/7HQELXHBGX2E3?T=ABCDEFGHIJKLMNOPQRSTUVWXYZ", ""},
     };
     for (size_t i = 0; i < sizeof(good) / sizeof(good[0]); i++)
     {

@@ -99,7 +99,8 @@ void net_guest_link_wipe(NetGuestLink* link);
 // "https://<beacon>/join/<room>#<token>". Returns the length, 0 if it doesn't fit.
 size_t net_guest_link_url(const NetGuestLink* link, const char* beacon, char* out, size_t capacity);
 
-// Any form of the link (above). `beacon` gets the beacon's host name when the
+// Any form of the link (above), in either case (typed from piccolo's
+// capitals: read in lowercase). `beacon` gets the beacon's host name when the
 // link names one ("" when it doesn't: the default). False unless the room
 // matches the token.
 bool net_guest_link_parse(const char* text, NetGuestLink* link, char* beacon, size_t beacon_capacity);
