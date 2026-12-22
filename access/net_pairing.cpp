@@ -6,6 +6,7 @@
 
 #include <cstring>
 
+#include "host_utf8.h"
 #include "monocypher.h"
 #include "net_random.h"
 #include "net_wire.h"
@@ -97,7 +98,7 @@ void net_pair_confirm(const uint8_t* isk, bool from_host, uint8_t* confirm)
 
 static size_t name_length(const char* name)
 {
-    return net_wire_utf8_cut(name, std::strlen(name), NET_DEVICE_NAME_MAX);
+    return host_utf8_cut(name, std::strlen(name), NET_DEVICE_NAME_MAX);
 }
 
 size_t net_pair_name_bytes(const char* name, uint8_t* out)

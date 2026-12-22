@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "host_utf8.h"
 #include "monocypher.h"
 #include "net_random.h"
 #include "net_wire.h"
@@ -551,7 +552,7 @@ void net_guest_title_clean(const char* name, char* out)
         title_text(name, true, &text);
     }
     // Cut at NET_GUEST_MAX_TITLE bytes, at a UTF-8 boundary.
-    size_t used = net_wire_utf8_cut(text.data(), text.size(), NET_GUEST_MAX_TITLE);
+    size_t used = host_utf8_cut(text.data(), text.size(), NET_GUEST_MAX_TITLE);
     for (size_t i = 0; i < used; i++)
     {
         out[i] = text[i];

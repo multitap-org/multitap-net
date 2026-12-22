@@ -13,6 +13,7 @@
 
 #include "host_fs.h"
 #include "host_log.h"
+#include "host_utf8.h"
 #include "monocypher.h"
 #include "net_wire.h"
 #include "settings_file.h"
@@ -282,7 +283,7 @@ void net_bytes_to_hex(const uint8_t* data, size_t size, char* out, size_t capaci
 std::string net_name_clean(const char* name)
 {
     std::string out;
-    size_t length = net_wire_utf8_cut(name, std::strlen(name), NET_DEVICE_NAME_MAX);
+    size_t length = host_utf8_cut(name, std::strlen(name), NET_DEVICE_NAME_MAX);
     for (size_t i = 0; i < length; i++)
     {
         uint8_t c = static_cast<uint8_t>(name[i]);

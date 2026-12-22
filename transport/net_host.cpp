@@ -15,6 +15,7 @@
 #include <enet.h>
 
 #include "host_log.h"
+#include "host_utf8.h"
 #include "net_host_internal.h"
 #include "net_memory.h"
 #include "net_rtc.h"
@@ -51,7 +52,7 @@ static void name_copy(std::string* out, const char* name)
 {
     // net_discovery_write_reply cuts it too; keeping the cut copy here makes
     // what we log the same as what clients see.
-    size_t length = net_wire_utf8_cut(name, std::strlen(name), NET_DISCOVERY_MAX_NAME);
+    size_t length = host_utf8_cut(name, std::strlen(name), NET_DISCOVERY_MAX_NAME);
     out->assign(name, length);
 }
 

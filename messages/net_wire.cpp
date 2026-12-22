@@ -208,16 +208,3 @@ uint64_t net_wire_load_u64(const uint8_t* data)
     }
     return value;
 }
-
-size_t net_wire_utf8_cut(const char* text, size_t length, size_t max)
-{
-    if (length > max)
-    {
-        length = max;
-        while (length > 0 && (static_cast<uint8_t>(text[length]) & 0xC0) == 0x80)
-        {
-            length--;
-        }
-    }
-    return length;
-}
