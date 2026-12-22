@@ -266,25 +266,8 @@ static void step_link(NetPairedLinks* links, NetPairedLink* link, double now)
 
 // --- presence across the internet -------------------------------------------
 
-static void lookup_run(NetClientLookup* lookup)
-{
-    lookup->count = net_address_resolve(lookup->name.c_str(), NET_BEACON_DEFAULT_PORT, lookup->servers);
-    lookup->done.store(true);
-}
-
-static void lookup_join(NetPairedLinks* links)
-{
-    if (links->lookup.thread.joinable())
-    {
-        links->lookup.thread.join();
-    }
-}
-
 // Every NET_LINK_PRESENCE_SECONDS: the beacon asked which paired
 // devices are registered (the answers come with the presence client's polls).
-// Its addresses come from a lookup on a thread of its own, started when the
-// name changed or (a name that didn't resolve) every
-// NET_PAIRED_LINKS_LOOKUP_RETRY_SECONDS.
 static void step_presence(NetPairedLinks* links, double now)
 {
     if (!links->presence_made)
@@ -297,42 +280,7 @@ static void step_presence(NetPairedLinks* links, double now)
         // (A client that never connects reports nothing; the beacon's
         // answers are taken inside the poll.)
     }
-    if (links->lookup.thread.joinable() && links->lookup.done.load())
-    {
-        links->lookup.thread.join();
-        if (links->lookup.name == links->beacon && links->lookup.count > 0)
-        {
-            links->servers_name = links->lookup.name;
-            links->server_count = links->lookup.count;
-            for (uint32_t i = 0; i < links->lookup.count && i < NET_BEACON_MAX_SERVERS; i++)
-            {
-                links->servers[i] = links->lookup.servers[i];
-            }
-            links->presence_next = now;   // ask at once
-        }
-    }
-    if (links->beacon.empty())
-    {
-        links->server_count = 0;
-        links->presence.online.clear();
-        links->presence.presence_answered = false;
-        return;
-    }
-    bool resolved = links->servers_name == links->beacon && links->server_count > 0;
-    if (!resolved && !links->lookup.thread.joinable() && now >= links->lookup_next)
-    {
-        links->lookup_next = now + NET_PAIRED_LINKS_LOOKUP_RETRY_SECONDS;
-        links->lookup.name = links->beacon;
-        links->lookup.count = 0;
-        links->lookup.done.store(false);
-        links->lookup.thread = std::thread(lookup_run, &links->lookup);
-    }
-    if (resolved && now >= links->presence_next)
-    {
-        links->presence_next = now + NET_LINK_PRESENCE_SECONDS;
-        net_client_refresh_trust(&links->presence);
-        net_client_ask_presence(&links->presence, links->servers, links->server_count);
-    }
+    net_client_presence_step(&links->presence, links->beacon.c_str(), now, NET_LINK_PRESENCE_SECONDS);
 }
 
 // --- the thread -------------------------------------------------------------
@@ -413,7 +361,6 @@ void net_paired_links_stop(NetPairedLinks* links)
         link->up = false;
         link->wanted = false;
     }
-    lookup_join(links);
     if (links->presence_made)
     {
         net_client_destroy(&links->presence);
@@ -443,7 +390,6 @@ void net_paired_links_set_beacon(NetPairedLinks* links, const char* beacon)
     if (name != links->beacon)
     {
         links->beacon = name;
-        links->lookup_next = 0.0;
         links->presence.online.clear();
         links->presence.presence_answered = false;
     }

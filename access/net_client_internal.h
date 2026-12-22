@@ -24,7 +24,6 @@ bool net_client_beacon_step(NetClient* client, NetClientEvent* event);
 
 // net_client_meeting.cpp: a beacon by name
 bool net_client_lookup_step(NetClient* client, NetClientEvent* event);
-void net_client_lookup_join(NetClient* client);
 
 // net_client_meeting.cpp: presence
 void net_client_on_presence(NetClient* client, const NetSessionEvent* session_event);

@@ -198,35 +198,7 @@ static void run(NetShareLink* link)
             return;
         }
         double now = net_seconds();
-        if (!link->beacon.empty() && now >= link->presence_next)
-        {
-            link->presence_next = now + NET_SHARE_LINK_PRESENCE_SECONDS;
-            if (link->presence_name != link->beacon)
-            {
-                std::string name = link->beacon;   // looked up without the lock (DNS blocks)
-                link->lock.unlock();
-                NetAddress servers[NET_BEACON_MAX_SERVERS];
-                uint32_t count = net_address_resolve(name.c_str(), NET_BEACON_DEFAULT_PORT, servers);
-                link->lock.lock();
-                if (count > 0)
-                {
-                    // Remembered only when it resolved (review 2026-11-29,
-                    // transport A7): a name remembered with no address stopped
-                    // every later try, and an app that started offline never
-                    // saw ONLINE marks until a restart. A name that fails is
-                    // looked up again at the next presence round, every
-                    // NET_SHARE_LINK_PRESENCE_SECONDS (20 s) and no oftener,
-                    // so a host that stays offline costs one lookup per round.
-                    link->presence_name = name;
-                    link->presence_count = count;
-                    for (uint32_t i = 0; i < count; i++)
-                    {
-                        link->presence_servers[i] = servers[i];
-                    }
-                }
-            }
-            net_client_ask_presence(&link->client, link->presence_servers, link->presence_count);
-        }
+        net_client_presence_step(&link->client, link->beacon.c_str(), now, NET_SHARE_LINK_PRESENCE_SECONDS);
         poll_client(link);
         discover(link, now);
         uint32_t wait = busy(link) ? NET_SHARE_LINK_BUSY_MS : NET_SHARE_LINK_IDLE_MS;

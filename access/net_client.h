@@ -20,14 +20,13 @@
 // ours, so the host can't tie a guest to this device, and a host that kicked
 // us refuses the same key if we come back.
 
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include "net_beacon.h"
+#include "net_beacon_lookup.h"
 #include "net_guest.h"
 #include "net_pairing.h"
 #include "net_signal.h"
@@ -111,18 +110,6 @@ struct NetClientEvent
     bool           timed_out = false;
 };
 
-// A beacon's name looked up on a thread of its own (DNS blocks): for the
-// *_named calls. The thread writes `servers`, `count` and then `done`; the
-// client's owner reads them once `done` (and joins it).
-struct NetClientLookup
-{
-    std::thread       thread;
-    std::atomic<bool> done{false};
-    std::string       name;    // what it looks up (set before the thread starts)
-    NetAddress        servers[NET_BEACON_MAX_SERVERS];
-    uint32_t          count = 0;
-};
-
 // What a *_named call starts once its beacon's addresses are known.
 enum class NetClientNamedGoal : uint8_t
 {
@@ -172,6 +159,11 @@ struct NetClient
     bool           presence_answered = false;   // a beacon answered once (an old one never does: unknown)
     NetAddress     presence_servers[NET_BEACON_MAX_SERVERS];   // the round's beacon: answers count only from it
     uint32_t       presence_server_count = 0;
+    // net_client_presence_step: the beacon's name, its lookup, and when each comes again.
+    std::string    presence_beacon;
+    NetBeaconLookup presence_lookup;
+    double         presence_lookup_next = 0.0;
+    double         presence_next = 0.0;
     bool           welcome_pending = false;   // paired (pair_result ok): `ready` waits for the welcome
     char           code[NET_PAIR_CODE_DIGITS + 1] = {};
     uint8_t        host_key[NET_KEY_SIZE] = {};
@@ -211,7 +203,7 @@ struct NetClient
     uint32_t       forget_count = 0;
     uint8_t        unpair_key[NET_KEY_SIZE] = {};
     // The *_named calls: state `meeting` while `lookup` runs for them.
-    NetClientLookup lookup;
+    NetBeaconLookup lookup;
     bool           named_wanted = false;   // a *_named call waits for the lookup
     std::string    named_beacon;
     NetClientNamedGoal named_goal = NetClientNamedGoal::connect;
@@ -313,6 +305,13 @@ bool net_client_join_guest_named(NetClient* client, const char* beacon, const Ne
 // across the internet): `online` follows as the answers come in (polled with
 // net_client_poll). Any time, connected or not.
 void net_client_ask_presence(NetClient* client, const NetAddress* servers, uint32_t count);
+
+// The same by the beacon's name, called over and over (`now`: net_seconds):
+// looks `beacon` up without waiting, again every
+// NET_CLIENT_PRESENCE_LOOKUP_SECONDS until it resolves, then asks every
+// `every` seconds. Another name, or "" (nobody is asked), forgets what was online.
+constexpr double NET_CLIENT_PRESENCE_LOOKUP_SECONDS = 10.0;
+void net_client_presence_step(NetClient* client, const char* beacon, double now, double every);
 
 // The beacon's signaling (net_signal_url / net_signal_stun); "" = none.
 void net_client_set_signal(NetClient* client, const char* url, const char* stun);

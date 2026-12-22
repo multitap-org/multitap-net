@@ -951,8 +951,7 @@ static void test_stop_in_worker(Fixture* fixture)
 
 // The presence lookup doesn't remember a name that didn't resolve
 // (review 2026-11-29, transport A7): its first round is at once, then it
-// waits NET_SHARE_LINK_PRESENCE_SECONDS; the name stays unset so the next
-// round looks it up again. The final dot keeps a search domain from
+// waits NET_CLIENT_PRESENCE_LOOKUP_SECONDS and looks it up again. The final dot keeps a search domain from
 // completing it (a wildcard one would resolve it). (Fails before the fix when DNS answers within
 // the time given here, as it does offline.)
 static void test_link_presence(Fixture* fixture)
@@ -974,13 +973,14 @@ static void test_link_presence(Fixture* fixture)
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
             presence_link->lock.lock();
-            asked = presence_link->presence_next > 0.0;   // the first round started
+            asked = presence_link->client.presence_lookup_next > 0.0;   // the first lookup started
             presence_link->lock.unlock();
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(1500));
         presence_link->lock.lock();
-        check(asked && presence_link->presence_name.empty() && presence_link->presence_count == 0,
-              "a beacon name that didn't resolve isn't remembered (it is looked up again next round)");
+        check(asked && !net_beacon_lookup_pending(&presence_link->client.presence_lookup) &&
+                  presence_link->client.presence_server_count == 0,
+              "a beacon name that didn't resolve isn't remembered (it is looked up again)");
         presence_link->lock.unlock();
         net_share_link_stop(presence_link);
         delete presence_link;

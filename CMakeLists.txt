@@ -181,6 +181,7 @@ add_library(multitap_net STATIC
     transport/net_link.cpp
     transport/net_session.cpp
     transport/net_beacon.cpp
+    transport/net_beacon_lookup.cpp
     transport/net_signal.cpp
     # Crypto: Noise XX, CPace.
     crypto/net_noise.cpp

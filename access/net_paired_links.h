@@ -76,7 +76,6 @@
 
 constexpr uint32_t NET_PAIRED_LINKS_MAX = 8;              // devices held at once (more are left out)
 constexpr uint32_t NET_PAIRED_LINKS_REMOTE_MAX = 4;       // links through the beacon at once (more are left out)
-constexpr double   NET_PAIRED_LINKS_LOOKUP_RETRY_SECONDS = 10.0;   // a beacon name that didn't resolve
 constexpr uint32_t NET_PAIRED_LINKS_POLL_MS = 20;
 constexpr uint32_t NET_PAIRED_LINKS_EVENTS_MAX = 64;      // net_paired_links_take_events' queue (the oldest go)
 
@@ -137,12 +136,6 @@ struct NetPairedLinks
     NetClient      presence;
     bool           presence_made = false;
     std::string    beacon;           // the name to ask ("" = none)
-    NetClientLookup lookup;          // its addresses, looked up on a thread of its own
-    std::string    servers_name;     // the name `servers` are for
-    NetAddress     servers[NET_BEACON_MAX_SERVERS];
-    uint32_t       server_count = 0;
-    double         lookup_next = 0.0;
-    double         presence_next = 0.0;
 };
 
 // `identity`: ours (copied); `info`: this device (what the hellos say);

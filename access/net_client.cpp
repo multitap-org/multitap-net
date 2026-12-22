@@ -113,7 +113,8 @@ void net_client_forget_secrets(NetClient* client)
 
 void net_client_destroy(NetClient* client)
 {
-    net_client_lookup_join(client);   // a beacon lookup still running (it writes into the client)
+    net_beacon_lookup_abandon(&client->lookup);
+    net_beacon_lookup_abandon(&client->presence_lookup);
     client->named_wanted = false;
     crypto_wipe(client->named_code, sizeof(client->named_code));
     net_client_guest_done(client);
@@ -935,7 +936,8 @@ void net_client_close(NetClient* client)
 {
     if (client->state == NetClientState::meeting)
     {
-        client->named_wanted = false;   // a beacon lookup's result is nobody's now
+        net_beacon_lookup_abandon(&client->lookup);
+        client->named_wanted = false;
         net_beacon_client_stop(&client->beacon);
         net_signal_stop(&client->signal);
         client->via_signal = false;

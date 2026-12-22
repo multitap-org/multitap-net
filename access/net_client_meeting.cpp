@@ -121,30 +121,6 @@ bool net_client_pair_beacon(NetClient* client, const NetAddress* servers, uint32
 
 // --- a beacon by name -------------------------------------------------------
 
-static void lookup_run(NetClientLookup* lookup)
-{
-    lookup->count = net_address_resolve(lookup->name.c_str(), NET_BEACON_DEFAULT_PORT, lookup->servers);
-    lookup->done.store(true);
-}
-
-// Waits for a lookup that is still running (DNS gives up in seconds) and
-// joins it.
-void net_client_lookup_join(NetClient* client)
-{
-    if (client->lookup.thread.joinable())
-    {
-        client->lookup.thread.join();
-    }
-}
-
-static void lookup_start(NetClient* client)
-{
-    client->lookup.name = client->named_beacon;
-    client->lookup.count = 0;
-    client->lookup.done.store(false);
-    client->lookup.thread = std::thread(lookup_run, &client->lookup);
-}
-
 // The call the lookup was for, with the addresses found.
 // (The code is copied by the call: ours is wiped.)
 static bool named_start(NetClient* client, const NetAddress* servers, uint32_t count)
@@ -186,17 +162,7 @@ static bool named_begin(NetClient* client, const char* beacon)
 #if defined(__EMSCRIPTEN__)
     return named_start(client, nullptr, 0);
 #else
-    // A lookup nobody wants any more may still be running (a close, then a
-    // new call): the new one waits for it and looks up again if the name
-    // changed (net_client_lookup_step).
-    if (client->lookup.thread.joinable() && client->lookup.done.load())
-    {
-        client->lookup.thread.join();
-    }
-    if (!client->lookup.thread.joinable())
-    {
-        lookup_start(client);
-    }
+    net_beacon_lookup_start(&client->lookup, beacon);
     client->named_wanted = true;
     client->state = NetClientState::meeting;
     return true;
@@ -205,27 +171,22 @@ static bool named_begin(NetClient* client, const char* beacon)
 
 bool net_client_lookup_step(NetClient* client, NetClientEvent* event)
 {
-    if (!client->lookup.thread.joinable() || !client->lookup.done.load())
+    NetBeaconAddresses found;
+    if (!net_beacon_lookup_take(&client->lookup, &found))
     {
         return false;
     }
-    client->lookup.thread.join();
-    if (!client->named_wanted || client->state != NetClientState::meeting)
-    {
-        client->named_wanted = false;
-        return false;   // nobody waits for it any more (closed meanwhile)
-    }
-    if (client->lookup.name != client->named_beacon)
-    {
-        lookup_start(client);   // it was an older call's: this one's name now
-        return false;
-    }
+    bool wanted = client->named_wanted && client->state == NetClientState::meeting;
     client->named_wanted = false;
+    if (!wanted)
+    {
+        return false;   // nobody waits for it any more
+    }
     client->state = NetClientState::idle;   // the call below starts from idle
-    bool started = named_start(client, client->lookup.servers, client->lookup.count);
+    bool started = named_start(client, found.servers, found.count);
     host_log(LogLevel::info, "Network: %s through %s (%u address(es))%s",
-             client->named_goal == NetClientNamedGoal::pair ? "pairing" : "connecting", client->lookup.name.c_str(),
-             static_cast<unsigned>(client->lookup.count), started ? "" : ": couldn't start");
+             client->named_goal == NetClientNamedGoal::pair ? "pairing" : "connecting", found.name.c_str(),
+             static_cast<unsigned>(found.count), started ? "" : ": couldn't start");
     if (started)
     {
         return false;
@@ -403,6 +364,51 @@ void net_client_ask_presence(NetClient* client, const NetAddress* servers, uint3
         }
         net_beacon_ask_presence(&client->session.host, servers, count, ids, id_count,
                                 client->presence_base + first / BEACON_MAX_IDS);
+    }
+}
+
+void net_client_presence_step(NetClient* client, const char* beacon, double now, double every)
+{
+    if (client->presence_beacon != beacon)
+    {
+        client->presence_beacon = beacon;
+        net_beacon_lookup_abandon(&client->presence_lookup);
+        client->presence_server_count = 0;
+        client->presence_lookup_next = 0.0;
+        client->presence_next = 0.0;
+        client->online.clear();
+        client->presence_answered = false;
+    }
+    if (beacon[0] == '\0')
+    {
+        return;
+    }
+    NetBeaconAddresses found;
+    if (net_beacon_lookup_take(&client->presence_lookup, &found))
+    {
+        client->presence_server_count = found.count;
+        for (uint32_t i = 0; i < found.count; i++)
+        {
+            client->presence_servers[i] = found.servers[i];
+        }
+    }
+    if (client->presence_server_count == 0)
+    {
+        // A name that doesn't resolve is looked up again and never kept as
+        // known (review 2026-11-29, transport A7): an app that starts offline
+        // sees who is online once the network is back.
+        if (!net_beacon_lookup_pending(&client->presence_lookup) && now >= client->presence_lookup_next)
+        {
+            client->presence_lookup_next = now + NET_CLIENT_PRESENCE_LOOKUP_SECONDS;
+            net_beacon_lookup_start(&client->presence_lookup, beacon);
+        }
+        return;
+    }
+    if (now >= client->presence_next)
+    {
+        client->presence_next = now + every;
+        net_client_refresh_trust(client);
+        net_client_ask_presence(client, client->presence_servers, client->presence_server_count);
     }
 }
 
