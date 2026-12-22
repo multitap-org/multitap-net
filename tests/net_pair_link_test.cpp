@@ -3,22 +3,11 @@
 //
 // Exit code 0 = all checks passed. Each failure is printed.
 
-#include <cstdio>
 #include <cstring>
 #include <string>
 
 #include "net_pair_link.h"
-
-static int g_failures = 0;
-
-static void check(bool condition, const char* what)
-{
-    if (!condition)
-    {
-        std::printf("FAIL %s\n", what);
-        g_failures++;
-    }
-}
+#include "test_check.h"
 
 int main()
 {
@@ -46,10 +35,5 @@ int main()
     check(!net_pair_link_parse("", read_key, &beacon), "an empty text is refused");
 
     net_keypair_wipe(&key);
-    if (g_failures == 0)
-    {
-        std::printf("net pair link: all checks passed\n");
-        return 0;
-    }
-    return 1;
+    return test_result("net pair link");
 }

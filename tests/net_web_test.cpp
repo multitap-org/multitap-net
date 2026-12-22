@@ -40,6 +40,7 @@
 #include "net_beacon.h"
 #include "net_client.h"
 #include "net_rtc.h"
+#include "test_check.h"
 
 // The names each side shows (the logs, the other side's trust file).
 #ifdef __EMSCRIPTEN__
@@ -51,17 +52,6 @@ constexpr const char* FIXED_HOST_NAME = "NATIVE HOST";
 constexpr const char* FIXED_CLIENT_NAME = "NATIVE CLIENT";
 constexpr const char* FIXED_DIR_DEFAULT = "net_web";
 #endif
-
-static int g_failures = 0;
-
-static void check(bool condition, const char* what)
-{
-    std::printf("%s %s\n", condition ? "ok  " : "FAIL", what);
-    if (!condition)
-    {
-        g_failures++;
-    }
-}
 
 // A device as these tests describe it: a piccolo (offers everything) or a
 // phone (offers nothing), using everything they could.
@@ -344,7 +334,7 @@ static int run_fixed_host(const char* url, const char* dir)
     }
     net_access_destroy(access);
     delete access;
-    return g_failures == 0 ? 0 : 1;
+    return g_test_failures == 0 ? 0 : 1;
 }
 
 // `wait_close`: after ready, stay until the connection is reported closed
@@ -439,9 +429,5 @@ int main(int argc, char** argv)
         }
     }
     net_shutdown();
-    if (g_failures == 0)
-    {
-        std::printf("net web: all checks passed\n");
-    }
-    return g_failures == 0 ? 0 : 1;
+    return test_result("net web");
 }

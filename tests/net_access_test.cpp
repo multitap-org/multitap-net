@@ -22,17 +22,8 @@
 #include "net_share_link.h"
 #include "net_trust.h"
 #include "host_fs.h"
-
-static int g_failures = 0;
-
-static void check(bool condition, const char* what)
-{
-    if (!condition)
-    {
-        std::printf("FAIL %s\n", what);
-        g_failures++;
-    }
-}
+#include "net_test_info.h"
+#include "test_check.h"
 
 // Pairing codes: nine digits, all of them random (the first three are the
 // beacon slot: always 000 would put every pairing in one room).
@@ -56,16 +47,6 @@ static void test_pair_codes()
     }
     check(valid, "codes are 9 digits");
     check(slots_vary, "the slot digits are random too");
-}
-
-static NetDeviceInfo make_info(const char* name, NetAppKind kind, NetCaps offers, NetCaps uses)
-{
-    NetDeviceInfo info;
-    net_device_info_set_name(&info, name);
-    info.kind = kind;
-    info.offers = offers;
-    info.uses = uses;
-    return info;
 }
 
 // Capabilities: independent bits, the message ranges, their names, the old
@@ -2101,12 +2082,8 @@ int main(int argc, char** argv)
     else
     {
         std::printf("FAIL no scratch folder given (pairing not checked)\n");
-        g_failures++;
+        g_test_failures++;
     }
     net_shutdown();
-    if (g_failures == 0)
-    {
-        std::printf("all net access checks passed\n");
-    }
-    return g_failures == 0 ? 0 : 1;
+    return test_result("net access");
 }

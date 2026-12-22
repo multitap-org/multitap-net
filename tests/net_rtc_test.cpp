@@ -11,17 +11,7 @@
 #include <thread>
 
 #include "net_session.h"
-
-static int g_failures = 0;
-
-static void check(bool condition, const char* what)
-{
-    std::printf("%s %s\n", condition ? "ok  " : "FAIL", what);
-    if (!condition)
-    {
-        g_failures++;
-    }
-}
+#include "test_check.h"
 
 struct RtcLoop
 {
@@ -158,9 +148,5 @@ int main()
     net_session_destroy(&loop->host);
     delete loop;
     net_shutdown();
-    if (g_failures == 0)
-    {
-        std::printf("net rtc: all checks passed\n");
-    }
-    return g_failures == 0 ? 0 : 1;
+    return test_result("net rtc");
 }

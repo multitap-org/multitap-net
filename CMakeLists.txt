@@ -259,7 +259,7 @@ endif()
 option(MULTITAP_WEB_TESTS "Emscripten: build the browser test page for WebRTC" OFF)
 if(EMSCRIPTEN AND MULTITAP_WEB_TESTS AND MULTITAP_HAVE_WEBRTC_JS)
     add_executable(multitap_net_web_test tests/net_web_test.cpp)
-    target_link_libraries(multitap_net_web_test PRIVATE multitap_net)
+    target_link_libraries(multitap_net_web_test PRIVATE host_test multitap_net)
     multitap_set_project_flags(multitap_net_web_test)
     target_link_options(multitap_net_web_test PRIVATE -pthread -sPROXY_TO_PTHREAD -sPTHREAD_POOL_SIZE=2
                         -sEXIT_RUNTIME -sINITIAL_MEMORY=64mb -sSTACK_SIZE=1mb -sDEFAULT_PTHREAD_STACK_SIZE=1mb)
@@ -278,7 +278,7 @@ if(MULTITAP_BUILD_TESTS)
     function(multitap_net_add_test name source pass_text)
         cmake_parse_arguments(PARSE_ARGV 3 TEST "" "FAIL_ALSO" "LINK;ARGS")
         add_executable(${name}_test ${source})
-        target_link_libraries(${name}_test PRIVATE multitap_net ${TEST_LINK})
+        target_link_libraries(${name}_test PRIVATE host_test multitap_net ${TEST_LINK})
         multitap_set_project_flags(${name}_test)
         add_test(NAME ${name} COMMAND ${name}_test ${TEST_ARGS})
         set(fail "${MULTITAP_NET_TEST_FAIL}")
@@ -291,12 +291,12 @@ if(MULTITAP_BUILD_TESTS)
     endfunction()
 
     # Discovery packets, a listener and a client over loopback, IPv6, NetSession.
-    multitap_net_add_test(multitap_net tests/net_test.cpp "all net checks passed"
+    multitap_net_add_test(multitap_net tests/net_test.cpp "net: all checks passed"
                           LINK multitap_dep_enet)
 
     # Pairing codes, capabilities, the paired-devices file, pairing and access
     # end to end over loopback (files in a scratch folder).
-    multitap_net_add_test(multitap_net_access tests/net_access_test.cpp "all net access checks passed"
+    multitap_net_add_test(multitap_net_access tests/net_access_test.cpp "net access: all checks passed"
                           ARGS "${CMAKE_CURRENT_BINARY_DIR}/net_access_test")
 
     # Across the internet through a beacon, end to end over loopback against
@@ -314,7 +314,7 @@ if(MULTITAP_BUILD_TESTS)
         # The native half of the mixed browser test (tests/net_web_test.cpp
         # "host": a libdatachannel host the page meets). Run by hand, not by ctest.
         add_executable(multitap_net_web_host tests/net_web_test.cpp)
-        target_link_libraries(multitap_net_web_host PRIVATE multitap_net)
+        target_link_libraries(multitap_net_web_host PRIVATE host_test multitap_net)
         multitap_set_project_flags(multitap_net_web_host)
     endif()
 
@@ -356,5 +356,5 @@ if(MULTITAP_BUILD_TESTS)
     multitap_net_add_test(multitap_net_speed tests/net_speed_test.cpp "net speed: all checks passed")
 
     # The Noise handshake against the official test vector, then failures.
-    multitap_net_add_test(multitap_net_noise tests/net_noise_test.cpp "all noise checks passed")
+    multitap_net_add_test(multitap_net_noise tests/net_noise_test.cpp "noise: all checks passed")
 endif()

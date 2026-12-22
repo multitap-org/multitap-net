@@ -34,17 +34,7 @@
 #include "net_share_client.h"
 #include "net_share_host.h"
 #include "net_share_link.h"
-
-static int g_failures = 0;
-
-static void check(bool condition, const char* what)
-{
-    if (!condition)
-    {
-        std::printf("FAIL %s\n", what);
-        g_failures++;
-    }
-}
+#include "test_check.h"
 
 static void write_text(const std::string* path, const char* text)
 {
@@ -1639,9 +1629,5 @@ int main(int argc, char** argv)
     test_link_presence(&fixture);
     test_file_manager(&fixture);
 
-    if (g_failures == 0)
-    {
-        std::printf("net share folders: all checks passed\n");
-    }
-    return g_failures == 0 ? 0 : 1;
+    return test_result("net share folders");
 }

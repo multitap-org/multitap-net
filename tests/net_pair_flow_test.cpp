@@ -17,17 +17,7 @@
 
 #include "net_pair_flow.h"
 #include "host_fs.h"
-
-static int g_failures = 0;
-
-static void check(bool condition, const char* what)
-{
-    if (!condition)
-    {
-        std::printf("FAIL %s\n", what);
-        g_failures++;
-    }
-}
+#include "test_check.h"
 
 // --- A fake connection ----------------------------------------------------------
 
@@ -911,12 +901,8 @@ int main(int argc, char** argv)
     else
     {
         std::printf("FAIL no scratch folder given (the real protocol not checked)\n");
-        g_failures++;
+        g_test_failures++;
     }
     net_shutdown();
-    if (g_failures == 0)
-    {
-        std::printf("net pair flow: all checks passed\n");
-    }
-    return g_failures == 0 ? 0 : 1;
+    return test_result("net pair flow");
 }

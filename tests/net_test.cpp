@@ -27,17 +27,7 @@
 #include "net_memory.h"
 #include "net_session.h"
 #include "net_trust.h"
-
-static int g_failures = 0;
-
-static void check(bool condition, const char* what)
-{
-    if (!condition)
-    {
-        std::printf("FAIL %s\n", what);
-        g_failures++;
-    }
-}
+#include "test_check.h"
 
 static void test_discovery_packets()
 {
@@ -860,9 +850,5 @@ int main()
     test_session();
     test_address_limits();
     net_shutdown();
-    if (g_failures == 0)
-    {
-        std::printf("all net checks passed\n");
-    }
-    return g_failures == 0 ? 0 : 1;
+    return test_result("net");
 }

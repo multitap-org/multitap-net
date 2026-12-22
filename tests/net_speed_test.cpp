@@ -4,20 +4,9 @@
 // Exit code 0 = all checks passed. Each failure is printed.
 
 #include <cmath>
-#include <cstdio>
 
 #include "net_speed.h"
-
-static int g_failures = 0;
-
-static void check(bool condition, const char* what)
-{
-    if (!condition)
-    {
-        std::printf("FAIL %s\n", what);
-        g_failures++;
-    }
-}
+#include "test_check.h"
 
 int main()
 {
@@ -116,11 +105,5 @@ int main()
     net_speed_sender_start(&fast, 4, 1, NET_SPEED_MAX_KBPS, 1000, 0.0);
     check(net_speed_sender_due(&fast, 0.5) == NET_SPEED_MAX_BURST, "a burst is capped");
 
-    if (g_failures == 0)
-    {
-        std::printf("net speed: all checks passed\n");
-        return 0;
-    }
-    std::printf("%d check(s) failed\n", g_failures);
-    return 1;
+    return test_result("net speed");
 }

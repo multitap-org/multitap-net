@@ -21,17 +21,7 @@
 #include "net_beacon.h"
 #include "net_client.h"
 #include "net_client_internal.h"   // net_client_on_presence, fed by hand
-
-static int g_failures = 0;
-
-static void check(bool condition, const char* what)
-{
-    std::printf("%s %s\n", condition ? "ok  " : "FAIL", what);
-    if (!condition)
-    {
-        g_failures++;
-    }
-}
+#include "test_check.h"
 
 // A device as these tests describe it: a piccolo (offers everything) or a
 // phone (offers nothing), using everything they could.
@@ -490,9 +480,5 @@ int main(int argc, char** argv)
     test_end_to_end(argv[1]);
     test_never_ourselves(argv[1]);
     net_shutdown();
-    if (g_failures == 0)
-    {
-        std::printf("net beacon: all checks passed\n");
-    }
-    return g_failures == 0 ? 0 : 1;
+    return test_result("net beacon");
 }

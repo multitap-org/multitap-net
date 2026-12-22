@@ -15,17 +15,7 @@
 #include "net_pairing.h"
 #include "net_share.h"
 #include "net_share_client.h"
-
-static int g_failures = 0;
-
-static void check(bool condition, const char* what)
-{
-    if (!condition)
-    {
-        std::printf("FAIL %s\n", what);
-        g_failures++;
-    }
-}
+#include "test_check.h"
 
 static void test_types()
 {
@@ -35,7 +25,7 @@ static void test_types()
         if (net_message_required_cap(static_cast<uint8_t>(type)) != NET_CAP_SHARE)
         {
             std::printf("FAIL share type %u doesn't need SHARE\n", type);
-            g_failures++;
+            g_test_failures++;
         }
     }
 }
@@ -51,18 +41,18 @@ static void test_why()
     if (size == 0 || !net_share_read_why(out, size, &id, &reason) || id != 41 || reason != NetShareReason::protocol)
     {
         std::printf("FAIL why reads back\n");
-        g_failures++;
+        g_test_failures++;
     }
     if (!net_share_is_message(out[0]) || net_share_channel(out[0]) != NetChannel::control)
     {
         std::printf("FAIL why is a share message, on control\n");
-        g_failures++;
+        g_test_failures++;
     }
     out[size - 1] = 250;   // a newer build's reason
     if (!net_share_read_why(out, size, &id, &reason) || reason != NetShareReason::other)
     {
         std::printf("FAIL a reason this build doesn't know reads as other\n");
-        g_failures++;
+        g_test_failures++;
     }
     // An older build's result (id | status, nothing after it) still reads.
     const uint8_t old_result[] = {static_cast<uint8_t>(NetShareMessage::result), 7, 0, 0, 0,
@@ -72,7 +62,7 @@ static void test_why()
         status != NetShareStatus::failed)
     {
         std::printf("FAIL an older build's result reads\n");
-        g_failures++;
+        g_test_failures++;
     }
 }
 
@@ -355,9 +345,5 @@ int main()
     test_chunks();
     test_list_pages();
     test_file_manager();
-    if (g_failures == 0)
-    {
-        std::printf("net share: all checks passed\n");
-    }
-    return g_failures == 0 ? 0 : 1;
+    return test_result("net share");
 }

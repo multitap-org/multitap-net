@@ -28,27 +28,8 @@
 #include "net_client.h"
 #include "net_paired_links.h"
 #include "net_trust.h"
-
-static int g_failures = 0;
-
-static void check(bool condition, const char* what)
-{
-    if (!condition)
-    {
-        std::printf("FAIL %s\n", what);
-        g_failures++;
-    }
-}
-
-static NetDeviceInfo make_info(const char* name, NetAppKind kind, NetCaps offers, NetCaps uses)
-{
-    NetDeviceInfo info;
-    net_device_info_set_name(&info, name);
-    info.kind = kind;
-    info.offers = offers;
-    info.uses = uses;
-    return info;
-}
+#include "net_test_info.h"
+#include "test_check.h"
 
 // One phone: a feature connection (`session`) and its paired link (`link`),
 // both NetClients with the phone's key, and what each reported.
@@ -981,12 +962,8 @@ int main(int argc, char** argv)
     else
     {
         std::printf("FAIL no scratch folder given\n");
-        g_failures++;
+        g_test_failures++;
     }
     net_shutdown();
-    if (g_failures == 0)
-    {
-        std::printf("net light link: all checks passed\n");
-    }
-    return g_failures == 0 ? 0 : 1;
+    return test_result("net light link");
 }

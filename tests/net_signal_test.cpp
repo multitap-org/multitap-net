@@ -29,19 +29,9 @@
 #include "net_paired_links.h"
 #include "net_session.h"
 #include "net_signal.h"
+#include "test_check.h"
 
 extern char** environ;
-
-static int g_failures = 0;
-
-static void check(bool condition, const char* what)
-{
-    std::printf("%s %s\n", condition ? "ok  " : "FAIL", what);
-    if (!condition)
-    {
-        g_failures++;
-    }
-}
 
 // A device as these tests describe it: a piccolo (offers everything) or a
 // phone (offers nothing), using everything they could.
@@ -658,9 +648,5 @@ int main(int argc, char** argv)
     kill(beacon, SIGTERM);
     int status = 0;
     waitpid(beacon, &status, 0);
-    if (g_failures == 0)
-    {
-        std::printf("net signal: all checks passed\n");
-    }
-    return g_failures == 0 ? 0 : 1;
+    return test_result("net signal");
 }

@@ -27,17 +27,7 @@
 #include "net_share_client.h"
 #include "net_share_engine.h"
 #include "net_share_folders.h"
-
-static int g_failures = 0;
-
-static void check(bool condition, const char* what)
-{
-    if (!condition)
-    {
-        std::printf("FAIL %s\n", what);
-        g_failures++;
-    }
-}
+#include "test_check.h"
 
 // What travels from one side to the other, in order (a reliable channel).
 struct Wire
@@ -570,9 +560,5 @@ int main(int argc, char** argv)
 
     net_share_engine_stop(&sender);
     net_share_engine_stop(&receiver);
-    if (g_failures == 0)
-    {
-        std::printf("net share engine: all checks passed\n");
-    }
-    return g_failures == 0 ? 0 : 1;
+    return test_result("net share engine");
 }

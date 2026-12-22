@@ -10,17 +10,7 @@
 
 #include "net_access.h"
 #include "net_guest.h"
-
-static int g_failures = 0;
-
-static void check(bool condition, const char* what)
-{
-    std::printf("%s %s\n", condition ? "ok  " : "FAIL", what);
-    if (!condition)
-    {
-        g_failures++;
-    }
-}
+#include "test_check.h"
 
 static std::string hex(const uint8_t* data, size_t size)
 {
@@ -294,9 +284,5 @@ int main()
     test_titles();
     test_card();
     test_may_send();
-    if (g_failures == 0)
-    {
-        std::printf("net guest: all checks passed\n");
-    }
-    return g_failures == 0 ? 0 : 1;
+    return test_result("net guest");
 }
