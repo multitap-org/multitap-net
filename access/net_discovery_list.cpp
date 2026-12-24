@@ -5,11 +5,6 @@
 
 #include <cstring>
 
-static bool same_address(const NetAddress* a, const NetAddress* b)
-{
-    return a->port == b->port && std::memcmp(a->ip, b->ip, sizeof(a->ip)) == 0;
-}
-
 void net_discovery_list_set_own_key(NetDiscoveryList* list, const uint8_t* public_key)
 {
     std::memcpy(list->own_key_id, public_key, NET_DISCOVERY_KEY_ID_SIZE);
@@ -64,6 +59,7 @@ bool net_discovery_list_take(NetDiscoveryList* list, const NetEvent* event, doub
     slot->offers_known = event->discovered.version >= 2;
     slot->signed_build = event->discovered.signed_build;
     slot->seen_at = now;
+    list->revision++;
     return true;
 }
 
@@ -81,7 +77,11 @@ void net_discovery_list_expire(NetDiscoveryList* list, double now)
             kept++;
         }
     }
-    list->count = kept;
+    if (kept != list->count)
+    {
+        list->count = kept;
+        list->revision++;
+    }
 }
 
 bool net_discovery_list_update(NetDiscoveryList* list, NetHost* discovery, double now)
@@ -107,7 +107,12 @@ void net_discovery_list_mark_paired(NetDiscoveryList* list, const NetTrust* trus
     for (uint32_t i = 0; i < list->count; i++)
     {
         NetFoundDevice* found = &list->found[i];
-        found->paired = found->key_id_known && net_trust_has_key_id(trust, found->key_id);
+        bool paired = found->key_id_known && net_trust_has_key_id(trust, found->key_id);
+        if (paired != found->paired)
+        {
+            found->paired = paired;
+            list->revision++;
+        }
     }
 }
 
@@ -115,7 +120,7 @@ int32_t net_discovery_list_find_address(const NetDiscoveryList* list, const NetA
 {
     for (uint32_t i = 0; i < list->count; i++)
     {
-        if (same_address(&list->found[i].address, address))
+        if (net_address_equal(list->found[i].address, *address))
         {
             return static_cast<int32_t>(i);
         }

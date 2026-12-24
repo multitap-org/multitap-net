@@ -7,7 +7,7 @@
 // libstdc++ assertion aborts, in Release the error is ignored and the write
 // goes in without the lock. This gives libdatachannel a std::shared_mutex on
 // an SRWLOCK, Windows' own reader / writer lock. Drop it once winpthreads (or
-// libdatachannel) is fixed: notes in piccolo-agents, notes/multitap-net.
+// libdatachannel) is fixed.
 
 #pragma once
 

@@ -4,21 +4,6 @@
 
 #include "net_wire.h"
 
-
-// The message's type byte and id.
-static NetReader reader_begin(const uint8_t* data, size_t size, NetContentMessage type, uint32_t* id)
-{
-    NetReader reader;
-    reader.data = data;
-    reader.size = size;
-    if (net_wire_get_u8(&reader) != static_cast<uint8_t>(type))
-    {
-        reader.ok = false;
-    }
-    *id = net_wire_get_u32(&reader);
-    return reader;
-}
-
 static bool read_status(NetReader* reader, NetContentStatus* status)
 {
     uint8_t value = net_wire_get_u8(reader);
@@ -37,26 +22,23 @@ static bool read_status(NetReader* reader, NetContentStatus* status)
 
 size_t net_content_write_cores_request(uint8_t* out, size_t capacity, uint32_t id, uint32_t start)
 {
-    NetWriter writer = {out, capacity, 0, true};
-    net_wire_put_u8(&writer, static_cast<uint8_t>(NetContentMessage::cores_request));
-    net_wire_put_u32(&writer, id);
+    NetWriter writer = net_wire_writer_begin(out, capacity, static_cast<uint8_t>(NetContentMessage::cores_request), id);
     net_wire_put_u32(&writer, start);
-    return writer.ok ? writer.size : 0;
+    return net_wire_writer_end(&writer);
 }
 
 bool net_content_read_cores_request(const uint8_t* data, size_t size, uint32_t* id, uint32_t* start)
 {
-    NetReader reader = reader_begin(data, size, NetContentMessage::cores_request, id);
+    NetReader reader = net_wire_reader_begin(data, size, static_cast<uint8_t>(NetContentMessage::cores_request), id);
     *start = net_wire_get_u32(&reader);
     return net_wire_done(&reader);
 }
 
-// A paged result's header; `count_at` is where the count goes once known.
-static void put_page_header(NetWriter* writer, NetContentMessage type, uint32_t id, NetContentStatus status,
-                            uint32_t start, uint32_t total, size_t* count_at)
+// The rest of a paged result's header; `count_at` is where the count goes
+// once known.
+static void put_page_header(NetWriter* writer, NetContentStatus status, uint32_t start, uint32_t total,
+                            size_t* count_at)
 {
-    net_wire_put_u8(writer, static_cast<uint8_t>(type));
-    net_wire_put_u32(writer, id);
     net_wire_put_u8(writer, static_cast<uint8_t>(status));
     net_wire_put_u32(writer, start);
     net_wire_put_u32(writer, total);
@@ -84,9 +66,9 @@ size_t net_content_write_cores_result(uint8_t* out, size_t capacity, uint32_t id
 {
     bool ok = status == NetContentStatus::ok;
     uint32_t total = ok ? static_cast<uint32_t>(cores->size()) : 0;
-    NetWriter writer = {out, capacity, 0, true};
+    NetWriter writer = net_wire_writer_begin(out, capacity, static_cast<uint8_t>(NetContentMessage::cores_result), id);
     size_t count_at = 0;
-    put_page_header(&writer, NetContentMessage::cores_result, id, status, start, total, &count_at);
+    put_page_header(&writer, status, start, total, &count_at);
     if (!writer.ok)
     {
         return 0;
@@ -114,7 +96,7 @@ bool net_content_read_cores_result(const uint8_t* data, size_t size, uint32_t* i
                                    uint32_t* start, uint32_t* total, std::vector<NetContentCore>* cores)
 {
     cores->clear();
-    NetReader reader = reader_begin(data, size, NetContentMessage::cores_result, id);
+    NetReader reader = net_wire_reader_begin(data, size, static_cast<uint8_t>(NetContentMessage::cores_result), id);
     read_status(&reader, status);
     *start = net_wire_get_u32(&reader);
     *total = net_wire_get_u32(&reader);
@@ -134,17 +116,15 @@ bool net_content_read_cores_result(const uint8_t* data, size_t size, uint32_t* i
 
 size_t net_content_write_list_request(uint8_t* out, size_t capacity, uint32_t id, uint32_t start, const char* path)
 {
-    NetWriter writer = {out, capacity, 0, true};
-    net_wire_put_u8(&writer, static_cast<uint8_t>(NetContentMessage::list_request));
-    net_wire_put_u32(&writer, id);
+    NetWriter writer = net_wire_writer_begin(out, capacity, static_cast<uint8_t>(NetContentMessage::list_request), id);
     net_wire_put_u32(&writer, start);
     net_wire_put_text(&writer, path, std::strlen(path));
-    return writer.ok ? writer.size : 0;
+    return net_wire_writer_end(&writer);
 }
 
 bool net_content_read_list_request(const uint8_t* data, size_t size, uint32_t* id, uint32_t* start, std::string* path)
 {
-    NetReader reader = reader_begin(data, size, NetContentMessage::list_request, id);
+    NetReader reader = net_wire_reader_begin(data, size, static_cast<uint8_t>(NetContentMessage::list_request), id);
     *start = net_wire_get_u32(&reader);
     net_wire_get_text(&reader, path);
     return net_wire_done(&reader);
@@ -155,9 +135,9 @@ size_t net_content_write_list_result(uint8_t* out, size_t capacity, uint32_t id,
 {
     bool ok = status == NetContentStatus::ok;
     uint32_t total = ok ? static_cast<uint32_t>(entries->size()) : 0;
-    NetWriter writer = {out, capacity, 0, true};
+    NetWriter writer = net_wire_writer_begin(out, capacity, static_cast<uint8_t>(NetContentMessage::list_result), id);
     size_t count_at = 0;
-    put_page_header(&writer, NetContentMessage::list_result, id, status, start, total, &count_at);
+    put_page_header(&writer, status, start, total, &count_at);
     if (!writer.ok)
     {
         return 0;
@@ -186,7 +166,7 @@ bool net_content_read_list_result(const uint8_t* data, size_t size, uint32_t* id
                                   uint32_t* start, uint32_t* total, std::vector<NetContentEntry>* entries)
 {
     entries->clear();
-    NetReader reader = reader_begin(data, size, NetContentMessage::list_result, id);
+    NetReader reader = net_wire_reader_begin(data, size, static_cast<uint8_t>(NetContentMessage::list_result), id);
     read_status(&reader, status);
     *start = net_wire_get_u32(&reader);
     *total = net_wire_get_u32(&reader);
@@ -211,18 +191,16 @@ bool net_content_read_list_result(const uint8_t* data, size_t size, uint32_t* id
 size_t net_content_write_load_request(uint8_t* out, size_t capacity, uint32_t id, const char* core_file,
                                       const char* path)
 {
-    NetWriter writer = {out, capacity, 0, true};
-    net_wire_put_u8(&writer, static_cast<uint8_t>(NetContentMessage::load_request));
-    net_wire_put_u32(&writer, id);
+    NetWriter writer = net_wire_writer_begin(out, capacity, static_cast<uint8_t>(NetContentMessage::load_request), id);
     net_wire_put_text(&writer, core_file, std::strlen(core_file));
     net_wire_put_text(&writer, path, std::strlen(path));
-    return writer.ok ? writer.size : 0;
+    return net_wire_writer_end(&writer);
 }
 
 bool net_content_read_load_request(const uint8_t* data, size_t size, uint32_t* id, std::string* core_file,
                                    std::string* path)
 {
-    NetReader reader = reader_begin(data, size, NetContentMessage::load_request, id);
+    NetReader reader = net_wire_reader_begin(data, size, static_cast<uint8_t>(NetContentMessage::load_request), id);
     net_wire_get_text(&reader, core_file);
     net_wire_get_text(&reader, path);
     return net_wire_done(&reader);
@@ -230,16 +208,14 @@ bool net_content_read_load_request(const uint8_t* data, size_t size, uint32_t* i
 
 size_t net_content_write_load_result(uint8_t* out, size_t capacity, uint32_t id, NetContentStatus status)
 {
-    NetWriter writer = {out, capacity, 0, true};
-    net_wire_put_u8(&writer, static_cast<uint8_t>(NetContentMessage::load_result));
-    net_wire_put_u32(&writer, id);
+    NetWriter writer = net_wire_writer_begin(out, capacity, static_cast<uint8_t>(NetContentMessage::load_result), id);
     net_wire_put_u8(&writer, static_cast<uint8_t>(status));
-    return writer.ok ? writer.size : 0;
+    return net_wire_writer_end(&writer);
 }
 
 bool net_content_read_load_result(const uint8_t* data, size_t size, uint32_t* id, NetContentStatus* status)
 {
-    NetReader reader = reader_begin(data, size, NetContentMessage::load_result, id);
+    NetReader reader = net_wire_reader_begin(data, size, static_cast<uint8_t>(NetContentMessage::load_result), id);
     read_status(&reader, status);
     return net_wire_done(&reader);
 }
@@ -253,7 +229,7 @@ size_t net_content_write_game_state(uint8_t* out, size_t capacity, const NetGame
     net_wire_put_text(&writer, state->core_name.c_str(), state->core_name.size());
     net_wire_put_text(&writer, state->core_version.c_str(), state->core_version.size());
     net_wire_put_text(&writer, state->game.c_str(), state->game.size());
-    return writer.ok ? writer.size : 0;
+    return net_wire_writer_end(&writer);
 }
 
 bool net_content_read_game_state(const uint8_t* data, size_t size, NetGameState* state)

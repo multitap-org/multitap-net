@@ -1,6 +1,6 @@
 #pragma once
 
-// Guest links (design-notes, "Guest links", Andrés 2026-11-22): a piccolo
+// Guest links (Andrés, 2026-11-22): a piccolo
 // streaming a game makes a link anyone can open to join it at once, with no
 // pairing and nothing saved on either side. As pure functions: the link, what
 // both sides derive from it, the messages that prove it, the card's body.

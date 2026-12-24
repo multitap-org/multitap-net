@@ -21,10 +21,9 @@
 //   port = 25601              written only when known)
 //   beacon = beacon.example   the beacon we last reached it through (only when known;
 //                             missing = the app's own beacon setting)
-// address, port and beacon (review n17: piccoletto kept them in its own
-// hosts.cfg, piccolo had none) are only read by builds from 2026-11-30 on;
-// older builds load such a file fine (unknown keys are skipped) but drop the
-// three when they save it.
+// address, port and beacon (piccoletto kept them in its own hosts.cfg, piccolo
+// had none) are only read by builds from 2026-11-30 on; older builds load such
+// a file fine (unknown keys are skipped) but drop the three when they save it.
 // Older lists migrate on load: "access = <level>" (the ladder before
 // 2026-11-25) becomes the set of capabilities that level covered, and
 // "own = true" (before access existed) becomes every capability.
@@ -75,8 +74,7 @@ constexpr uint32_t NET_APP_KIND_COUNT = 3;
 const char* net_app_kind_name(NetAppKind kind);   // "piccolo", "piccoletto", "piccolino"
 bool net_app_kind_parse(const char* name, NetAppKind* kind);
 
-// What a kind of device offers and uses (docs/pairing.md, "by its library
-// kind"): a device's own word is only known while it's connected, so lists
+// What a kind of device offers and uses: a device's own word is only known while it's connected, so lists
 // and the hello show what its kind serves and can use. piccolo offers
 // everything and uses FILE TRANSFER and SETTINGS; piccoletto offers nothing
 // and uses GAMEPAD, REMOTE PLAY and SETTINGS; piccolino offers FILE TRANSFER
@@ -210,4 +208,4 @@ bool net_open_identity(const char* settings_dir, NetKeypair* identity, std::stri
 // to make one, in one call that reads the key file once. `devices_path` is
 // set, and the old hosts list merged, only when the result is loaded or
 // created.
-NetIdentityLoad net_open_identity_load(const char* settings_dir, NetKeypair* identity, std::string* devices_path);
+NetIdentityLoad net_identity_open(const char* settings_dir, NetKeypair* identity, std::string* devices_path);

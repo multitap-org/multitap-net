@@ -1,8 +1,20 @@
 #pragma once
 
-// Every connection timer of multitap-net, in one place (Andrés, 2026-12-17:
+// The timers of paired links and of sessions, in one place (Andrés, 2026-12-17:
 // "ping cada 150 ms ... reconectando ... 60 s"). The modules that use them
 // say how (net_paired_links.h, net_access.h, net_client.h, net_host.h).
+//
+// The rest are with what they time:
+//   - the LAN list, how often it asks and forgets: net_discovery_list.h;
+//   - meeting through the beacon and punching: net_beacon.h; its signaling:
+//     net_signal.h; WebRTC coming up, its pings and goodbye: net_rtc.h, net_host.h;
+//   - the handshake, connections per address: net_session.h;
+//   - a pairing step, a request, a shown code: net_access.h, net_pairing.h;
+//   - NetClient's presence, its beacon looked up again: net_client.h;
+//   - the share link's waits between polls and its presence round (slower than
+//     the paired links' one below): net_share_link.h; a copy with nothing
+//     moving, a request with no answer: net_share_engine.h, net_share_client.h;
+//   - the paired links' thread: net_paired_links.h.
 //
 // Paired links (net_paired_links.h: a light keepalive per paired host),
 // both ends (net_host_peer_set_timeout):

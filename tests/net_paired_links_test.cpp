@@ -1,9 +1,9 @@
-// Light paired links (net_access.h, net_paired_links.h; Andrés, 2026-12-17):
+// Paired links (net_access.h, net_paired_links.h; Andrés, 2026-12-17):
 // a link (link_hello) takes none of the host's 8 session places, is invisible
 // to the host's frontend (no event, not authorized, nothing sent to it), is
 // one per device, still hears grant changes and FORGET, stays up beside a
 // real session, and tells both ends within about a second that the other one
-// went silent. The review of 2026-12-17: a full host says so (`full`: SESSION
+// went silent. A full host says so (`full`: SESSION
 // FULL for a session); a link refused or closed on purpose waits longer at
 // each try; a slot let go has its client destroyed, and links hold no more
 // WebRTC instances than NET_PAIRED_LINKS_REMOTE_MAX.
@@ -544,7 +544,7 @@ static void test_phone_silent(const char* folder)
     light_destroy(loop);
 }
 
-// Review 2026-12-17 (2), 1: a session closed while it's silent (the phone
+// A session closed while it's silent (the phone
 // leaves a mode in its hold) is let go within NET_HOST_CLOSE_GRACE_MS, not
 // at the hold's end: a new connection never waits on it.
 static void test_close_while_silent(const char* folder)
@@ -576,7 +576,7 @@ static void test_close_while_silent(const char* folder)
     light_destroy(loop);
 }
 
-// Review 2026-12-17 (2), 2: the same device comes back (a new connection,
+// The same device comes back (a new connection,
 // its older session silent and still held on the host): the older one is
 // closed at once, the new one takes its place (`replaced`), never a second
 // place, and no `closed` comes for the older one.
@@ -631,7 +631,7 @@ static void test_device_back(const char* folder)
     light_destroy(loop);
 }
 
-// Review 2026-12-17 (2), 3: silence counts any datagram, not only acks.
+// Silence counts any datagram, not only acks.
 // One way only (the phone sends its pads and never reads: what the host
 // sends is lost, its pings never acked): the host keeps hearing it.
 static void test_one_way(const char* folder)
@@ -734,7 +734,7 @@ static void test_hold_ends(const char* folder)
     light_destroy(quiet);
 }
 
-// Review 2026-12-17, 1 and 2: a link refused (links full) is told so and
+// A link refused (links full) is told so and
 // waits longer at each try.
 static void test_refusals(const char* folder)
 {
@@ -822,7 +822,7 @@ static uint32_t rtc_count(NetPairedLinks* links)
     return count;
 }
 
-// Review 2026-12-17, 3: slots let go have their clients destroyed, a new
+// Slots let go have their clients destroyed, a new
 // device takes a slot whose client is still there, and links never hold more
 // WebRTC instances than NET_PAIRED_LINKS_REMOTE_MAX (a browser has 8 in all).
 static void test_slots(const char* folder)
@@ -965,5 +965,5 @@ int main(int argc, char** argv)
         g_test_failures++;
     }
     net_shutdown();
-    return test_result("net light link");
+    return test_result("net paired links");
 }

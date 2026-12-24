@@ -25,29 +25,24 @@
 #include "net_share_client.h"
 #include "net_share_folders.h"
 
-// The LAN list is net_discovery_list.h's (review n10); these names stay for
-// the apps until they move over.
-constexpr uint32_t NET_SHARE_LINK_FOUND_MAX = NET_DISCOVERY_LIST_MAX;
-constexpr double   NET_SHARE_LINK_DISCOVERY_SECONDS = NET_DISCOVERY_LIST_ASK_SECONDS;   // how often the LAN is asked
-constexpr double   NET_SHARE_LINK_FOUND_SECONDS = NET_DISCOVERY_LIST_GONE_SECONDS;      // a piccolo not heard from for this long is gone
 constexpr double   NET_SHARE_LINK_PRESENCE_SECONDS = 20.0;   // how often the paired hosts are asked if they are online
 constexpr uint32_t NET_SHARE_LINK_EVENTS_MAX = 16;   // net_share_link_take_events' queue (a pairing try makes a handful)
 
-// How long the link's thread waits between polls (review 2026-11-29,
-// transport A19: it polled every millisecond, 1000 lock rounds a second, even
-// with nothing to do). It waits on the connection's socket, so whatever
-// arrives wakes it at once; these are the longest waits. Measured over
-// loopback (2026-12-01, a 256 MiB FILE TRANSFER each way, Orange Pi 5 Plus,
-// release build): a fixed 2 / 5 / 10 ms sleep cut a copy to about 78 / 50 /
-// 30 % of 1 ms's, so a copy keeps 1 ms; waiting on the socket made copies
-// faster (get 22 -> 31 MB/s, put 24 -> 37 MB/s: the host's progress and
-// acks wake the thread at once), and idle costs 0.3 % of a core instead of
-// 2.1 %. A click (connect, list, copy) waits at most NET_SHARE_LINK_IDLE_MS
-// to be sent. WebRTC connections don't wake it: theirs is the 1 ms of a copy.
+// How long the link's thread waits between polls (it polled every millisecond,
+// 1000 lock rounds a second, even with nothing to do). It waits on the
+// connection's socket, so whatever arrives wakes it at once; these are the
+// longest waits. Measured over loopback (2026-12-01, a 256 MiB FILE TRANSFER
+// each way, Orange Pi 5 Plus, release build): a fixed 2 / 5 / 10 ms sleep cut a
+// copy to about 78 / 50 / 30 % of 1 ms's, so a copy keeps 1 ms; waiting on the
+// socket made copies faster (get 22 -> 31 MB/s, put 24 -> 37 MB/s: the host's
+// progress and acks wake the thread at once), and idle costs 0.3 % of a core
+// instead of 2.1 %. A click (connect, list, copy) waits at most
+// NET_SHARE_LINK_IDLE_MS to be sent. WebRTC connections don't wake it: theirs
+// is the 1 ms of a copy.
 constexpr uint32_t NET_SHARE_LINK_BUSY_MS = 1;    // a copy runs or waits in the queue, a request is out
 constexpr uint32_t NET_SHARE_LINK_IDLE_MS = 20;   // nothing to do but listen
 
-using NetShareLinkFound = NetFoundDevice;
+struct NetShareLink;
 
 enum class NetShareLinkState : uint8_t
 {
@@ -57,21 +52,24 @@ enum class NetShareLinkState : uint8_t
     ready,        // connected: `caps` says what we may use there
 };
 
-// What the frontend shows (a copy, taken under the lock).
+// What the frontend shows (a copy, taken under the lock). Kept by its owner
+// from one call to the next: the lists (`found` and the `paired` ones) are
+// copied only when they changed since, not on every frame. So nobody edits
+// them, and one status goes with one link.
 struct NetShareLinkStatus
 {
+    const NetShareLink* lists_of = nullptr;   // where the lists came from, and at which revision
+    uint32_t            lists_revision = 0;   // (net_share_link_status's own)
     NetShareLinkState state = NetShareLinkState::off;
     // Why the last try (or connection) ended: not_paired too when the host
     // unpaired us while connected (it stays after the connection closes).
     NetClientRefusal  refusal = NetClientRefusal::none;
     NetCaps           caps = 0;            // ready: what the host lets us use there
     std::string       host_name;           // ready, or code_needed: the host's name
-    NetAppKind     host_kind = NetAppKind::piccolo;
-    NetCaps           host_uses = 0;
-    bool              host_signed = false;
+    NetAppKind        host_kind = NetAppKind::piccolo;   // what the host is, once it said
     bool              code_needed = false; // pairing: show TYPE THE CODE SHOWN ON <host_name> and take the code
     bool              code_retry = false;  // code_needed: the last one was wrong
-    std::vector<NetShareLinkFound> found;   // devices on the LAN, in the order they first answered
+    std::vector<NetFoundDevice> found;      // devices on the LAN, in the order they first answered
     std::vector<std::string> paired;        // the devices we paired with (net_share_link_connect_paired's index)
     std::vector<NetTrustedDevice> paired_devices;   // the same, whole records (both directions)
     bool              trust_readable = true;  // the paired-devices file read (false: `paired` may be missing some; it is not saved over)
@@ -80,7 +78,6 @@ struct NetShareLinkStatus
     std::vector<uint8_t>     paired_online; // per `paired`: on the beacon now (1) or not (0); empty = unknown
     bool              newly_paired = false;   // ready: paired on this connection (the DONE screen's ticks follow)
     int32_t           device = -1;            // ready: the host's index in `paired`
-    uint8_t           host_key[NET_KEY_SIZE] = {};   // ready: the host's key
 };
 
 struct NetShareLink
@@ -137,10 +134,9 @@ void net_share_link_stop(NetShareLink* link);
 // so this needs no lock.
 bool net_share_link_started(const NetShareLink* link);
 
-// This device's name changed (SETTINGS > NETWORK > NAME; review b1: the link
-// kept the name of its first start): the other devices see it from the next
-// connection (net_client_set_name). Nothing while the link is stopped: the
-// next start takes the name from its `info`.
+// This device's name changed (SETTINGS > NETWORK > NAME): the other devices see
+// it from the next connection (net_client_set_name). Nothing while the link is
+// stopped: the next start takes the name from its `info`.
 void net_share_link_set_name(NetShareLink* link, const char* name);
 
 // Our shared folders: where gets land and what puts send.
@@ -169,7 +165,7 @@ void net_share_link_disconnect(NetShareLink* link);
 // into `events`, in order): code_needed, ready, caps, refused and closed, with the
 // host, its key and the refusal as the client gave them (`data` is never
 // set). So a frontend learns how a try ended from the event, not by polling
-// `state` (a refusal within one frame was missed that way: review u33). Only
+// `state` (a refusal within one frame was missed that way). Only
 // the connection asked for by the last connect (net_share_link_connect,
 // _connect_paired, _pair_beacon): each connect clears what's left, and the
 // end of a connection we closed ourselves (a new connect, disconnect) is not
@@ -179,14 +175,13 @@ void net_share_link_take_events(NetShareLink* link, std::vector<NetClientEvent>*
 // DONE screen's ticks right after pairing, or later (net_client_set_grants:
 // saved, and told if we're connected to it).
 bool net_share_link_set_grants(NetShareLink* link, uint32_t device, NetCaps grants);
-// Forgets the host at `device` (the status' `paired` index): net_client_unpair
-// (told if we're connected to it now, else only here). Saved at once.
-bool net_share_link_forget_host(NetShareLink* link, uint32_t device);
-// The same, telling the host whenever it can (review n15): connected, told
-// now; answering on the LAN (the discovery list, by key), the link connects
-// there to tell it (net_client_unpair_when_reachable); else only here.
+// Forgets the host at `device` (the status' `paired` index), saved at once,
+// telling it whenever it can: connected, told now; answering on the LAN (the
+// discovery list, by key), the link connects there to tell it
+// (net_client_unpair_when_reachable); else only here.
 bool net_share_link_forget_host_reachable(NetShareLink* link, uint32_t device);
 
+// Cheap enough for every frame while a window shows it (NetShareLinkStatus).
 void net_share_link_status(NetShareLink* link, NetShareLinkStatus* status);
 
 // net_share_client.h's calls, under the link's lock.

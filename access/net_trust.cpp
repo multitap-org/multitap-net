@@ -310,9 +310,8 @@ static std::string clean_name(const char* name)
 static std::string today()
 {
     std::time_t now = std::time(nullptr);
-    // The reentrant forms (review 2026-11-29, access A11): this runs on the
-    // NetService and client threads, and std::localtime shares one buffer
-    // with every other caller in the process.
+    // The reentrant forms: this runs on the NetService and client threads, and
+    // std::localtime shares one buffer with every other caller in the process.
     std::tm local = {};
 #if defined(_WIN32)
     bool ok = localtime_s(&local, &now) == 0;
@@ -457,37 +456,6 @@ void net_trust_remove(NetTrust* trust, uint32_t index)
 
 static constexpr const char* DEVICE_PREFIX = "device:";
 
-// An IP address as net_address_to_text writes it (digits, hex, '.', ':',
-// '[', ']', '%' and an interface name after it), not a host name.
-static bool address_is_literal(const char* text)
-{
-    bool after_scope = false;
-    bool has_colon_or_dot = false;
-    for (const char* at = text; *at != '\0'; at++)
-    {
-        char c = *at;
-        if (c == '%')
-        {
-            after_scope = true;
-            continue;
-        }
-        if (after_scope)
-        {
-            continue;   // fe80::1%wlan0
-        }
-        bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-        if (c == '.' || c == ':')
-        {
-            has_colon_or_dot = true;
-        }
-        else if (!hex && c != '[' && c != ']')
-        {
-            return false;
-        }
-    }
-    return has_colon_or_dot;
-}
-
 // One file's devices, appended to `devices` (no duplicates check: callers do that).
 static bool load_devices(const char* path, std::vector<NetTrustedDevice>* devices)
 {
@@ -556,8 +524,9 @@ static bool load_devices(const char* path, std::vector<NetTrustedDevice>* device
         {
             long number = std::strtol(port, nullptr, 10);
             NetAddress parsed;
-            // A literal address only: a name here would make loading wait for DNS.
-            if (number > 0 && number <= 65535 && address_is_literal(address) &&
+            // A literal address only: a name here would make loading wait for
+            // DNS, with the file lock held.
+            if (number > 0 && number <= 65535 && net_address_is_literal(address) &&
                 net_address_from_text(address, static_cast<uint16_t>(number), &parsed))
             {
                 device.address = parsed;
@@ -581,8 +550,7 @@ bool net_trust_load(NetTrust* trust, const char* path)
         return true;
     }
     // A file that is there but can't be read (a sync halfway, permissions) is
-    // not an empty list: the caller's copy stays as it was (review
-    // 2026-11-29, access A7).
+    // not an empty list: the caller's copy stays as it was.
     std::vector<NetTrustedDevice> devices;
     if (access == HostFsAccess::unreadable || !load_devices(path, &devices))
     {
@@ -715,7 +683,7 @@ bool net_trust_merge_old_hosts_file(const char* path, const char* old_hosts_path
     return merged;
 }
 
-NetIdentityLoad net_open_identity_load(const char* settings_dir, NetKeypair* identity, std::string* devices_path)
+NetIdentityLoad net_identity_open(const char* settings_dir, NetKeypair* identity, std::string* devices_path)
 {
     std::string dir = settings_dir;
     std::string identity_path = dir + "/" + NET_IDENTITY_FILE;
@@ -733,6 +701,6 @@ NetIdentityLoad net_open_identity_load(const char* settings_dir, NetKeypair* ide
 
 bool net_open_identity(const char* settings_dir, NetKeypair* identity, std::string* devices_path)
 {
-    NetIdentityLoad load = net_open_identity_load(settings_dir, identity, devices_path);
+    NetIdentityLoad load = net_identity_open(settings_dir, identity, devices_path);
     return load == NetIdentityLoad::loaded || load == NetIdentityLoad::created;
 }

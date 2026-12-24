@@ -19,6 +19,9 @@ struct NetAddress
 // "192.168.1.20", "2001:db8::5", "[2001:db8::5]", "fe80::1%wlan0" or a host
 // name (resolved, may block; the first address it has) -> address.
 bool net_address_from_text(const char* text, uint16_t port, NetAddress* address);
+// Is `text` an address as net_address_to_text writes it (without its port), not
+// a host name? Then net_address_from_text never asks DNS for it.
+bool net_address_is_literal(const char* text);
 // "192.168.1.20:55420" for IPv4, "[2001:db8::5]:55420" for IPv6.
 void net_address_to_text(NetAddress address, char* out, size_t capacity);
 // An IPv4 address (IPv4-mapped).

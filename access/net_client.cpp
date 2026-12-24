@@ -18,6 +18,7 @@ static void load_trust(NetClient* client)
     // An unreadable file keeps our copy (net_trust_load) and forbids saving
     // it back until a load works: the next edit_begin tries again.
     client->trust_readable = net_trust_load_copy(&client->trust, client->trust_path.c_str(), &client->trust_generation);
+    client->lists_revision++;
 }
 
 // The device we're connected to keeps its place in our list after a reload.
@@ -53,6 +54,7 @@ static void edit_end(NetClient* client)
 {
     net_trust_save_copy(&client->trust, client->trust_path.c_str(), client->trust_readable, &client->trust_generation);
     net_trust_file_unlock();
+    client->lists_revision++;
 }
 
 // --- life -------------------------------------------------------------------
@@ -117,6 +119,7 @@ void net_client_destroy(NetClient* client)
     net_beacon_lookup_abandon(&client->presence_lookup);
     client->named_wanted = false;
     crypto_wipe(client->named_code, sizeof(client->named_code));
+    net_guest_link_wipe(&client->named_guest);
     net_client_guest_done(client);
     net_keypair_wipe(&client->guest_identity);
     net_client_forget_secrets(client);
@@ -184,7 +187,7 @@ const char* net_client_refusal_key(NetClientRefusal refusal)
 
 const char* net_client_refusal_english(NetClientRefusal refusal)
 {
-    // Andrés's words where he gave them (n7: not_paired; u21: wrong_code),
+    // Andrés's words where he gave them (not_paired, wrong_code),
     // piccolo's for the rest (strings.txt share_refused_*), piccoletto's for
     // the guest links (only it has them).
     switch (refusal)
@@ -370,8 +373,8 @@ static void store_host(NetClient* client)
     {
         return;
     }
-    // How we reached it this time (review n17): directly, its address; through
-    // a beacon by name, that beacon. The other one is kept as it was.
+    // How we reached it this time: directly, its address; through a beacon by
+    // name, that beacon. The other one is kept as it was.
     bool direct = !client->via_beacon && client->direct_address.port != 0;
     bool named = client->via_beacon && !client->reach_beacon.empty();
     const NetTrustedDevice* known = &client->trust.devices[static_cast<size_t>(client->device)];
@@ -710,8 +713,7 @@ static bool poll_event(NetClient* client, NetClientEvent* event)
         {
             if (client->via_beacon)
             {
-                net_beacon_client_receive(&client->beacon, &client->session.host, &session_event.beacon,
-                                          session_event.address, net_seconds());
+                net_beacon_client_receive(&client->beacon, &session_event.beacon, session_event.address, net_seconds());
                 if (net_client_beacon_step(client, event))
                 {
                     return true;

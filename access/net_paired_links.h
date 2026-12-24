@@ -25,9 +25,9 @@
 // older piccolo that doesn't know link_hello, ...) waits longer at each
 // refusal in a row: NET_LINK_BACKOFF_SECONDS, doubled up to
 // NET_LINK_BACKOFF_MAX_SECONDS, until it's up again or the app gives another
-// address (review 2026-12-17: fast tries would use up the address's
-// handshakes there, NET_SESSION_ATTEMPTS_PER_ADDRESS, and the app's real
-// connection would be refused).
+// address (fast tries would use up the address's handshakes there,
+// NET_SESSION_ATTEMPTS_PER_ADDRESS, and the app's real connection would be
+// refused).
 //
 // Quick to notice a host gone (net_client_set_timeout): a ping after
 // NET_LINK_PING_MS of silence, down once one isn't answered for

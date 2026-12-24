@@ -37,6 +37,8 @@ struct NetShareRoot
 
 // What to share ("" = not shared). `config_refused`: more names CONFIG never
 // shows (the frontend's global settings file, its recent games list).
+// `own_folders`: more folders this device needs where they are, besides
+// `config` (the program's own; the settings folder when CONFIG isn't shared).
 struct NetShareFolderPaths
 {
     std::vector<std::string> games;
@@ -46,14 +48,19 @@ struct NetShareFolderPaths
     std::string recordings;
     std::string config;
     std::vector<std::string> config_refused;
+    std::vector<std::string> own_folders;
 };
 
 struct NetShareFolders
 {
     std::vector<NetShareRoot> roots;
     std::vector<std::string>  config_refused;   // net_share_set_folders: the built-in names + the frontend's
+    // Canonical: `config` and `own_folders` of the paths. Neither they nor a
+    // folder holding one is renamed, moved or deleted, even through a games
+    // folder they are in: the identity and the pairings are found by path.
+    std::vector<std::string>  own_folders;
 
-    // The last folder listed, kept for its next pages.
+    // The last folder listed, kept for its next pages (net_share_forget_listing).
     std::string                listed_path;
     std::vector<NetShareEntry> listed;
 };
@@ -70,9 +77,13 @@ void net_share_set_folders(NetShareFolders* folders, const NetShareFolderPaths* 
 NetShareStatus net_share_list(const NetShareFolders* folders, const char* path, std::vector<NetShareEntry>* entries);
 
 // The host's whole answer to a list_request (the first page lists, the next
-// ones reuse that listing). Returns its size; 0 if the request isn't one.
+// ones reuse that listing, or list again if it was forgotten). Returns its
+// size; 0 if the request isn't one.
 size_t net_share_answer_list(NetShareFolders* folders, const uint8_t* request, size_t size, uint8_t* out,
                              size_t capacity);
+// What is on the disk changed: the next page is read from it, not from the
+// listing kept.
+void net_share_forget_listing(NetShareFolders* folders);
 
 // A file to send (get): its host path, size and date. Folders are refused.
 NetShareStatus net_share_resolve_get(const NetShareFolders* folders, const char* path, std::string* real_path,
@@ -115,7 +126,7 @@ void net_share_discard_put(const char* part);
 // The part file next to `target`: "/x/Game.sfc" -> "/x/.Game.sfc.piccolo-part".
 std::string net_share_part_path(const char* target);
 
-// --- Part files left behind (review 2026-11-29, share A9) -------------------
+// --- Part files left behind -------------------------------------------------
 // A cancelled or abandoned put keeps its hidden part file to resume, and
 // nobody can see it to delete it. Two limits keep them from filling the disk:
 // old ones are swept, and the part files together have a cap.
@@ -215,8 +226,10 @@ NetShareStatus net_part_sweeper_check(NetPartSweeper* sweeper, const char* part,
 // inside a shared folder (not be one, not be a link), the new one follows a
 // put's name rules, its folder must exist and nothing may have its name
 // (`exists`). `busy`: the host paths the copies are reading or writing now
-// (`busy` when the path is one of them or a folder holding one). The same
-// calls serve this piccolo's own file manager, on its own folders.
+// (`busy` when the path is one of them or a folder holding one). A folder
+// with this device's own files in it stays where it is (`refused`:
+// NetShareFolders' own_folders). The same calls serve this piccolo's own file
+// manager, on its own folders.
 
 // A file or folder to another name or folder (`to` names the new one whole).
 // Another disk: `failed` (std::filesystem can't rename across disks).
@@ -229,6 +242,7 @@ NetShareStatus net_share_delete(const NetShareFolders* folders, const char* path
 NetShareStatus net_share_make_folder(const NetShareFolders* folders, const char* path);
 
 // The host's whole answer (op_result) to a rename / delete / folder request.
-// Returns its size; 0 if the request isn't one.
-size_t net_share_answer_op(const NetShareFolders* folders, const uint8_t* request, size_t size,
+// Returns its size; 0 if the request isn't one. A change made forgets the
+// listing kept.
+size_t net_share_answer_op(NetShareFolders* folders, const uint8_t* request, size_t size,
                            const std::vector<std::string>* busy, uint8_t* out, size_t capacity);

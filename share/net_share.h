@@ -74,6 +74,8 @@
 #include <string>
 #include <vector>
 
+#include "net_host.h"
+
 enum class NetShareMessage : uint8_t
 {
     list_request = 192,
@@ -160,6 +162,11 @@ struct NetShareEntry
 // Is this first byte of a message one of piccolo-share's (list_request to
 // op_result)?
 bool net_share_is_message(uint8_t type);
+
+// The channel a share message of this type goes on, from either side: chunks
+// and a copy's end on files (the end after the last chunk), every other
+// message on control.
+NetChannel net_share_channel(uint8_t type);
 
 // --- messages ---------------------------------------------------------------
 // Writers return the size, 0 if `capacity` is too small. Readers are false

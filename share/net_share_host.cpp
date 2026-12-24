@@ -19,14 +19,14 @@ static void job_run(NetShareHost* share, NetShareJob* job)
     NetShareFolders* folders = &share->work_folders;
     if (share->work_serial != job->folders_serial)
     {
-        // The folders changed since the last job: the listing kept for the
-        // next pages is of the old ones (net_share_set_folders clears it too).
-        folders->listed_path.clear();
-        folders->listed.clear();
+        // The folders changed since the last job, or a put ended in one: the
+        // listing kept for the next pages is from before.
+        net_share_forget_listing(folders);
         share->work_serial = job->folders_serial;
     }
     folders->roots = job->roots;
     folders->config_refused = job->config_refused;
+    folders->own_folders = job->own_folders;
     if (job->kind == NetShareJobKind::list)
     {
         job->reply.assign(NET_LINK_MAX_PAYLOAD, 0);
@@ -56,16 +56,17 @@ static void job_run(NetShareHost* share, NetShareJob* job)
                                           &job->target, &job->real_path, &job->out_offset);
         if (job->status == NetShareStatus::ok)
         {
-            // The part files together have a cap (share A9): its folder exists now.
+            net_share_forget_listing(folders);   // it made the folders that were missing
+            // The part files together have a cap: its folder exists now.
             job->status = net_part_sweeper_check(&share->sweeper, job->real_path.c_str(), job->file_size);
         }
     }
 }
 
-// The worker's sweep of old part files (share A9), with `guard` (jobs_lock)
-// held on entry and on return; the disk is walked without it. A part a copy
-// is about to write is left: a put the worker prepared and the network thread
-// hasn't begun yet, or one an engine receives into.
+// The worker's sweep of old part files, with `guard` (jobs_lock) held on entry
+// and on return; the disk is walked without it. A part a copy is about to write
+// is left: a put the worker prepared and the network thread hasn't begun yet,
+// or one an engine receives into.
 static void sweep_run(NetShareHost* share, std::unique_lock<std::mutex>* guard)
 {
     std::vector<NetShareRoot> roots;
@@ -355,6 +356,7 @@ static void job_make(NetShareHost* share, const NetAccessEvent* event, NetShareJ
     job->folders_serial = share->folders_serial;
     job->roots = share->folders.roots;
     job->config_refused = share->folders.config_refused;
+    job->own_folders = share->folders.own_folders;
 }
 
 // Is a job of this device still waiting for `peer`? Then an answer made now
@@ -388,6 +390,7 @@ static void answer_send(NetShareHost* share, NetAccess* access, const NetAccessE
         job_make(share, event, NetShareJobKind::answer, 0, &job);
         job.roots.clear();
         job.config_refused.clear();
+        job.own_folders.clear();
         job.state = NetShareJobState::done;
         job.reply.assign(share->out.begin(), share->out.begin() + static_cast<std::ptrdiff_t>(size));
         if (job_queue(share, &job))
@@ -497,16 +500,7 @@ void net_share_host_busy_paths(NetShareHost* share, std::vector<std::string>* bu
     busy->clear();
     for (uint32_t i = 0; i < NET_SHARE_HOST_MAX_COPIES; i++)
     {
-        NetShareEngine* engine = &share->copies[i].engine;
-        std::lock_guard<std::mutex> guard(engine->lock);
-        if (engine->role != NetShareRole::none && !engine->finished)
-        {
-            busy->push_back(engine->path);
-            if (!engine->target.empty())
-            {
-                busy->push_back(engine->target);
-            }
-        }
+        net_share_engine_busy_paths(&share->copies[i].engine, busy);
     }
 }
 
@@ -592,13 +586,13 @@ bool net_share_host_handle(NetShareHost* share, NetAccess* access, const NetAcce
     {
         return true;   // ours, but not running: dropped
     }
-    // Whatever NetAccess let through, this is the rule for serving files
-    // (review 2026-11-29, access A1): the device must have SHARE now, must not
-    // be a guest (guests have no capabilities, only the stream), and the
-    // message must come on the channel it belongs to: requests, progress,
-    // result and cancel on control, chunks and end on files (an end on
-    // control too: an older build sends it there). Dropped silently (a flood
-    // would flood the log; NetAccess counts what it drops).
+    // Whatever NetAccess let through, this is the rule for serving files: the
+    // device must have SHARE now, must not be a guest (guests have no
+    // capabilities, only the stream), and the message must come on the channel
+    // it belongs to: requests, progress, result and cancel on control, chunks
+    // and end on files (an end on control too: an older build sends it there).
+    // Dropped silently (a flood would flood the log; NetAccess counts what it
+    // drops).
     NetChannel channel = net_share_channel(event->data[0]);
     bool old_end = event->data[0] == static_cast<uint8_t>(NetShareMessage::end) && event->channel == NetChannel::control;
     if (event->guest || (event->caps & NET_CAP_SHARE) == 0 || (event->channel != channel && !old_end))
@@ -695,6 +689,10 @@ static void pump_copy(NetShareHost* share, NetShareHostCopy* copy, NetAccess* ac
         host_log(LogLevel::info, "Network: share: copy %u finished (status %u)", progress.id,
                  static_cast<unsigned>(progress.status));
         copy->peer = NET_NO_PEER;
+        if (progress.role == NetShareRole::receiver)
+        {
+            share->folders_serial++;   // a file came in: the worker forgets the listing it keeps
+        }
     }
 }
 
@@ -732,9 +730,9 @@ static void jobs_drop_stale(NetShareHost* share, NetAccess* access)
     }
 }
 
-// Another copy is receiving into `part` or `target` now (review 2026-11-29,
-// share A9): two puts to one file would share its part file, the second
-// resuming from the first's half and both ending in a mismatch.
+// Another copy is receiving into `part` or `target` now: two puts to one file
+// would share its part file, the second resuming from the first's half and both
+// ending in a mismatch.
 static bool put_target_in_use(NetShareHost* share, const NetShareHostCopy* self, const std::string* part,
                               const std::string* target)
 {

@@ -51,6 +51,14 @@ bool net_share_client_listing(const NetShareClient* client, std::string* path, N
     return true;
 }
 
+// The listing ends with `status` (not ok) and no entries.
+static void fail_listing(NetShareClient* client, NetShareStatus status)
+{
+    client->list_status = status;
+    client->list_entries.clear();
+    client->list_done = true;
+}
+
 static void handle_list_result(NetShareClient* client, const uint8_t* data, size_t size)
 {
     uint32_t id = 0;
@@ -65,20 +73,16 @@ static void handle_list_result(NetShareClient* client, const uint8_t* data, size
     client->list_waiting = false;
     if (status != NetShareStatus::ok)
     {
-        client->list_status = status;
-        client->list_entries.clear();
-        client->list_done = true;
+        fail_listing(client, status);
         return;
     }
     // The host chooses `total` and the pages: a listing past the cap fails
-    // (review 2026-11-29, share A10) instead of filling our memory.
+    // instead of filling our memory.
     if (client->list_entries.size() + client->page.size() > NET_SHARE_LIST_MAX)
     {
         host_log(LogLevel::warning, "Network: share: the host's listing of %s is past %llu entries: refused",
                  client->list_path.c_str(), static_cast<unsigned long long>(NET_SHARE_LIST_MAX));
-        client->list_status = NetShareStatus::failed;
-        client->list_entries.clear();
-        client->list_done = true;
+        fail_listing(client, NetShareStatus::failed);
         return;
     }
     for (size_t i = 0; i < client->page.size(); i++)
@@ -188,7 +192,7 @@ static void begin_next(NetShareClient* client)
             if (status == NetShareStatus::ok)
             {
                 // The part files together have a cap, as a device's put on
-                // our host does (share A9): its folder exists now.
+                // our host does: its folder exists now.
                 status = net_part_sweeper_check(&client->sweeper, client->part.c_str(), client->current.size);
             }
         }
@@ -244,10 +248,10 @@ static void handle_get_ready(NetShareClient* client, const uint8_t* data, size_t
         status = NetShareStatus::failed;   // the file got shorter than our part: can't be its beginning
         client->cancel_due = true;
     }
-    // What the host says now is not what we listed and checked the room for
-    // (review 2026-11-29, share A4): a host could list 1 byte and then stream
-    // a terabyte into our disk. The size must be the listed one, and the
-    // room is checked again for it, with the margin.
+    // What the host says now is not what we listed and checked the room for: a
+    // host could list 1 byte and then stream a terabyte into our disk. The size
+    // must be the listed one, and the room is checked again for it, with the
+    // margin.
     if (status == NetShareStatus::ok && file_size != client->current.size)
     {
         host_log(LogLevel::warning, "Network: share: the host's get_ready says %llu bytes, listed %llu: refused",
@@ -339,6 +343,16 @@ uint32_t net_share_client_op(NetShareClient* client, NetShareOpKind kind, const 
     return op.id;
 }
 
+// The first change ends with `status`; the next one can be sent.
+static void finish_op(NetShareClient* client, NetShareStatus status)
+{
+    NetShareClientOpDone done;
+    done.op = client->ops[0];
+    done.status = status;
+    client->ops_done.push_back(done);
+    client->ops.erase(client->ops.begin());
+}
+
 static void handle_op_result(NetShareClient* client, const uint8_t* data, size_t size)
 {
     uint32_t id = 0;
@@ -348,11 +362,7 @@ static void handle_op_result(NetShareClient* client, const uint8_t* data, size_t
     {
         return;   // not the one asked (late, or the host broke the protocol)
     }
-    NetShareClientOpDone done;
-    done.op = client->ops[0];
-    done.status = status;
-    client->ops_done.push_back(done);
-    client->ops.erase(client->ops.begin());
+    finish_op(client, status);
 }
 
 // The next change's request, if none is waiting for its answer.
@@ -364,6 +374,7 @@ static size_t take_op(NetShareClient* client, uint8_t* out, size_t capacity)
     }
     NetShareClientOp* op = &client->ops[0];
     op->sent = true;
+    op->sent_at = net_seconds();
     if (op->kind == NetShareOpKind::rename)
     {
         return net_share_write_rename_request(out, capacity, op->id, op->path.c_str(), op->to.c_str());
@@ -406,15 +417,23 @@ bool net_share_client_handle(NetShareClient* client, const uint8_t* data, size_t
     return true;
 }
 
-NetChannel net_share_channel(uint8_t type)
+// The page or the change asked for that the host left without an answer ends
+// here, so what waits behind it goes on (NET_SHARE_REQUEST_TIMEOUT).
+static void expire_requests(NetShareClient* client, double now)
 {
-    // A copy's end goes after its last chunk, on the same channel: channels
-    // are ordered each on its own (ENet's, WebRTC's streams), and an end on
-    // control overtook the chunks still queued (every copy through WebRTC
-    // stopped as "an end before the whole file").
-    return type == static_cast<uint8_t>(NetShareMessage::chunk) || type == static_cast<uint8_t>(NetShareMessage::end)
-               ? NetChannel::files
-               : NetChannel::control;
+    if (client->list_waiting && now - client->list_sent_at > NET_SHARE_REQUEST_TIMEOUT)
+    {
+        host_log(LogLevel::warning, "Network: share: the host didn't answer the listing of \"%s\"",
+                 client->list_path.c_str());
+        client->list_waiting = false;
+        fail_listing(client, NetShareStatus::failed);
+    }
+    if (!client->ops.empty() && client->ops[0].sent && now - client->ops[0].sent_at > NET_SHARE_REQUEST_TIMEOUT)
+    {
+        host_log(LogLevel::warning, "Network: share: the host didn't answer the change of \"%s\"",
+                 client->ops[0].path.c_str());
+        finish_op(client, NetShareStatus::failed);
+    }
 }
 
 size_t net_share_client_take(NetShareClient* client, bool may_send, uint8_t* out, size_t capacity,
@@ -425,6 +444,7 @@ size_t net_share_client_take(NetShareClient* client, bool may_send, uint8_t* out
     {
         return 0;
     }
+    expire_requests(client, net_seconds());
     if (client->cancel_due)
     {
         size_t why = net_share_engine_take_why(&client->engine, out, capacity);   // (the host broke the protocol)
@@ -439,6 +459,7 @@ size_t net_share_client_take(NetShareClient* client, bool may_send, uint8_t* out
     {
         client->list_send = false;
         client->list_waiting = true;
+        client->list_sent_at = net_seconds();
         return net_share_write_list_request(out, capacity, client->list_id, client->list_next,
                                             client->list_path.c_str());
     }
@@ -521,10 +542,10 @@ void net_share_client_disconnected(NetShareClient* client)
     if (client->step == NetShareClientStep::copying)
     {
         // The worker closes the file once it sees the cancel. Not waited for
-        // here (review 2026-11-29, share A8): this runs under the link's lock
-        // on the frontend's thread, and a worker stuck in a slow disk held the
-        // UI for up to 5 s, then left the engine taken for good. The next copy
-        // waits for the engine instead (begin_next).
+        // here: this runs under the link's lock on the frontend's thread, and a
+        // worker stuck in a slow disk held the UI for up to 5 s, then left the
+        // engine taken for good. The next copy waits for the engine instead
+        // (begin_next).
         net_share_engine_cancel(&client->engine);
         client->engine_draining = true;
     }

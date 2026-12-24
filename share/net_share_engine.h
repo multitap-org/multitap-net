@@ -41,16 +41,15 @@ constexpr uint32_t NET_SHARE_RING_SLOTS = 16;
 constexpr uint64_t NET_SHARE_WINDOW = NET_SHARE_RING_SLOTS * NET_SHARE_CHUNK;   // 256 KiB
 constexpr uint64_t NET_SHARE_PROGRESS_STEP = 4 * NET_SHARE_CHUNK;               // 64 KiB
 
-// A copy where nothing moves for this long ends `timed_out` (review
-// 2026-11-29, transport A15: a device that asked for a copy and went quiet
-// held one of the host's engines, and its part file, until it disconnected).
-// "Moves": a copy message arrives from the other side, we send one, or our
-// worker reads or writes the file. A copy held back on purpose (the host
-// plays remotely, so its chunks wait) is not idle: the host counts the hold as
-// moving and tells the device so (NET_SHARE_HOLD_PING, net_share_host.h;
-// net_share_engine_hold). The client counts this; the host waits
-// NET_SHARE_HOST_IDLE_GRACE longer (net_share_host.h), so while the device is
-// there it is the one that says TIMED OUT and tells the host.
+// A copy where nothing moves for this long ends `timed_out` (a device that
+// asked for a copy and went quiet held one of the host's engines, and its part
+// file, until it disconnected). "Moves": a copy message arrives from the other
+// side, we send one, or our worker reads or writes the file. A copy held back
+// on purpose (the host plays remotely, so its chunks wait) is not idle: the
+// host counts the hold as moving and tells the device so (NET_SHARE_HOLD_PING,
+// net_share_host.h; net_share_engine_hold). The client counts this; the host
+// waits NET_SHARE_HOST_IDLE_GRACE longer (net_share_host.h), so while the
+// device is there it is the one that says TIMED OUT and tells the host.
 constexpr double NET_SHARE_IDLE_TIMEOUT = 60.0;   // seconds
 
 enum class NetShareRole : uint8_t
@@ -185,6 +184,10 @@ struct NetShareProgress
 };
 
 void net_share_engine_progress(NetShareEngine* engine, NetShareProgress* progress);
+
+// The host paths of the copy running, if one is (the file a sender reads; a
+// receiver's part file and its target), added to `paths`.
+void net_share_engine_busy_paths(NetShareEngine* engine, std::vector<std::string>* paths);
 
 // Ready for the next copy once this one finished or was cancelled and the
 // worker let go of it. False while the worker still closes the file.

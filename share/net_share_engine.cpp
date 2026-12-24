@@ -693,6 +693,19 @@ void net_share_engine_progress(NetShareEngine* engine, NetShareProgress* progres
     progress->reason = engine->reason;
 }
 
+void net_share_engine_busy_paths(NetShareEngine* engine, std::vector<std::string>* paths)
+{
+    std::lock_guard<std::mutex> guard(engine->lock);
+    if (engine->role != NetShareRole::none && !engine->finished)
+    {
+        paths->push_back(engine->path);
+        if (!engine->target.empty())
+        {
+            paths->push_back(engine->target);
+        }
+    }
+}
+
 bool net_share_engine_clear(NetShareEngine* engine)
 {
     std::lock_guard<std::mutex> guard(engine->lock);

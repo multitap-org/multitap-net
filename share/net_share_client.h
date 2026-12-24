@@ -24,6 +24,12 @@
 // forever); past it the listing fails.
 constexpr size_t NET_SHARE_LIST_MAX = 200000;
 
+// How long a listing's page or a rename / delete / new folder may wait for
+// the host's answer: a host that never gives one (an older build that doesn't
+// know the message) would hold every one asked after it. Past it, it ends
+// `failed`; an answer that still comes is ignored.
+constexpr double NET_SHARE_REQUEST_TIMEOUT = 60.0;   // seconds, as NET_SHARE_IDLE_TIMEOUT
+
 struct NetShareClientCopy
 {
     uint32_t    id = 0;
@@ -59,6 +65,7 @@ struct NetShareClientOp
     std::string    path;   // virtual, in theirs
     std::string    to;     // rename: the new path
     bool           sent = false;
+    double         sent_at = 0.0;   // net_seconds(), once sent
 };
 
 struct NetShareClientOpDone
@@ -87,6 +94,7 @@ struct NetShareClient
     bool                       list_send = false;   // a list_request (from list_next) is due
     uint32_t                   list_next = 0;
     bool                       list_waiting = false;
+    double                     list_sent_at = 0.0;   // list_waiting: net_seconds() when it was asked
     bool                       list_done = false;
     NetShareStatus             list_status = NetShareStatus::ok;
     std::vector<NetShareEntry> list_entries;
@@ -107,11 +115,11 @@ struct NetShareClient
     bool                            engine_draining = false;   // a copy cancelled by a disconnect: the engine is cleared before the next
     std::vector<NetShareClientDone> done;   // drained by the frontend
 
-    // The part files in our shared folders (net_share_folders.h, share A9):
-    // a get's part is held to the same cap as a device's put on our host
-    // (the sweep's parts and each get's, net_part_sweeper_check). Swept on
-    // the first get, when `local`'s folders change and then daily, as a get
-    // begins (so on the thread that runs this client).
+    // The part files in our shared folders (net_share_folders.h): a get's part
+    // is held to the same cap as a device's put on our host (the sweep's parts
+    // and each get's, net_part_sweeper_check). Swept on the first get, when
+    // `local`'s folders change and then daily, as a get begins (so on the
+    // thread that runs this client).
     NetPartSweeper                  sweeper;
 
     // The file manager's changes: the first is sent, the rest wait for its answer.
@@ -126,7 +134,8 @@ void net_share_client_stop(NetShareClient* client);
 // Pages are asked for until the whole listing is there; then
 // net_share_client_listing gives it.
 void net_share_client_list(NetShareClient* client, const char* path);
-// True once the listing asked for is complete (or failed: `status`).
+// True once the listing asked for is complete (or failed: `status`; `failed`
+// too when the host doesn't answer, NET_SHARE_REQUEST_TIMEOUT).
 bool net_share_client_listing(const NetShareClient* client, std::string* path, NetShareStatus* status,
                               std::vector<NetShareEntry>* entries);
 
@@ -139,16 +148,12 @@ uint32_t net_share_client_copy(NetShareClient* client, bool to_remote, const cha
 void net_share_client_cancel(NetShareClient* client);
 
 // Queues a rename / delete / new folder on the host (its id is given here);
-// its answer lands in `ops_done`.
+// its answer lands in `ops_done` (`failed` without one in
+// NET_SHARE_REQUEST_TIMEOUT).
 uint32_t net_share_client_op(NetShareClient* client, NetShareOpKind kind, const char* path, const char* to);
 
 // A message from the host: true if it was piccolo-share's.
 bool net_share_client_handle(NetShareClient* client, const uint8_t* data, size_t size);
-
-// The channel a share message of this type goes on: chunks and a copy's end on
-// files (the end after the last chunk), every other message on control
-// (the host's side uses this too).
-NetChannel net_share_channel(uint8_t type);
 
 // The next message to send (0 = nothing now) and its channel. Chunks only
 // with `may_send` (little in flight, nobody streaming). Call until 0.

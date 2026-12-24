@@ -4,9 +4,10 @@
 // default one (and its QR code, drawn by the frontend).
 //
 // Not used for pairing since 2026-11-22 (the device that is asked shows the
-// code and the other one types it: net_pairing.h). Kept, with piccolo's QR drawing and
-// piccoletto's link intent, for the links to come (Andrés, 2026-11-22: a QR or
-// a click to join a game from the lobby).
+// code and the other one types it: net_pairing.h). piccoletto still
+// reads these links (Android's link intent, a dropped text, the browser's '#')
+// and opens PAIR with their beacon; nothing makes them now. Kept for the links
+// to come (Andrés, 2026-11-22: a QR or a click to join a game from the lobby).
 //
 //   https://get-piccolo.app/pair/#k=<host key, base32>[&b=<beacon>]
 //

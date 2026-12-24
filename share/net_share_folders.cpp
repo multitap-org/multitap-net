@@ -20,23 +20,11 @@ static constexpr uint64_t FREE_SPACE_MARGIN = 64ull * 1024 * 1024;
 
 static const char* const PART_SUFFIX = ".piccolo-part";
 
-// Never shown in CONFIG (design 11.8): what makes this device this device.
+// Never shown in CONFIG: what makes this device this device.
 static const char* const CONFIG_REFUSED[] = {"net_identity.cfg", "net_devices.cfg", "net_hosts.cfg",
                                              "net_hosts.cfg.old", "cache"};
 
 // --- Shared folders ---------------------------------------------------------
-
-static bool root_named(const NetShareFolders* folders, const std::string* name)
-{
-    for (size_t i = 0; i < folders->roots.size(); i++)
-    {
-        if (folders->roots[i].name == *name)
-        {
-            return true;
-        }
-    }
-    return false;
-}
 
 // Adds a root if the folder exists now, named `base` or "base 2", "base 3"...
 static void add_root(NetShareFolders* folders, const char* path, const std::string* base, NetShareKind kind)
@@ -54,19 +42,29 @@ static void add_root(NetShareFolders* folders, const char* path, const std::stri
     NetShareRoot root;
     root.path = canonical;
     root.kind = kind;
-    root.name = *base;
-    for (uint32_t n = 2; root_named(folders, &root.name); n++)
+    std::vector<std::string> taken;
+    for (size_t i = 0; i < folders->roots.size(); i++)
     {
-        root.name = *base + " " + std::to_string(n);
+        taken.push_back(folders->roots[i].name);
     }
+    root.name = net_content_unique_name(&taken, base);
     folders->roots.push_back(root);
+}
+
+// A folder this device needs where it is, if it exists now.
+static void add_own_folder(NetShareFolders* folders, const char* path)
+{
+    char canonical[NET_WIRE_TEXT_MAX] = {};
+    if (path[0] != '\0' && host_fs_canonical(path, canonical, sizeof(canonical)))
+    {
+        folders->own_folders.push_back(canonical);
+    }
 }
 
 void net_share_set_folders(NetShareFolders* folders, const NetShareFolderPaths* paths)
 {
     folders->roots.clear();
-    folders->listed_path.clear();
-    folders->listed.clear();
+    net_share_forget_listing(folders);
     folders->config_refused.clear();
     for (size_t i = 0; i < sizeof(CONFIG_REFUSED) / sizeof(CONFIG_REFUSED[0]); i++)
     {
@@ -75,6 +73,12 @@ void net_share_set_folders(NetShareFolders* folders, const NetShareFolderPaths* 
     for (size_t i = 0; i < paths->config_refused.size(); i++)
     {
         folders->config_refused.push_back(paths->config_refused[i]);
+    }
+    folders->own_folders.clear();
+    add_own_folder(folders, paths->config.c_str());
+    for (size_t i = 0; i < paths->own_folders.size(); i++)
+    {
+        add_own_folder(folders, paths->own_folders[i].c_str());
     }
     // The fixed folders are named first, so a game folder can't take their
     // names; they're listed after the game folders.
@@ -164,12 +168,11 @@ static bool config_refused(const NetShareFolders* folders, const NetShareRoot* r
     return false;
 }
 
-// A FILE name that is never served from any root (review 2026-11-29, share
-// A2): what config_refused hides in CONFIG, and what host_fs's atomic write
-// leaves beside it ("<name>.tmp"), ignoring case. CONFIG is the settings
-// folder, so a games folder that holds it (a home, a synced folder) would
-// serve the identity key through its own path. Folders are not looked at: a
-// games folder called "cache" is the user's.
+// A FILE name that is never served from any root: what config_refused hides in
+// CONFIG, and what host_fs's atomic write leaves beside it ("<name>.tmp"),
+// ignoring case. CONFIG is the settings folder, so a games folder that holds it
+// (a home, a synced folder) would serve the identity key through its own path.
+// Folders are not looked at: a games folder called "cache" is the user's.
 static bool refused_file_name(const NetShareFolders* folders, const std::string* name)
 {
     for (size_t i = 0; i < folders->config_refused.size(); i++)
@@ -202,18 +205,9 @@ static bool real_file_refused(const NetShareFolders* folders, const char* canoni
 static NetShareStatus split_checked(const NetShareFolders* folders, const char* path, std::vector<std::string>* parts,
                                     const NetShareRoot** root)
 {
-    if (std::strlen(path) > NET_WIRE_TEXT_MAX)
+    if (!net_content_split_checked(path, parts))
     {
         return NetShareStatus::refused;
-    }
-    net_content_split_path(path, parts);
-    for (size_t i = 0; i < parts->size(); i++)
-    {
-        if (!net_content_part_is_safe(&(*parts)[i]))
-        {
-            host_log(LogLevel::warning, "Network: share: refused path \"%s\"", path);
-            return NetShareStatus::refused;
-        }
     }
     *root = find_root(folders, &(*parts)[0]);
     if (*root == nullptr)
@@ -232,9 +226,10 @@ static NetShareStatus split_checked(const NetShareFolders* folders, const char* 
 }
 
 // An existing path inside the shared folders: its canonical host path, and
-// (when `disk_path` isn't null) the path as named, links not followed.
+// (each may be null) the path as named, links not followed, and the root it
+// is in.
 static NetShareStatus resolve_existing(const NetShareFolders* folders, const char* path, std::string* real_path,
-                                       std::string* disk_path)
+                                       std::string* disk_path, const NetShareRoot** in_root)
 {
     std::vector<std::string> parts;
     const NetShareRoot* root = nullptr;
@@ -276,6 +271,10 @@ static NetShareStatus resolve_existing(const NetShareFolders* folders, const cha
     if (disk_path != nullptr)
     {
         *disk_path = disk;
+    }
+    if (in_root != nullptr)
+    {
+        *in_root = root;
     }
     return NetShareStatus::ok;
 }
@@ -324,7 +323,8 @@ NetShareStatus net_share_list(const NetShareFolders* folders, const char* path, 
         return NetShareStatus::ok;   // game folders in the settings' order, then the fixed ones
     }
     std::string real_path;
-    NetShareStatus status = resolve_existing(folders, path, &real_path, nullptr);
+    const NetShareRoot* root = nullptr;   // what a symlink inside may lead to is checked against it
+    NetShareStatus status = resolve_existing(folders, path, &real_path, nullptr, &root);
     if (status != NetShareStatus::ok)
     {
         return status;
@@ -333,12 +333,8 @@ NetShareStatus net_share_list(const NetShareFolders* folders, const char* path, 
     {
         return NetShareStatus::refused;   // not a folder
     }
-    // Which root: what a symlink inside may lead to is checked against it.
-    std::vector<std::string> parts;
-    net_content_split_path(path, &parts);
-    const NetShareRoot* root = find_root(folders, &parts[0]);
     std::vector<HostFsEntry> listed;
-    if (root == nullptr || !host_fs_list_directory(real_path.c_str(), &listed))
+    if (!host_fs_list_directory(real_path.c_str(), &listed))
     {
         return NetShareStatus::failed;
     }
@@ -377,6 +373,12 @@ NetShareStatus net_share_list(const NetShareFolders* folders, const char* path, 
     return NetShareStatus::ok;
 }
 
+void net_share_forget_listing(NetShareFolders* folders)
+{
+    folders->listed_path.clear();
+    folders->listed.clear();
+}
+
 size_t net_share_answer_list(NetShareFolders* folders, const uint8_t* request, size_t size, uint8_t* out,
                              size_t capacity)
 {
@@ -388,7 +390,7 @@ size_t net_share_answer_list(NetShareFolders* folders, const uint8_t* request, s
         return 0;
     }
     NetShareStatus status = NetShareStatus::ok;
-    if (start == 0 || path != folders->listed_path)
+    if (start == 0 || folders->listed.empty() || path != folders->listed_path)
     {
         status = net_share_list(folders, path.c_str(), &folders->listed);
         folders->listed_path = status == NetShareStatus::ok ? path : std::string();
@@ -410,7 +412,7 @@ NetShareStatus net_share_resolve_get(const NetShareFolders* folders, const char*
                                      uint64_t* file_size, uint64_t* mtime)
 {
     std::string found;
-    NetShareStatus status = resolve_existing(folders, path, &found, nullptr);
+    NetShareStatus status = resolve_existing(folders, path, &found, nullptr, nullptr);
     if (status != NetShareStatus::ok)
     {
         return status;
@@ -644,7 +646,7 @@ bool net_share_finish_put(const char* part, const char* target, uint64_t mtime)
     {
         // The date comes from the other side (put_request, get_ready): a huge
         // one overflows the file clock's 64-bit count in host_fs_set_mtime
-        // (signed overflow, review 2026-11-29, share A13). Clamped to 2100.
+        // (signed overflow). Clamped to 2100.
         if (mtime > NET_SHARE_MTIME_MAX)
         {
             mtime = NET_SHARE_MTIME_MAX;
@@ -852,12 +854,12 @@ NetShareStatus net_part_sweeper_check(NetPartSweeper* sweeper, const char* part,
 
 // --- The file manager: rename, delete, make a folder -------------------------
 
-// Is `path` (canonical) one of the `busy` files, or a folder holding one?
-static bool path_busy(const std::vector<std::string>* busy, const std::string* path)
+// Is `path` (canonical) one of `paths`, or a folder holding one?
+static bool path_holds(const std::vector<std::string>* paths, const std::string* path)
 {
-    for (size_t i = 0; i < busy->size(); i++)
+    for (size_t i = 0; i < paths->size(); i++)
     {
-        const std::string* file = &(*busy)[i];
+        const std::string* file = &(*paths)[i];
         bool inside = file->size() > path->size() && file->compare(0, path->size(), *path) == 0 &&
                       (*file)[path->size()] == '/';
         if (*file == *path || inside)
@@ -870,7 +872,8 @@ static bool path_busy(const std::vector<std::string>* busy, const std::string* p
 
 // An existing file or folder the file manager may change: inside a root and
 // not the root itself, not a link (a link is renamed or deleted as the user's
-// link, not as what it points at: neither is offered), not in use.
+// link, not as what it points at: neither is offered), not in use, not a
+// folder this device's own files are in.
 static NetShareStatus resolve_change(const NetShareFolders* folders, const char* path,
                                      const std::vector<std::string>* busy, std::string* disk_path)
 {
@@ -887,7 +890,7 @@ static NetShareStatus resolve_change(const NetShareFolders* folders, const char*
     }
     std::string real;
     std::string disk;
-    status = resolve_existing(folders, path, &real, &disk);
+    status = resolve_existing(folders, path, &real, &disk, nullptr);
     if (status != NetShareStatus::ok)
     {
         return status;
@@ -896,7 +899,14 @@ static NetShareStatus resolve_change(const NetShareFolders* folders, const char*
     {
         return NetShareStatus::refused;
     }
-    if (path_busy(busy, &real) || path_busy(busy, &disk))
+    if (path_holds(&folders->own_folders, &real))
+    {
+        // Moved, the next start wouldn't find the identity: it would make a
+        // new one, and every pairing would be lost.
+        host_log(LogLevel::warning, "Network: share: \"%s\" holds this device's own files, it stays where it is", path);
+        return NetShareStatus::refused;
+    }
+    if (path_holds(busy, &real) || path_holds(busy, &disk))
     {
         return NetShareStatus::busy;
     }
@@ -941,7 +951,7 @@ static NetShareStatus resolve_new(const NetShareFolders* folders, const char* pa
     {
         return NetShareStatus::exists;
     }
-    if (path_busy(busy, &target))
+    if (path_holds(busy, &target))
     {
         return NetShareStatus::busy;   // a put is writing it (its part file is beside it)
     }
@@ -1027,7 +1037,7 @@ NetShareStatus net_share_make_folder(const NetShareFolders* folders, const char*
     return NetShareStatus::ok;
 }
 
-size_t net_share_answer_op(const NetShareFolders* folders, const uint8_t* request, size_t size,
+size_t net_share_answer_op(NetShareFolders* folders, const uint8_t* request, size_t size,
                            const std::vector<std::string>* busy, uint8_t* out, size_t capacity)
 {
     if (size == 0)
@@ -1063,6 +1073,10 @@ size_t net_share_answer_op(const NetShareFolders* folders, const uint8_t* reques
         break;
     default:
         return 0;
+    }
+    if (status == NetShareStatus::ok)
+    {
+        net_share_forget_listing(folders);
     }
     return net_share_write_op_result(out, capacity, id, status);
 }

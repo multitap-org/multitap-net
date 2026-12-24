@@ -36,17 +36,48 @@ ENetAddress net_address_to_enet(NetAddress address)
 
 // --- text, compare, resolve -------------------------------------------------
 
+// "[2001:db8::5]" as people write it next to a port: without the brackets, in
+// `out`; any other text as it is.
+static const char* without_brackets(const char* text, char* out, size_t capacity)
+{
+    size_t length = std::strlen(text);
+    if (length < 2 || text[0] != '[' || text[length - 1] != ']' || length - 2 >= capacity)
+    {
+        return text;
+    }
+    std::memcpy(out, text + 1, length - 2);
+    out[length - 2] = '\0';
+    return out;
+}
+
+bool net_address_is_literal(const char* text)
+{
+    // Asked of the system's own reader, not of the characters: "cafe.dad" is
+    // all hexadecimal digits and a dot, and a host name.
+    in_addr v4 = {};
+    if (inet_pton(AF_INET, text, &v4) == 1)
+    {
+        return true;
+    }
+    char unbracketed[256];
+    text = without_brackets(text, unbracketed, sizeof(unbracketed));
+    // "fe80::1%wlan0": inet_pton takes the address only, without its interface.
+    char number[INET6_ADDRSTRLEN];
+    size_t length = std::strcspn(text, "%");
+    if (length >= sizeof(number))
+    {
+        return false;
+    }
+    std::memcpy(number, text, length);
+    number[length] = '\0';
+    in6_addr v6 = {};
+    return inet_pton(AF_INET6, number, &v6) == 1;
+}
+
 bool net_address_from_text(const char* text, uint16_t port, NetAddress* address)
 {
-    // "[2001:db8::5]" as people write it next to a port: without the brackets.
     char unbracketed[256];
-    size_t length = std::strlen(text);
-    if (length >= 2 && text[0] == '[' && text[length - 1] == ']' && length - 2 < sizeof(unbracketed))
-    {
-        std::memcpy(unbracketed, text + 1, length - 2);
-        unbracketed[length - 2] = '\0';
-        text = unbracketed;
-    }
+    text = without_brackets(text, unbracketed, sizeof(unbracketed));
     ENetAddress enet_address = {};
     if (enet_address_set_host_new(&enet_address, text) != 0)
     {

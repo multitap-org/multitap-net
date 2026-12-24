@@ -21,15 +21,14 @@
 #include "net_link.h"
 
 constexpr double NET_SESSION_HANDSHAKE_SECONDS = 5.0;
-// Connections from one IP address (pending table, per-address-limit; review
-// 2026-11-29, access A5's rest): at most this many may sit in the handshake
+// Connections from one IP address: at most this many may sit in the handshake
 // at once (each holds a peer place up to NET_SESSION_HANDSHAKE_SECONDS: one
 // address could otherwise fill all NET_MAX_PEERS, 5 s at a time, again and
 // again), and at most NET_SESSION_ATTEMPTS_PER_ADDRESS new connections per
 // NET_SESSION_ATTEMPT_WINDOW_SECONDS (a reconnect loop). Generous on purpose:
-// the phones of one household come from one public address across the
-// internet. Loopback is exempt (one machine is one user; the tests connect a
-// lot), and so is WebRTC (the beacon's signaling already paces it).
+// the phones of one household come from one public address across the internet.
+// Loopback is exempt (one machine is one user; the tests connect a lot), and so
+// is WebRTC (the beacon's signaling already paces it).
 constexpr uint32_t NET_SESSION_HANDSHAKES_PER_ADDRESS = 4;
 constexpr uint32_t NET_SESSION_ATTEMPTS_PER_ADDRESS = 16;
 constexpr double   NET_SESSION_ATTEMPT_WINDOW_SECONDS = 10.0;

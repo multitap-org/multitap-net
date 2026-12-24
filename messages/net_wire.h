@@ -55,6 +55,13 @@ void     net_wire_get_text(NetReader* reader, std::string* text);
 // Read to the last byte, nothing left over.
 bool     net_wire_done(const NetReader* reader);
 
+// net_content's and net_share's messages start the same way: the type byte
+// and a u32 id. A reader over a message of another type has `ok` false. The
+// end is the message's size, or 0 if something didn't fit.
+NetReader net_wire_reader_begin(const uint8_t* data, size_t size, uint8_t type, uint32_t* id);
+NetWriter net_wire_writer_begin(uint8_t* out, size_t capacity, uint8_t type, uint32_t id);
+size_t    net_wire_writer_end(const NetWriter* writer);
+
 // Little-endian numbers at a fixed place in a buffer the caller has sized
 // (fixed layouts: discovery packets, device info, NetHost's own frames, the
 // link's nonces). No

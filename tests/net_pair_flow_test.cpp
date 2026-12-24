@@ -1,10 +1,10 @@
-// Checks pairing's steps (net_pair_flow.h, review u33): PAIR A DEVICE's
-// NetPairTry over a fake connection that records what it is asked (every
-// step, the time-out from the press, each refusal's notice key), then over a
-// real NetAccess + NetClient on loopback (LAN pairing with one wrong code, a
-// device that knew us, a refusal taken within one frame). GENERATE PAIRING
-// CODE's NetPairOffer event by event, then against a NetPairTry over the real
-// protocol (a request with ticks, its 5 minutes, the shown code, its 5 minutes).
+// Checks pairing's steps (net_pair_flow.h): PAIR A DEVICE's NetPairTry over a
+// fake connection that records what it is asked (every step, the time-out from
+// the press, each refusal's notice key), then over a real NetAccess + NetClient
+// on loopback (LAN pairing with one wrong code, a device that knew us, a
+// refusal taken within one frame). GENERATE PAIRING CODE's NetPairOffer event
+// by event, then against a NetPairTry over the real protocol (a request with
+// ticks, its 5 minutes, the shown code, its 5 minutes).
 //
 // Exit code 0 = all checks passed. Each failure is printed.
 

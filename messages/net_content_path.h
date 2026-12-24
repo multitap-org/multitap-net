@@ -15,7 +15,9 @@
 #include <string>
 #include <vector>
 
-constexpr size_t NET_CONTENT_PATH_MAX = 4096;   // bytes of a virtual path (NET_WIRE_TEXT_MAX: any text field)
+#include "net_wire.h"
+
+constexpr size_t NET_CONTENT_PATH_MAX = NET_WIRE_TEXT_MAX;   // bytes of a virtual path (it travels as a text field)
 
 // One part of a virtual path, before it goes near the disk: not "", "." or
 // "..", no '/', '\\', ':' or control characters (a '/' can't come out of
@@ -30,7 +32,15 @@ bool net_content_part_is_safe(const std::string* part);
 // empty part, which net_content_part_is_safe refuses).
 void net_content_split_path(const char* path, std::vector<std::string>* parts);
 
+// A path a device sent, split: false (logged) if it is longer than
+// NET_CONTENT_PATH_MAX or a part isn't safe. Nothing on disk is touched.
+bool net_content_split_checked(const char* path, std::vector<std::string>* parts);
+
 // A shared folder's own name, what a device sees: "/home/ana/roms/" ->
 // "roms"; a root ("/", "C:/") has none, so it's shown whole with '_' for
 // '/' and ':'.
 std::string net_content_folder_name(const std::string* path);
+
+// The name a shared folder gets beside the ones `taken`: `base`, or "base 2",
+// "base 3"... (names compare exactly).
+std::string net_content_unique_name(const std::vector<std::string>* taken, const std::string* base);

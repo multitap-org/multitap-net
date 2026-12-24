@@ -39,12 +39,12 @@ static NetCaps default_grants(const NetAccess* access, const NetAccessPeer* peer
 // --- the shown code ---------------------------------------------------------
 
 // A pairing in progress that took the shown code (a peer waiting in
-// `requested` or `pairing` with shown_code) ends with that code (review
-// 2026-11-29, access A3): cancelled, expired, replaced or used by another
-// device, the code is gone and so must be what would finish with it, or a
-// device that saw it could still pair with the old ticks for the rest of its
-// request time. Told it was refused; the state goes to none at once so that
-// nothing it sends while the connection closes can finish the pairing.
+// `requested` or `pairing` with shown_code) ends with that code: cancelled,
+// expired, replaced or used by another device, the code is gone and so must be
+// what would finish with it, or a device that saw it could still pair with the
+// old ticks for the rest of its request time. Told it was refused; the state
+// goes to none at once so that nothing it sends while the connection closes can
+// finish the pairing.
 static void end_shown_pairings(NetAccess* access)
 {
     for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
@@ -87,8 +87,8 @@ void net_access_set_shown_grants(NetAccess* access, NetCaps grants)
 {
     access->shown_grants = grants & access->info.offers;
     // The pairings already waiting with the shown code take the ticks as they
-    // are now (review 2026-11-29, access A2): the user unticks SETTINGS after
-    // a device connected, and the device must not be stored with the old ones.
+    // are now: the user unticks SETTINGS after a device connected, and the
+    // device must not be stored with the old ones.
     for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
     {
         NetAccessPeer* peer = &access->peers[i];
@@ -115,10 +115,10 @@ void net_access_end_code(NetAccess* access)
     }
 }
 
-// The shown code was guessed at NET_PAIR_SHOWN_CODE_MAX_FAILURES times (review
-// 2026-11-29, access A4): it ends, with the pairings that took it, and the
-// frontend is told. Counted over every connection: without it a hostile
-// device gets 5 guesses per connection and just connects again.
+// The shown code was guessed at NET_PAIR_SHOWN_CODE_MAX_FAILURES times: it
+// ends, with the pairings that took it, and the frontend is told. Counted over
+// every connection: without it a hostile device gets 5 guesses per connection
+// and just connects again.
 void net_access_end_exhausted_code(NetAccess* access, NetAccessEvent* event)
 {
     host_log(LogLevel::warning, "Network: the shown code got %u wrong attempts: ended",

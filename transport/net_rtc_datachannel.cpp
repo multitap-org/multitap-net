@@ -35,12 +35,80 @@
 
 constexpr uint32_t QUEUE_SIZE = 64;
 
+// libdatachannel's start and cleanup are the whole process's (see "Library
+// lifetime" above), so how many hold it is kept here, under one lock.
 static std::mutex g_library_lock;
 static uint32_t   g_library_users = 0;
+static bool       g_logger = false;   // rtcInitLogger done
 
-static void RTC_API on_log(rtcLogLevel level, const char* message);
-static rtcLogLevel log_level();
-static bool g_logger = false;   // rtcInitLogger done (under g_library_lock: review 2026-11-29, transport A21)
+// Its log is the process's too, and its callback gets no pointer of ours: what
+// on_log remembers is here. The lines come from any of its threads.
+static std::mutex  g_log_lock;
+static double      g_log_first = -1.0;      // when the first line came
+static std::string g_log_last;              // the last line said
+static double      g_log_last_said = 0.0;   // and when
+static uint32_t    g_log_repeats = 0;       // the times it came again since
+
+static void RTC_API on_log(rtcLogLevel level, const char* message)
+{
+    LogLevel ours = LogLevel::info;
+    if (level <= RTC_LOG_ERROR)
+    {
+        ours = LogLevel::error;
+    }
+    else if (level == RTC_LOG_WARNING)
+    {
+        ours = LogLevel::warning;
+    }
+    std::lock_guard<std::mutex> guard(g_log_lock);
+    // With MULTITAP_RTC_LOG: the time since the first line, to see the gaps.
+    double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (g_log_first < 0.0)
+    {
+        g_log_first = now;
+    }
+    // The same line again (libjuice says "Send failed, errno=101" for every
+    // packet to an address there's no route to, an IPv6 one on a host
+    // without IPv6): said once, then counted, and the count said with the
+    // next different line or after 10 s.
+    if (g_log_last == message && now - g_log_last_said < 10.0)
+    {
+        g_log_repeats++;
+        return;
+    }
+    if (g_log_repeats > 0)
+    {
+        host_log(ours, "WebRTC: (the line before, %u more time(s))", g_log_repeats);
+    }
+    g_log_repeats = 0;
+    g_log_last = message;
+    g_log_last_said = now;
+    host_log(ours, "WebRTC: [%.3f] %s", now - g_log_first, message);
+}
+
+// How much libdatachannel says: warnings, or more with MULTITAP_RTC_LOG=info /
+// debug / verbose (to see ICE, DTLS and SCTP step by step; net_rtc_test sets it).
+static rtcLogLevel log_level()
+{
+    const char* wanted = std::getenv("MULTITAP_RTC_LOG");
+    if (wanted == nullptr)
+    {
+        return RTC_LOG_WARNING;
+    }
+    if (std::strcmp(wanted, "info") == 0)
+    {
+        return RTC_LOG_INFO;
+    }
+    if (std::strcmp(wanted, "debug") == 0)
+    {
+        return RTC_LOG_DEBUG;
+    }
+    if (std::strcmp(wanted, "verbose") == 0)
+    {
+        return RTC_LOG_VERBOSE;
+    }
+    return RTC_LOG_WARNING;
+}
 
 static void library_hold()
 {
@@ -285,72 +353,6 @@ static void RTC_API on_closed(int dc, void* user)
 {
     (void)dc;
     push(static_cast<NetRtcPeer*>(user), Queued::failed, nullptr, 0, nullptr);
-}
-
-static void RTC_API on_log(rtcLogLevel level, const char* message)
-{
-    LogLevel ours = LogLevel::info;
-    if (level <= RTC_LOG_ERROR)
-    {
-        ours = LogLevel::error;
-    }
-    else if (level == RTC_LOG_WARNING)
-    {
-        ours = LogLevel::warning;
-    }
-    // With MULTITAP_RTC_LOG: the time since the first line, to see the gaps.
-    static double first = -1.0;
-    double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    if (first < 0.0)
-    {
-        first = now;
-    }
-    // The same line again (libjuice says "Send failed, errno=101" for every
-    // packet to an address there's no route to, an IPv6 one on a host
-    // without IPv6): said once, then counted, and the count said with the
-    // next different line or after 10 s.
-    static std::mutex repeat_lock;
-    static std::string last;
-    static uint32_t repeats = 0;
-    static double last_said = 0.0;
-    std::lock_guard<std::mutex> guard(repeat_lock);
-    if (last == message && now - last_said < 10.0)
-    {
-        repeats++;
-        return;
-    }
-    if (repeats > 0)
-    {
-        host_log(ours, "WebRTC: (the line before, %u more time(s))", repeats);
-    }
-    repeats = 0;
-    last = message;
-    last_said = now;
-    host_log(ours, "WebRTC: [%.3f] %s", now - first, message);
-}
-
-// How much libdatachannel says: warnings, or more with MULTITAP_RTC_LOG=info /
-// debug / verbose (to see ICE, DTLS and SCTP step by step; net_rtc_test sets it).
-static rtcLogLevel log_level()
-{
-    const char* wanted = std::getenv("MULTITAP_RTC_LOG");
-    if (wanted == nullptr)
-    {
-        return RTC_LOG_WARNING;
-    }
-    if (std::strcmp(wanted, "info") == 0)
-    {
-        return RTC_LOG_INFO;
-    }
-    if (std::strcmp(wanted, "debug") == 0)
-    {
-        return RTC_LOG_DEBUG;
-    }
-    if (std::strcmp(wanted, "verbose") == 0)
-    {
-        return RTC_LOG_VERBOSE;
-    }
-    return RTC_LOG_WARNING;
 }
 
 bool net_rtc_only()
@@ -659,9 +661,9 @@ bool net_rtc_poll(NetRtc* rtc, NetRtcEvent* event, double now)
             // while ours is NET_RTC_MAX_MESSAGE): libdatachannel leaves it
             // queued (rtcReceiveMessage only discards what it copied), so
             // every later call meets it again and nothing after it on this
-            // channel is ever delivered (review 2026-11-29, transport A3). No
-            // honest peer sends one (the link's largest message fits): this
-            // peer is closed, reported as disconnected like a failed one.
+            // channel is ever delivered. No honest peer sends one (the link's
+            // largest message fits): this peer is closed, reported as
+            // disconnected like a failed one.
             host_log(LogLevel::warning, "Network: WebRTC peer %u sent a message of %d bytes (largest %u): closed",
                      static_cast<unsigned>(peer->index), size, static_cast<unsigned>(NET_RTC_MAX_MESSAGE));
             teardown(rtc, peer);

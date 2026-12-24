@@ -242,9 +242,9 @@ static uint32_t waiting_count(const NetAccess* access)
     return count;
 }
 
-// Review 2026-11-29, access A5: whoever reaches the port can finish a Noise
-// handshake with a fresh key, so unpaired devices could fill all 8 places and
-// keep paired devices out (a request waits 5 minutes). After a connection was
+// Whoever reaches the port can finish a Noise handshake with a fresh key, so
+// unpaired devices could fill all 8 places and keep paired devices out (a
+// request waits 5 minutes). After a connection was
 // secured: if no place is left (the transport's count, secured or not, plus the
 // ones we already closed that haven't let go yet) and someone is waiting, the
 // oldest waiting peer is closed (it may be the one that just came). A device
@@ -344,8 +344,8 @@ static bool on_authorized_message(NetAccess* access, uint32_t index, const NetSe
 {
     NetAccessPeer* peer = &access->peers[index];
     // Every channel is gated here, by what a client legitimately sends on
-    // it (review 2026-11-29, access A1): a paired device must not reach,
-    // through a channel nobody checked, what its capabilities don't cover.
+    // it: a paired device must not reach, through a channel nobody checked,
+    // what its capabilities don't cover.
     //   input:   pad and speed-test packets (types below NET_MESSAGE_FIRST_APP,
     //            told apart from application messages by that first byte),
     //            GAMEPAD. An application message here (share requests ...)

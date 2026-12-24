@@ -205,9 +205,8 @@ void net_access_on_paired_hello(NetAccess* access, uint32_t index, const uint8_t
 // --- its messages: unpair, grant --------------------------------------------
 
 // What a paired device lets us use there (grant), from a session or its link.
-// Saved only when it changed (review 2026-11-29, access A8): every grant is a
-// load and a save under the file lock, and a device could send them as fast
-// as it likes.
+// Saved only when it changed: every grant is a load and a save under the file
+// lock, and a device could send them as fast as it likes.
 static void store_grant(NetAccess* access, const NetAccessPeer* peer, NetCaps granted)
 {
     NetAccessPeerState state = peer->state;

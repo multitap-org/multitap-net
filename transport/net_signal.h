@@ -39,12 +39,12 @@ constexpr double NET_SIGNAL_CLIENT_SECONDS = 8.0;    // the client: no JOINED by
 constexpr uint32_t NET_SIGNAL_MAX_ROOMS = 64;        // the server's limit per socket
 constexpr size_t NET_SIGNAL_KEY_SIZE = 32;
 constexpr size_t NET_SIGNAL_OVERHEAD = 24 + 16;      // nonce + MAC on every blob
-// The host remembers the nonces of the last offers it took (review 2026-11-29,
-// transport A6): whoever carries the blobs (the beacon, or anyone who sees
-// its WebSocket) could replay a sealed offer forever, each one taking a peer
-// place until NET_RTC_CONNECT_SECONDS. A replayed offer (same nonce) is
-// dropped, and a new offer replaces the room's peer that hasn't come up yet
-// instead of taking one more (one waiting WebRTC peer per room, or per guest).
+// The host remembers the nonces of the last offers it took: whoever carries the
+// blobs (the beacon, or anyone who sees its WebSocket) could replay a sealed
+// offer forever, each one taking a peer place until NET_RTC_CONNECT_SECONDS. A
+// replayed offer (same nonce) is dropped, and a new offer replaces the room's
+// peer that hasn't come up yet instead of taking one more (one waiting WebRTC
+// peer per room, or per guest).
 constexpr uint32_t NET_SIGNAL_SEEN_OFFERS = 256;
 
 // The default signaling URL for a beacon name ("beacon.get-piccolo.app" ->

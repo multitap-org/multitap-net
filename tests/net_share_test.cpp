@@ -265,8 +265,7 @@ static void test_list_pages()
     check(net_share_read_list_result(out, size, &id, &status, &got_start, &total, &page) && page.size() == 1 &&
               page[0].kind == NetShareKind::folder && page[0].name == "ROMS",
           "unknown kind read as a folder");
-    // Names no path of ours could carry come back empty, in their place
-    // (review 2026-11-29, share A14).
+    // Names no path of ours could carry come back empty, in their place.
     std::vector<NetShareEntry> hostile;
     const char* hostile_names[] = {"fine.gba", "a/b", "..", "x\\y", "Zelda: Link.gba", "tab\there", "trail.", "NUL", "ok"};
     for (size_t i = 0; i < sizeof(hostile_names) / sizeof(hostile_names[0]); i++)
@@ -282,7 +281,7 @@ static void test_list_pages()
     {
         bool safe = i == 0 || i == hostile.size() - 1;
 #if !defined(_WIN32)
-        // "trail." and "NUL" are names only Windows can't hold (names-windows-only).
+        // "trail." and "NUL" are names only Windows can't hold.
         safe = safe || hostile[i].name == "trail." || hostile[i].name == "NUL";
 #endif
         kept = safe ? page[i].name == hostile[i].name : page[i].name.empty();

@@ -166,6 +166,32 @@ bool net_wire_done(const NetReader* reader)
     return reader->ok && reader->at == reader->size;
 }
 
+NetReader net_wire_reader_begin(const uint8_t* data, size_t size, uint8_t type, uint32_t* id)
+{
+    NetReader reader;
+    reader.data = data;
+    reader.size = size;
+    if (net_wire_get_u8(&reader) != type)
+    {
+        reader.ok = false;
+    }
+    *id = net_wire_get_u32(&reader);
+    return reader;
+}
+
+NetWriter net_wire_writer_begin(uint8_t* out, size_t capacity, uint8_t type, uint32_t id)
+{
+    NetWriter writer = {out, capacity, 0, true};
+    net_wire_put_u8(&writer, type);
+    net_wire_put_u32(&writer, id);
+    return writer;
+}
+
+size_t net_wire_writer_end(const NetWriter* writer)
+{
+    return writer->ok ? writer->size : 0;
+}
+
 void net_wire_store_u16(uint8_t* out, uint16_t value)
 {
     out[0] = static_cast<uint8_t>(value & 0xFF);

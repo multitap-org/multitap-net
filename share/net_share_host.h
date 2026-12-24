@@ -7,18 +7,17 @@
 // once. A device runs one copy at a time; asking while its copy runs, or while
 // every engine is taken, gets `busy` and asks again.
 //
-// Disk work (review 2026-11-29, transport A5): the network thread never
-// touches the disk for a request. It checks the capability, channel and guest
-// rule, then queues a job (list, get-begin, put-begin; the file manager's
-// rename, delete and new folder) with a snapshot of the
-// shared folders; the host's own worker thread (net_share_host.cpp: one
-// std::thread, a mutex and a condition, the shape of the copy engines')
-// does the canonical / stat / listing / make_directories / free-space calls
-// and writes the answer's bytes or the facts for it. The network thread sends
-// the answer on a later pump, in the order that peer's requests came, after
-// checking again that the device in that slot is still the one that asked
-// and still has SHARE. Answers are NEVER sent from the worker (NetAccess and
-// the transport are for the network thread, under the service lock).
+// Disk work: the network thread never touches the disk for a request. It checks
+// the capability, channel and guest rule, then queues a job (list, get-begin,
+// put-begin; the file manager's rename, delete and new folder) with a snapshot
+// of the shared folders; the host's own worker thread (net_share_host.cpp: one
+// std::thread, a mutex and a condition, the shape of the copy engines') does
+// the canonical / stat / listing / make_directories / free-space calls and
+// writes the answer's bytes or the facts for it. The network thread sends the
+// answer on a later pump, in the order that peer's requests came, after
+// checking again that the device in that slot is still the one that asked and
+// still has SHARE. Answers are NEVER sent from the worker (NetAccess and the
+// transport are for the network thread, under the service lock).
 //
 // Transport: requests and answers on the control channel, chunks on the
 // files channel. Chunks leave only while little is in flight on the
@@ -106,6 +105,7 @@ struct NetShareJob
     uint32_t                  folders_serial = 0;
     std::vector<NetShareRoot> roots;
     std::vector<std::string>  config_refused;
+    std::vector<std::string>  own_folders;
     std::vector<uint8_t>      request;   // list, op: the message
     std::vector<std::string>  busy;      // op: the host paths the copies were using when it arrived
     uint32_t                  id = 0;
@@ -147,18 +147,19 @@ struct NetShareHost
     bool                    quit = false;
     std::vector<NetShareJob> jobs;
     uint64_t                next_serial = 1;
-    uint32_t                folders_serial = 1;                  // changes with set_folders
+    uint32_t                folders_serial = 1;                  // changes with set_folders and as each put ends
     uint32_t                generation[NET_MAX_PEERS] = {};      // per slot, changes whenever its device does
     NetShareHostJobHook     hook = nullptr;
     void*                   hook_user = nullptr;
 
     // The worker's own: the folders its jobs ran against, with the listing
-    // kept for the next pages (cleared when the folders change).
+    // kept for the next pages (forgotten when the folders, or what is in
+    // them, change).
     NetShareFolders         work_folders;
     uint32_t                work_serial = 0;
 
-    // Part files left behind (net_share_folders.h, share A9). The worker
-    // sweeps the old ones at start, whenever the folders change and every
+    // Part files left behind (net_share_folders.h). The worker sweeps the old
+    // ones at start, whenever the folders change and every
     // NET_SHARE_PART_SWEEP_INTERVAL (NetPartSweeper). `sweeper.roots` and
     // `sweeper.wanted` are set under `jobs_lock` (net_share_host_start /
     // set_folders); the rest of it is the worker's: the part files it knows,
@@ -191,9 +192,9 @@ void net_share_host_set_job_hook(NetShareHost* share, NetShareHostJobHook hook, 
 // is cleared for the next one.
 void net_share_host_pump(NetShareHost* share, NetAccess* access, bool streaming);
 
-// The host paths the copies are reading or writing now, every device's (a
-// rename or delete of them is `busy`): on the network thread, or under the
-// service lock.
+// The host paths the copies are reading or writing now, every device's, in
+// place of what `busy` held (a rename or delete of them is `busy`): on the
+// network thread, or under the service lock.
 void net_share_host_busy_paths(NetShareHost* share, std::vector<std::string>* busy);
 
 // The peer left: its copy stops (a put keeps its part file to resume) and

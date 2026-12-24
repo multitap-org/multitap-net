@@ -114,16 +114,16 @@ constexpr size_t NET_PAIR_CODE_DIGITS = 9;
 constexpr size_t NET_PAIR_SLOT_DIGITS = 3;   // the code's first digits: its slot on the beacon
 constexpr uint32_t NET_PAIRING_MAX_FAILURES = 5;   // wrong codes per connection, then it closes
 // A shown code (GENERATE PAIRING CODE) ends after this many guesses at it in
-// total, across every connection (review 2026-11-29, access A4): the
-// per-connection limit alone gives a hostile client unlimited guesses, one
-// more connection at a time. A guess is counted when the host answers a
-// pair_request (the client checks the answer offline and may just leave).
+// total, across every connection: the per-connection limit alone gives a
+// hostile client unlimited guesses, one more connection at a time. A guess is
+// counted when the host answers a pair_request (the client checks the answer
+// offline and may just leave).
 constexpr uint32_t NET_PAIR_SHOWN_CODE_MAX_FAILURES = 10;
 // How long any pairing step waits for the other side (Andrés: 5 min): a
 // request or a shown code on the host (NET_ACCESS_REQUEST_SECONDS), the
 // typing device waiting for the code to be taken, a paired device waiting for
 // its grant. The one number both apps use, and their "5 MIN" text says
-// NET_PAIR_WAIT_SECONDS / 60 (review n4: it was written four times).
+// NET_PAIR_WAIT_SECONDS / 60 (it was written four times).
 constexpr uint32_t NET_PAIR_WAIT_SECONDS = 300;
 constexpr size_t NET_PAIR_CONFIRM_SIZE = 32;
 constexpr size_t NET_PAIR_CI_SIZE = 15 + 2 * NET_KEY_SIZE;   // "multitap-pair 3" + both keys

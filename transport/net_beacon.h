@@ -190,5 +190,4 @@ bool net_beacon_client_start(NetBeaconClient* beacon, const NetAddress* servers,
                              double now);
 void net_beacon_client_stop(NetBeaconClient* beacon);
 void net_beacon_client_update(NetBeaconClient* beacon, NetHost* host, double now);
-bool net_beacon_client_receive(NetBeaconClient* beacon, NetHost* host, const BeaconMessage* message, NetAddress from,
-                               double now);
+bool net_beacon_client_receive(NetBeaconClient* beacon, const BeaconMessage* message, NetAddress from, double now);

@@ -357,9 +357,9 @@ static void test_loopback()
     check(pump_until(&loop, &loop.got_control), "control message arrived");
     check(pump_until(&loop, &loop.got_input), "input message arrived");
 
-    // ENet's own limits are ours (review 2026-11-29, access A6): our largest
-    // message goes through, one past the limit isn't sent, and a peer that
-    // sends more anyway (its limit raised here) is not delivered.
+    // ENet's own limits are ours: our largest message goes through, one past
+    // the limit isn't sent, and a peer that sends more anyway (its limit raised
+    // here) is not delivered.
     check(loop.listener.enet->maximumPacketSize == NET_HOST_MAX_PACKET &&
               loop.listener.enet->maximumWaitingData == NET_HOST_MAX_WAITING &&
               loop.client.enet->maximumPacketSize == NET_HOST_MAX_PACKET,
@@ -405,6 +405,14 @@ static void test_ipv6()
     net_address_to_text(address, text, sizeof(text));
     check(std::strcmp(text, "192.168.1.20:7") == 0, "IPv4 to text, plain");
     check(!net_address_from_text("[2001:db8::5", 1, &address), "a lone bracket is refused");
+    check(net_address_is_literal("192.168.1.20") && net_address_is_literal("2001:db8::5") &&
+              net_address_is_literal("[2001:db8::5]") && net_address_is_literal("fe80::1%wlan0") &&
+              net_address_is_literal("[fe80::1%wlan0]") && net_address_is_literal("::ffff:192.168.1.20"),
+          "addresses are literal");
+    check(!net_address_is_literal("cafe.dad") && !net_address_is_literal("beef") && !net_address_is_literal("a.b:c") &&
+              !net_address_is_literal("example.org") && !net_address_is_literal("") &&
+              !net_address_is_literal("%wlan0") && !net_address_is_literal("[2001:db8::5"),
+          "names aren't, even one all of hexadecimal letters");
 
     Loopback loop;
     if (!net_host_create_listener(&loop.listener, 0, "V6"))
@@ -688,9 +696,9 @@ static void raw_pump(NetSession* listener, NetHost* raw, int milliseconds, uint3
     }
 }
 
-// The per-address limits (pending table, per-address-limit): one address
-// holds at most NET_SESSION_HANDSHAKES_PER_ADDRESS handshakes at once, and
-// makes at most NET_SESSION_ATTEMPTS_PER_ADDRESS connections per window.
+// The per-address limits: one address holds at most
+// NET_SESSION_HANDSHAKES_PER_ADDRESS handshakes at once, and makes at most
+// NET_SESSION_ATTEMPTS_PER_ADDRESS connections per window.
 static void test_address_limits()
 {
     NetSession* listener = new NetSession();

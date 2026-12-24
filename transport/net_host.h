@@ -17,7 +17,7 @@
 //   - client: an ephemeral port; sends discovery requests and connects.
 // Both are polled from the caller's loop (net_host_poll, never blocks).
 //
-// Channels (decided 2026-11-19, see docs/design-notes.md "Netcode"):
+// Channels:
 //   control  reliable, in order: everything that must arrive
 //   input    unreliable, sequenced (late packets are dropped, never
 //            reordered): input frames, which carry the last few frames each
@@ -34,7 +34,7 @@
 // LAN discovery is IPv4 broadcast (every LAN has IPv4); IPv6 matters across
 // the internet, where it often avoids NAT altogether.
 //
-// Ports (Andrés, 2026-12-04; docs/design-notes.md "Network ports"): both are
+// Ports (Andrés, 2026-12-04): both are
 // below 32768, out of the range Linux and Android hand out at random to
 // outgoing connections (32768-60999): on the SHIELD Portable X1 the old
 // 55420 was taken by a system app's DNS socket, and piccolo couldn't listen.
@@ -79,18 +79,18 @@ constexpr uint32_t NET_NO_PEER = UINT32_MAX;
 constexpr uint32_t NET_MAX_DISCOVERED = 16;   // replies kept between two polls; more are dropped
 constexpr uint32_t NET_MAX_BEACON_QUEUED = 16;   // beacon messages kept between two polls; more are dropped
 // What ENet accepts from a peer (net_host_create_*), instead of its defaults of
-// 32 MiB each (review 2026-11-29, access A6: a peer that hasn't authenticated
-// could announce a 32 MiB message and make us allocate its reassembly buffer).
-// The largest packet we send is one sealed Noise message, NET_NOISE_MAX_MESSAGE
-// (65535 bytes: the control channel's biggest, a share listing page); the
-// files channel sends 16 KiB chunks, input and stream packets are about 1 KiB.
-// 70 KiB is the headroom NET_RTC_MAX_MESSAGE gives WebRTC. Waiting data is what
-// one peer may have received and not yet had polled (reliable data held for
-// order, fragments being put together). The same limit holds on the client's
-// side, where the host's stream arrives: one coded frame may be 4.5 MB
-// (NET_STREAM_MAX_CHUNKS, frontends-common) in a burst between two polls, and
-// a limit under it would drop pieces of every large keyframe. 8 MiB holds one
-// with room, and is still a quarter of ENet's default.
+// 32 MiB each (a peer that hasn't authenticated could announce a 32 MiB message
+// and make us allocate its reassembly buffer). The largest packet we send is
+// one sealed Noise message, NET_NOISE_MAX_MESSAGE (65535 bytes: the control
+// channel's biggest, a share listing page); the files channel sends 16 KiB
+// chunks, input and stream packets are about 1 KiB. 70 KiB is the headroom
+// NET_RTC_MAX_MESSAGE gives WebRTC. Waiting data is what one peer may have
+// received and not yet had polled (reliable data held for order, fragments
+// being put together). The same limit holds on the client's side, where the
+// host's stream arrives: one coded frame may be 4.5 MB (NET_STREAM_MAX_CHUNKS,
+// frontends-common) in a burst between two polls, and a limit under it would
+// drop pieces of every large keyframe. 8 MiB holds one with room, and is still
+// a quarter of ENet's default.
 constexpr size_t NET_HOST_MAX_PACKET = 70 * 1024;
 constexpr size_t NET_HOST_MAX_WAITING = 8 * 1024 * 1024;
 

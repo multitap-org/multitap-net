@@ -1,8 +1,8 @@
 #pragma once
 
-// Pairing's steps as both apps show them, with no GUI (review u33: piccolo and
-// piccoletto each wrote them, and worked out what happened in their own way).
-// Two sides, each a plain struct the app's window or screen reads:
+// Pairing's steps as both apps show them, with no GUI (piccolo and piccoletto
+// each wrote them, and worked out what happened in their own way). Two sides,
+// each a plain struct the app's window or screen reads:
 //
 // NetPairTry, PAIR A DEVICE (this side types the code the other one shows):
 //   list      nothing running (the pick is the app's), or the last try's notice
@@ -199,7 +199,6 @@ const char* net_pair_offer_notice_key(const NetPairOffer* o);
 // The same for a notice already taken out of either side (a gone code's
 // words without a NetPairOffer at hand): `refusal` matters only for refused.
 const char* net_pair_notice_key(NetPairNotice notice, NetClientRefusal refusal);
-const char* net_pair_notice_english(NetPairNotice notice, NetClientRefusal refusal);
 // The English words of those keys (logs, an app without a table).
 const char* net_pair_try_notice_english(const NetPairTry* t);
 const char* net_pair_offer_notice_english(const NetPairOffer* o);

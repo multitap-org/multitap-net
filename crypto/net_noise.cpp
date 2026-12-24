@@ -227,10 +227,10 @@ static bool decrypt_and_hash(NetNoise* noise, const uint8_t* data, size_t size, 
     return true;
 }
 
-// False when the result is all zeros: the other key is a low-order point
-// (review 2026-11-29, access A9). Such a key gives the same shared secret
-// whatever our secret is, so a device pairing with one could be impersonated
-// by anyone; X25519 says to refuse it (RFC 7748, 6.1), as CPace already does.
+// False when the result is all zeros: the other key is a low-order point. Such
+// a key gives the same shared secret whatever our secret is, so a device
+// pairing with one could be impersonated by anyone; X25519 says to refuse it
+// (RFC 7748, 6.1), as CPace already does.
 static bool dh_mix(NetNoise* noise, const uint8_t* secret, const uint8_t* public_key)
 {
     static const uint8_t ZERO[NET_KEY_SIZE] = {};

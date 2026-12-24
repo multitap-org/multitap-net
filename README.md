@@ -3,15 +3,33 @@
 Multitap's network core: what piccolo, piccoletto and piccolino use to find,
 pair with and talk to each other. No GUI: no SDL, ImGui or Vulkan.
 
+Where things are, one folder per layer (every folder is an include folder, so
+a header is included by its bare name):
+
+- `transport/`: the UDP port, LAN discovery, encrypted links and sessions, the
+  beacon, WebRTC and its signaling.
+- `crypto/`: Noise, CPace and the random source.
+- `access/`: this device's identity, the paired devices, pairing, guest links,
+  the host side (`net_access`) and the client side (`net_client`).
+- `messages/`: the fields every message is made of, browsing and loading games,
+  the speed test.
+- `share/`: files between devices.
+
+What each part is:
+
 - **One UDP port** (`net_host`; its WebRTC peers in `net_host_rtc`): ENet
   connections and LAN discovery (`net_discovery`) share it; addresses and
-  names in `net_address`.
+  names in `net_address`; `net_memory` keeps ENet's packets from allocating;
+  `net_timing` has the timers of paired links and sessions.
 - **Encrypted links**: Noise XX (`net_noise`) on Monocypher, one channel set
   per peer (`net_link`, `net_session`).
 - **Pairing and capabilities**: a 9-digit code through CPace (`net_cpace`,
   `net_pairing`), made and shown by the device asked to pair (it grants the
-  permissions); the device's identity and one record per paired device with
-  both directions (`net_trust`); capabilities as independent bits (GAMEPAD,
+  permissions). Its steps as both apps show them, with no GUI, are in
+  `net_pair_flow` (PAIR A DEVICE and the side that shows the code), and the
+  devices found on the LAN to pick from in `net_discovery_list`. The device's
+  identity and one record per paired device with both directions are in
+  `net_trust`. Capabilities are independent bits (GAMEPAD,
   STREAM, SETTINGS, SHARE: what a device may use is its grant ∩ what the host
   offers ∩ what it uses), on the host (`net_access`, with
   `net_access_devices`, `net_access_pairing`, `net_access_guest`) and the
@@ -22,14 +40,22 @@ pair with and talk to each other. No GUI: no SDL, ImGui or Vulkan.
   offline within a second) reach the other side with no feature in use.
 - **Across the internet**: the
   [beacon](https://github.com/multitap-org/multitap-beacon) introduces peers
-  and helps punch through NATs (`net_beacon`); it never relays. WebRTC data
+  and helps punch through NATs (`net_beacon`; its name looked up without
+  waiting in `net_beacon_lookup`); it never relays. WebRTC data
   channels (`net_rtc_*`, signaling in `net_signal`) carry the same channels:
   libdatachannel natively, the browser's own WebRTC in Emscripten builds
   (`net_webrtc.js`).
-- **SHARE**: listing and copying files between devices granted SHARE
-  (`net_share*`); CONFIG never shows a device's identity or paired devices.
+- **SHARE** (FILE TRANSFER in the apps): listing and copying files between
+  devices granted SHARE. The messages are in `net_share`; the shared folders and
+  the rules that keep every path inside them in `net_share_folders` (CONFIG
+  never shows a device's identity or paired devices); one copy running, with its
+  thread, in `net_share_engine`; the side that serves in `net_share_host`, the
+  one that asks in `net_share_client`; and `net_share_link` is piccolo's
+  connection to another device as its client (FILE MANAGER and PAIR A DEVICE), on
+  its own thread.
 - Messages: `net_wire` (fields, little-endian numbers, UTF-8 cuts),
-  `net_content` (browsing and loading games), `net_speed` (speed test).
+  `net_content` (browsing and loading games), `net_content_path` (what a safe
+  virtual path is, for games and SHARE), `net_speed` (speed test).
 
 ## Building
 

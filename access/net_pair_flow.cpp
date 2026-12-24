@@ -417,7 +417,7 @@ uint32_t net_pair_offer_take(NetPairOffer* o, const NetAccessEvent* event, doubl
 
 // --- Notices --------------------------------------------------------------------
 
-static const char* notice_key(NetPairNotice notice, NetClientRefusal refusal)
+const char* net_pair_notice_key(NetPairNotice notice, NetClientRefusal refusal)
 {
     // No default: a new notice must get its key here (the compiler says so).
     switch (notice)
@@ -462,19 +462,9 @@ static const char* notice_english(NetPairNotice notice, NetClientRefusal refusal
     return "PAIRING FAILED";
 }
 
-const char* net_pair_notice_key(NetPairNotice notice, NetClientRefusal refusal)
-{
-    return notice_key(notice, refusal);
-}
-
-const char* net_pair_notice_english(NetPairNotice notice, NetClientRefusal refusal)
-{
-    return notice_english(notice, refusal);
-}
-
 const char* net_pair_try_notice_key(const NetPairTry* t)
 {
-    return notice_key(t->notice, t->refusal);
+    return net_pair_notice_key(t->notice, t->refusal);
 }
 
 const char* net_pair_try_notice_english(const NetPairTry* t)
@@ -484,7 +474,7 @@ const char* net_pair_try_notice_english(const NetPairTry* t)
 
 const char* net_pair_offer_notice_key(const NetPairOffer* o)
 {
-    return notice_key(o->notice, NetClientRefusal::none);
+    return net_pair_notice_key(o->notice, NetClientRefusal::none);
 }
 
 const char* net_pair_offer_notice_english(const NetPairOffer* o)

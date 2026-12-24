@@ -583,10 +583,8 @@ static int32_t client_server_index(const NetBeaconClient* beacon, NetAddress fro
     return -1;
 }
 
-bool net_beacon_client_receive(NetBeaconClient* beacon, NetHost* host, const BeaconMessage* message, NetAddress from,
-                               double now)
+bool net_beacon_client_receive(NetBeaconClient* beacon, const BeaconMessage* message, NetAddress from, double now)
 {
-    (void)host;
     if (beacon->state == NetBeaconMeetState::idle || beacon->state == NetBeaconMeetState::failed)
     {
         return false;

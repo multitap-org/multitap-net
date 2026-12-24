@@ -6,7 +6,6 @@
 #include "net_share_link.h"
 
 #include <chrono>
-#include <cstring>
 
 #include "host_log.h"
 #include "net_link.h"
@@ -78,7 +77,7 @@ static void poll_client(NetShareLink* link)
         case NetClientEventType::unpaired:
             // The host forgot us (the client dropped it from our list too);
             // its `closed` follows and must not turn this into a plain
-            // "couldn't connect" (review n7): the user has to pair again.
+            // "couldn't connect": the user has to pair again.
             link->unpaired_by_host = true;
             link->refusal = NetClientRefusal::not_paired;
             host_log(LogLevel::info, "Network: share: %s unpaired us", link->client.host.name);
@@ -229,7 +228,9 @@ bool net_share_link_start(NetShareLink* link, const NetKeypair* identity, const 
     net_share_client_start(&link->share, &link->folders);
     link->state = NetShareLinkState::idle;
     link->refusal = NetClientRefusal::none;
+    uint32_t lan_revision = link->lan.revision;
     link->lan = NetDiscoveryList{};
+    link->lan.revision = lan_revision + 1;   // goes on over a stop and a start: a status kept meanwhile is old
     net_discovery_list_set_own_key(&link->lan, link->client.our_key);
     link->running = true;
     link->thread = std::thread(run, link);
@@ -365,8 +366,8 @@ bool net_share_link_connect_paired(NetShareLink* link, uint32_t device)
     {
         return false;
     }
-    // The beacon it was last reached through (net_devices.cfg, review n17: a
-    // device paired through a self-hosted beacon), else the setting.
+    // The beacon it was last reached through (net_devices.cfg: a device
+    // paired through a self-hosted beacon), else the setting.
     std::string beacon = link->client.trust.devices[device].beacon;
     if (beacon.empty())
     {
@@ -429,16 +430,39 @@ void net_share_link_take_events(NetShareLink* link, std::vector<NetClientEvent>*
 
 // --- Status -----------------------------------------------------------------
 
+// With the lock held: the lists the status shows, copied when they changed
+// since this same status was filled.
+static void copy_lists(NetShareLink* link, NetShareLinkStatus* status)
+{
+    // Paired by key, never by name (every install may be called PICCOLO).
+    net_discovery_list_mark_paired(&link->lan, &link->client.trust);
+    // Both only go up, so their sum tells any change of either.
+    uint32_t revision = link->lan.revision + link->client.lists_revision;
+    if (status->lists_of == link && status->lists_revision == revision)
+    {
+        return;
+    }
+    status->lists_of = link;
+    status->lists_revision = revision;
+    status->found.assign(link->lan.found, link->lan.found + link->lan.count);
+    status->paired_devices = link->client.trust.devices;
+    status->paired.clear();
+    for (size_t i = 0; i < status->paired_devices.size(); i++)
+    {
+        status->paired.push_back(status->paired_devices[i].name);
+    }
+    status->paired_online.clear();
+    if (link->client.presence_answered && link->client.online.size() == status->paired_devices.size())
+    {
+        status->paired_online = link->client.online;
+    }
+}
+
 void net_share_link_status(NetShareLink* link, NetShareLinkStatus* status)
 {
     std::lock_guard<std::mutex> guard(link->lock);
     bool ready = link->state == NetShareLinkState::ready;
     status->newly_paired = ready && link->newly_paired;
-    std::memcpy(status->host_key, link->client.host_key, NET_KEY_SIZE);
-    if (!ready)
-    {
-        std::memset(status->host_key, 0, NET_KEY_SIZE);
-    }
     status->state = link->state;
     status->refusal = link->refusal;
     status->caps = ready ? link->client.caps : 0;
@@ -446,26 +470,8 @@ void net_share_link_status(NetShareLink* link, NetShareLinkStatus* status)
     status->code_retry = status->code_needed && link->code_retry;
     status->host_name = ready || status->code_needed ? link->client.host.name : "";
     status->host_kind = link->client.host.kind;
-    status->host_uses = link->client.host.uses;
-    status->host_signed = link->client.host_signed;
     status->device = ready ? link->client.device : -1;
-    status->paired_online = link->client.presence_answered &&
-                                    link->client.online.size() == link->client.trust.devices.size()
-                                ? link->client.online
-                                : std::vector<uint8_t>();
-    // Paired by key, never by name (every install may be called PICCOLO).
-    net_discovery_list_mark_paired(&link->lan, &link->client.trust);
-    status->found.clear();
-    for (uint32_t i = 0; i < link->lan.count; i++)
-    {
-        status->found.push_back(link->lan.found[i]);
-    }
-    status->paired.clear();
-    for (size_t i = 0; i < link->client.trust.devices.size(); i++)
-    {
-        status->paired.push_back(link->client.trust.devices[i].name);
-    }
-    status->paired_devices = link->client.trust.devices;
+    copy_lists(link, status);
     status->trust_readable = link->client.trust_readable;
     status->forget_result = link->client.forget_result;
     status->forget_count = link->client.forget_count;
@@ -483,12 +489,6 @@ bool net_share_link_set_grants(NetShareLink* link, uint32_t device, NetCaps gran
     link->newly_paired = false;   // the DONE screen's ticks are in
     net_client_set_grants(&link->client, device, grants);
     return true;
-}
-
-bool net_share_link_forget_host(NetShareLink* link, uint32_t device)
-{
-    std::lock_guard<std::mutex> guard(link->lock);
-    return link->running && net_client_unpair(&link->client, device);
 }
 
 bool net_share_link_forget_host_reachable(NetShareLink* link, uint32_t device)
@@ -573,14 +573,5 @@ void net_share_link_busy_paths(NetShareLink* link, std::vector<std::string>* pat
 {
     std::lock_guard<std::mutex> guard(link->lock);
     paths->clear();
-    NetShareEngine* engine = &link->share.engine;
-    std::lock_guard<std::mutex> engine_guard(engine->lock);
-    if (engine->role != NetShareRole::none && !engine->finished)
-    {
-        paths->push_back(engine->path);
-        if (!engine->target.empty())
-        {
-            paths->push_back(engine->target);
-        }
-    }
+    net_share_engine_busy_paths(&link->share.engine, paths);
 }

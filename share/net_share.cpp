@@ -5,28 +5,6 @@
 #include "net_content_path.h"
 #include "net_wire.h"
 
-// The message's type byte and id.
-static NetReader reader_begin(const uint8_t* data, size_t size, NetShareMessage type, uint32_t* id)
-{
-    NetReader reader;
-    reader.data = data;
-    reader.size = size;
-    if (net_wire_get_u8(&reader) != static_cast<uint8_t>(type))
-    {
-        reader.ok = false;
-    }
-    *id = net_wire_get_u32(&reader);
-    return reader;
-}
-
-static NetWriter writer_begin(uint8_t* out, size_t capacity, NetShareMessage type, uint32_t id)
-{
-    NetWriter writer = {out, capacity, 0, true};
-    net_wire_put_u8(&writer, static_cast<uint8_t>(type));
-    net_wire_put_u32(&writer, id);
-    return writer;
-}
-
 static void read_status(NetReader* reader, NetShareStatus* status)
 {
     uint8_t value = net_wire_get_u8(reader);
@@ -38,15 +16,21 @@ static void read_status(NetReader* reader, NetShareStatus* status)
     *status = static_cast<NetShareStatus>(value);
 }
 
-static size_t writer_end(const NetWriter* writer)
-{
-    return writer->ok ? writer->size : 0;
-}
-
 bool net_share_is_message(uint8_t type)
 {
     return type >= static_cast<uint8_t>(NetShareMessage::list_request) &&
            type <= static_cast<uint8_t>(NetShareMessage::why);
+}
+
+NetChannel net_share_channel(uint8_t type)
+{
+    // A copy's end goes after its last chunk, on the same channel: channels
+    // are ordered each on its own (ENet's, WebRTC's streams), and an end on
+    // control overtook the chunks still queued (every copy through WebRTC
+    // stopped as "an end before the whole file").
+    return type == static_cast<uint8_t>(NetShareMessage::chunk) || type == static_cast<uint8_t>(NetShareMessage::end)
+               ? NetChannel::files
+               : NetChannel::control;
 }
 
 // ---------------------------------------------------------------------------
@@ -55,15 +39,15 @@ bool net_share_is_message(uint8_t type)
 
 size_t net_share_write_list_request(uint8_t* out, size_t capacity, uint32_t id, uint32_t start, const char* path)
 {
-    NetWriter writer = writer_begin(out, capacity, NetShareMessage::list_request, id);
+    NetWriter writer = net_wire_writer_begin(out, capacity, static_cast<uint8_t>(NetShareMessage::list_request), id);
     net_wire_put_u32(&writer, start);
     net_wire_put_text(&writer, path, std::strlen(path));
-    return writer_end(&writer);
+    return net_wire_writer_end(&writer);
 }
 
 bool net_share_read_list_request(const uint8_t* data, size_t size, uint32_t* id, uint32_t* start, std::string* path)
 {
-    NetReader reader = reader_begin(data, size, NetShareMessage::list_request, id);
+    NetReader reader = net_wire_reader_begin(data, size, static_cast<uint8_t>(NetShareMessage::list_request), id);
     *start = net_wire_get_u32(&reader);
     net_wire_get_text(&reader, path);
     return net_wire_done(&reader);
@@ -74,7 +58,7 @@ size_t net_share_write_list_result(uint8_t* out, size_t capacity, uint32_t id, N
 {
     bool ok = status == NetShareStatus::ok;
     uint32_t total = ok ? static_cast<uint32_t>(entries->size()) : 0;
-    NetWriter writer = writer_begin(out, capacity, NetShareMessage::list_result, id);
+    NetWriter writer = net_wire_writer_begin(out, capacity, static_cast<uint8_t>(NetShareMessage::list_result), id);
     net_wire_put_u8(&writer, static_cast<uint8_t>(status));
     net_wire_put_u32(&writer, start);
     net_wire_put_u32(&writer, total);
@@ -111,7 +95,7 @@ bool net_share_read_list_result(const uint8_t* data, size_t size, uint32_t* id, 
                                 uint32_t* start, uint32_t* total, std::vector<NetShareEntry>* entries)
 {
     entries->clear();
-    NetReader reader = reader_begin(data, size, NetShareMessage::list_result, id);
+    NetReader reader = net_wire_reader_begin(data, size, static_cast<uint8_t>(NetShareMessage::list_result), id);
     read_status(&reader, status);
     *start = net_wire_get_u32(&reader);
     *total = net_wire_get_u32(&reader);
@@ -128,9 +112,9 @@ bool net_share_read_list_result(const uint8_t* data, size_t size, uint32_t* id, 
         if (!net_content_part_is_safe(&entry.name))
         {
             // A name the other side lists that no path of ours could carry
-            // ("a/b", "..", a ':' ...; review 2026-11-29, share A14): it
-            // keeps its place in the page (the page arithmetic counts it) but
-            // with no name, and the client drops it.
+            // ("a/b", "..", a ':' ...): it keeps its place in the page (the
+            // page arithmetic counts it) but with no name, and the client drops
+            // it.
             entry.name.clear();
         }
         entries->push_back(entry);
@@ -144,15 +128,15 @@ bool net_share_read_list_result(const uint8_t* data, size_t size, uint32_t* id, 
 
 size_t net_share_write_get_request(uint8_t* out, size_t capacity, uint32_t id, uint64_t offset, const char* path)
 {
-    NetWriter writer = writer_begin(out, capacity, NetShareMessage::get_request, id);
+    NetWriter writer = net_wire_writer_begin(out, capacity, static_cast<uint8_t>(NetShareMessage::get_request), id);
     net_wire_put_u64(&writer, offset);
     net_wire_put_text(&writer, path, std::strlen(path));
-    return writer_end(&writer);
+    return net_wire_writer_end(&writer);
 }
 
 bool net_share_read_get_request(const uint8_t* data, size_t size, uint32_t* id, uint64_t* offset, std::string* path)
 {
-    NetReader reader = reader_begin(data, size, NetShareMessage::get_request, id);
+    NetReader reader = net_wire_reader_begin(data, size, static_cast<uint8_t>(NetShareMessage::get_request), id);
     *offset = net_wire_get_u64(&reader);
     net_wire_get_text(&reader, path);
     return net_wire_done(&reader);
@@ -161,17 +145,17 @@ bool net_share_read_get_request(const uint8_t* data, size_t size, uint32_t* id, 
 size_t net_share_write_get_ready(uint8_t* out, size_t capacity, uint32_t id, NetShareStatus status,
                                  uint64_t file_size, uint64_t mtime)
 {
-    NetWriter writer = writer_begin(out, capacity, NetShareMessage::get_ready, id);
+    NetWriter writer = net_wire_writer_begin(out, capacity, static_cast<uint8_t>(NetShareMessage::get_ready), id);
     net_wire_put_u8(&writer, static_cast<uint8_t>(status));
     net_wire_put_u64(&writer, file_size);
     net_wire_put_u64(&writer, mtime);
-    return writer_end(&writer);
+    return net_wire_writer_end(&writer);
 }
 
 bool net_share_read_get_ready(const uint8_t* data, size_t size, uint32_t* id, NetShareStatus* status,
                               uint64_t* file_size, uint64_t* mtime)
 {
-    NetReader reader = reader_begin(data, size, NetShareMessage::get_ready, id);
+    NetReader reader = net_wire_reader_begin(data, size, static_cast<uint8_t>(NetShareMessage::get_ready), id);
     read_status(&reader, status);
     *file_size = net_wire_get_u64(&reader);
     *mtime = net_wire_get_u64(&reader);
@@ -181,18 +165,18 @@ bool net_share_read_get_ready(const uint8_t* data, size_t size, uint32_t* id, Ne
 size_t net_share_write_put_request(uint8_t* out, size_t capacity, uint32_t id, uint64_t file_size, uint64_t mtime,
                                    uint8_t flags, const char* path)
 {
-    NetWriter writer = writer_begin(out, capacity, NetShareMessage::put_request, id);
+    NetWriter writer = net_wire_writer_begin(out, capacity, static_cast<uint8_t>(NetShareMessage::put_request), id);
     net_wire_put_u64(&writer, file_size);
     net_wire_put_u64(&writer, mtime);
     net_wire_put_u8(&writer, flags);
     net_wire_put_text(&writer, path, std::strlen(path));
-    return writer_end(&writer);
+    return net_wire_writer_end(&writer);
 }
 
 bool net_share_read_put_request(const uint8_t* data, size_t size, uint32_t* id, uint64_t* file_size, uint64_t* mtime,
                                 uint8_t* flags, std::string* path)
 {
-    NetReader reader = reader_begin(data, size, NetShareMessage::put_request, id);
+    NetReader reader = net_wire_reader_begin(data, size, static_cast<uint8_t>(NetShareMessage::put_request), id);
     *file_size = net_wire_get_u64(&reader);
     *mtime = net_wire_get_u64(&reader);
     *flags = net_wire_get_u8(&reader);
@@ -206,16 +190,16 @@ bool net_share_read_put_request(const uint8_t* data, size_t size, uint32_t* id, 
 
 size_t net_share_write_put_ready(uint8_t* out, size_t capacity, uint32_t id, NetShareStatus status, uint64_t offset)
 {
-    NetWriter writer = writer_begin(out, capacity, NetShareMessage::put_ready, id);
+    NetWriter writer = net_wire_writer_begin(out, capacity, static_cast<uint8_t>(NetShareMessage::put_ready), id);
     net_wire_put_u8(&writer, static_cast<uint8_t>(status));
     net_wire_put_u64(&writer, offset);
-    return writer_end(&writer);
+    return net_wire_writer_end(&writer);
 }
 
 bool net_share_read_put_ready(const uint8_t* data, size_t size, uint32_t* id, NetShareStatus* status,
                               uint64_t* offset)
 {
-    NetReader reader = reader_begin(data, size, NetShareMessage::put_ready, id);
+    NetReader reader = net_wire_reader_begin(data, size, static_cast<uint8_t>(NetShareMessage::put_ready), id);
     read_status(&reader, status);
     *offset = net_wire_get_u64(&reader);
     return net_wire_done(&reader);
@@ -232,7 +216,7 @@ size_t net_share_write_chunk(uint8_t* out, size_t capacity, uint32_t id, uint64_
     {
         return 0;
     }
-    NetWriter writer = writer_begin(out, capacity, NetShareMessage::chunk, id);
+    NetWriter writer = net_wire_writer_begin(out, capacity, static_cast<uint8_t>(NetShareMessage::chunk), id);
     net_wire_put_u64(&writer, offset);
     if (!writer.ok || !net_wire_room(&writer, count))
     {
@@ -245,7 +229,7 @@ size_t net_share_write_chunk(uint8_t* out, size_t capacity, uint32_t id, uint64_
 bool net_share_read_chunk(const uint8_t* data, size_t size, uint32_t* id, uint64_t* offset, const uint8_t** bytes,
                           size_t* count)
 {
-    NetReader reader = reader_begin(data, size, NetShareMessage::chunk, id);
+    NetReader reader = net_wire_reader_begin(data, size, static_cast<uint8_t>(NetShareMessage::chunk), id);
     *offset = net_wire_get_u64(&reader);
     if (!reader.ok || reader.at != NET_SHARE_CHUNK_HEADER)
     {
@@ -263,21 +247,21 @@ bool net_share_read_chunk(const uint8_t* data, size_t size, uint32_t* id, uint64
 
 size_t net_share_write_progress(uint8_t* out, size_t capacity, uint32_t id, uint64_t received)
 {
-    NetWriter writer = writer_begin(out, capacity, NetShareMessage::progress, id);
+    NetWriter writer = net_wire_writer_begin(out, capacity, static_cast<uint8_t>(NetShareMessage::progress), id);
     net_wire_put_u64(&writer, received);
-    return writer_end(&writer);
+    return net_wire_writer_end(&writer);
 }
 
 bool net_share_read_progress(const uint8_t* data, size_t size, uint32_t* id, uint64_t* received)
 {
-    NetReader reader = reader_begin(data, size, NetShareMessage::progress, id);
+    NetReader reader = net_wire_reader_begin(data, size, static_cast<uint8_t>(NetShareMessage::progress), id);
     *received = net_wire_get_u64(&reader);
     return net_wire_done(&reader);
 }
 
 size_t net_share_write_end(uint8_t* out, size_t capacity, uint32_t id, const uint8_t* hash)
 {
-    NetWriter writer = writer_begin(out, capacity, NetShareMessage::end, id);
+    NetWriter writer = net_wire_writer_begin(out, capacity, static_cast<uint8_t>(NetShareMessage::end), id);
     if (!writer.ok || !net_wire_room(&writer, NET_SHARE_HASH_SIZE))
     {
         return 0;
@@ -288,7 +272,7 @@ size_t net_share_write_end(uint8_t* out, size_t capacity, uint32_t id, const uin
 
 bool net_share_read_end(const uint8_t* data, size_t size, uint32_t* id, uint8_t* hash)
 {
-    NetReader reader = reader_begin(data, size, NetShareMessage::end, id);
+    NetReader reader = net_wire_reader_begin(data, size, static_cast<uint8_t>(NetShareMessage::end), id);
     if (!reader.ok || !net_wire_has(&reader, NET_SHARE_HASH_SIZE))
     {
         return false;
@@ -300,40 +284,40 @@ bool net_share_read_end(const uint8_t* data, size_t size, uint32_t* id, uint8_t*
 
 size_t net_share_write_result(uint8_t* out, size_t capacity, uint32_t id, NetShareStatus status)
 {
-    NetWriter writer = writer_begin(out, capacity, NetShareMessage::result, id);
+    NetWriter writer = net_wire_writer_begin(out, capacity, static_cast<uint8_t>(NetShareMessage::result), id);
     net_wire_put_u8(&writer, static_cast<uint8_t>(status));
-    return writer_end(&writer);
+    return net_wire_writer_end(&writer);
 }
 
 bool net_share_read_result(const uint8_t* data, size_t size, uint32_t* id, NetShareStatus* status)
 {
-    NetReader reader = reader_begin(data, size, NetShareMessage::result, id);
+    NetReader reader = net_wire_reader_begin(data, size, static_cast<uint8_t>(NetShareMessage::result), id);
     read_status(&reader, status);
     return net_wire_done(&reader);
 }
 
 size_t net_share_write_cancel(uint8_t* out, size_t capacity, uint32_t id)
 {
-    NetWriter writer = writer_begin(out, capacity, NetShareMessage::cancel, id);
-    return writer_end(&writer);
+    NetWriter writer = net_wire_writer_begin(out, capacity, static_cast<uint8_t>(NetShareMessage::cancel), id);
+    return net_wire_writer_end(&writer);
 }
 
 bool net_share_read_cancel(const uint8_t* data, size_t size, uint32_t* id)
 {
-    NetReader reader = reader_begin(data, size, NetShareMessage::cancel, id);
+    NetReader reader = net_wire_reader_begin(data, size, static_cast<uint8_t>(NetShareMessage::cancel), id);
     return net_wire_done(&reader);
 }
 
 size_t net_share_write_why(uint8_t* out, size_t capacity, uint32_t id, NetShareReason reason)
 {
-    NetWriter writer = writer_begin(out, capacity, NetShareMessage::why, id);
+    NetWriter writer = net_wire_writer_begin(out, capacity, static_cast<uint8_t>(NetShareMessage::why), id);
     net_wire_put_u8(&writer, static_cast<uint8_t>(reason));
-    return writer_end(&writer);
+    return net_wire_writer_end(&writer);
 }
 
 bool net_share_read_why(const uint8_t* data, size_t size, uint32_t* id, NetShareReason* reason)
 {
-    NetReader reader = reader_begin(data, size, NetShareMessage::why, id);
+    NetReader reader = net_wire_reader_begin(data, size, static_cast<uint8_t>(NetShareMessage::why), id);
     uint8_t code = net_wire_get_u8(&reader);
     *reason = code > NET_SHARE_REASON_LAST ? NetShareReason::other : static_cast<NetShareReason>(code);
     return net_wire_done(&reader);
@@ -345,16 +329,16 @@ bool net_share_read_why(const uint8_t* data, size_t size, uint32_t* id, NetShare
 
 size_t net_share_write_rename_request(uint8_t* out, size_t capacity, uint32_t id, const char* from, const char* to)
 {
-    NetWriter writer = writer_begin(out, capacity, NetShareMessage::rename_request, id);
+    NetWriter writer = net_wire_writer_begin(out, capacity, static_cast<uint8_t>(NetShareMessage::rename_request), id);
     net_wire_put_text(&writer, from, std::strlen(from));
     net_wire_put_text(&writer, to, std::strlen(to));
-    return writer_end(&writer);
+    return net_wire_writer_end(&writer);
 }
 
 bool net_share_read_rename_request(const uint8_t* data, size_t size, uint32_t* id, std::string* from,
                                    std::string* to)
 {
-    NetReader reader = reader_begin(data, size, NetShareMessage::rename_request, id);
+    NetReader reader = net_wire_reader_begin(data, size, static_cast<uint8_t>(NetShareMessage::rename_request), id);
     net_wire_get_text(&reader, from);
     net_wire_get_text(&reader, to);
     return net_wire_done(&reader);
@@ -363,15 +347,15 @@ bool net_share_read_rename_request(const uint8_t* data, size_t size, uint32_t* i
 // delete_request and folder_request: an id and one path.
 static size_t write_path_request(uint8_t* out, size_t capacity, NetShareMessage type, uint32_t id, const char* path)
 {
-    NetWriter writer = writer_begin(out, capacity, type, id);
+    NetWriter writer = net_wire_writer_begin(out, capacity, static_cast<uint8_t>(type), id);
     net_wire_put_text(&writer, path, std::strlen(path));
-    return writer_end(&writer);
+    return net_wire_writer_end(&writer);
 }
 
 static bool read_path_request(const uint8_t* data, size_t size, NetShareMessage type, uint32_t* id,
                               std::string* path)
 {
-    NetReader reader = reader_begin(data, size, type, id);
+    NetReader reader = net_wire_reader_begin(data, size, static_cast<uint8_t>(type), id);
     net_wire_get_text(&reader, path);
     return net_wire_done(&reader);
 }
@@ -398,14 +382,14 @@ bool net_share_read_folder_request(const uint8_t* data, size_t size, uint32_t* i
 
 size_t net_share_write_op_result(uint8_t* out, size_t capacity, uint32_t id, NetShareStatus status)
 {
-    NetWriter writer = writer_begin(out, capacity, NetShareMessage::op_result, id);
+    NetWriter writer = net_wire_writer_begin(out, capacity, static_cast<uint8_t>(NetShareMessage::op_result), id);
     net_wire_put_u8(&writer, static_cast<uint8_t>(status));
-    return writer_end(&writer);
+    return net_wire_writer_end(&writer);
 }
 
 bool net_share_read_op_result(const uint8_t* data, size_t size, uint32_t* id, NetShareStatus* status)
 {
-    NetReader reader = reader_begin(data, size, NetShareMessage::op_result, id);
+    NetReader reader = net_wire_reader_begin(data, size, static_cast<uint8_t>(NetShareMessage::op_result), id);
     read_status(&reader, status);
     return net_wire_done(&reader);
 }

@@ -191,7 +191,7 @@ static void test_failures()
 
     // Keys that are a low-order point (all zeros): every DH with one is zero
     // whatever the secret, so two such "devices" agree on everything without
-    // knowing anything. Refused (review 2026-11-29, access A9).
+    // knowing anything. Refused.
     {
         NetKeypair statics[2];
         NetKeypair ephemerals[2];

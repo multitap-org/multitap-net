@@ -17,7 +17,7 @@
 // As a guest (net_guest.h, net_client_join_guest) there's no list: the link's
 // token is what proves the host is the one it names. For that connection the
 // session uses a throwaway key (made once per run, never saved) instead of
-// ours, so the host can't tie a guest to this device, and a host that kicked
+// ours, so the host can't tie a guest to this device, and a host that banned
 // us refuses the same key if we come back.
 
 #include <cstddef>
@@ -64,8 +64,8 @@ enum class NetClientRefusal
 
 // A stable key per refusal ("net_refused_not_paired"; "" for none): the key
 // both apps give its words in their strings table (localization_find), so
-// piccolo and piccoletto say the same thing, translated (review u20). The
-// key never changes once shipped; a new refusal gets a new key.
+// piccolo and piccoletto say the same thing, translated. The key never changes
+// once shipped; a new refusal gets a new key.
 const char* net_client_refusal_key(NetClientRefusal refusal);
 // The English words for that key (what the apps' tables carry as the English
 // text): for logs and for an app without a table. "" for none.
@@ -157,6 +157,7 @@ struct NetClient
     std::vector<uint8_t> online_pending;   // this round's answers, OR'ed over the servers
     uint64_t       presence_base = 0;     // the round's first nonce (one per 8 hosts)
     bool           presence_answered = false;   // a beacon answered once (an old one never does: unknown)
+    uint32_t       lists_revision = 0;    // moves on whenever `trust`, `online` or presence_answered may have changed
     NetAddress     presence_servers[NET_BEACON_MAX_SERVERS];   // the round's beacon: answers count only from it
     uint32_t       presence_server_count = 0;
     // net_client_presence_step: the beacon's name, its lookup, and when each comes again.
@@ -289,14 +290,14 @@ bool net_client_join_guest(NetClient* client, const NetGuestLink* link, const Ne
 
 // The same three by the beacon's name ("name" or "name:port", the frontend's
 // setting or the one a host was paired through), looked up on the client's
-// own thread so the caller never waits for DNS (review n27: both apps had
-// their own lookup thread). The signaling is set from the name too
-// (net_client_set_signal with net_signal_url / net_signal_stun). The client
-// is `meeting` from the call on; net_client_close drops the lookup's result.
-// A lookup that fails still tries WebRTC through the signaling; if nothing
-// can start, `refused` beacon_unreachable. In a browser there is no lookup
-// (no UDP): WebRTC at once. False if the client isn't idle, `beacon` is empty
-// or the rest is wrong (as the calls above).
+// own thread so the caller never waits for DNS (both apps had their own lookup
+// thread). The signaling is set from the name too (net_client_set_signal with
+// net_signal_url / net_signal_stun). The client is `meeting` from the call on;
+// net_client_close drops the lookup's result. A lookup that fails still tries
+// WebRTC through the signaling; if nothing can start, `refused`
+// beacon_unreachable. In a browser there is no lookup (no UDP): WebRTC at once.
+// False if the client isn't idle, `beacon` is empty or the rest is wrong (as
+// the calls above).
 bool net_client_connect_beacon_named(NetClient* client, const char* beacon, uint32_t device);
 bool net_client_pair_beacon_named(NetClient* client, const char* beacon, const char* code);
 bool net_client_join_guest_named(NetClient* client, const char* beacon, const NetGuestLink* link);
@@ -330,17 +331,17 @@ size_t net_client_pending(const NetClient* client);
 // closes; if not, it's only forgotten here. False if there's no such host.
 bool net_client_unpair(NetClient* client, uint32_t device);
 
-// FORGET that tells the host whenever it can (review n15; piccoletto's rule,
-// docs/pairing.md: a one-sided forget leaves the other list wrong, and pairing
-// again then fails with unknown_host). Connected to it now: told at once
-// (net_client_unpair). Not connected, the client idle and `address` given
-// (where it answers now: a LAN discovery reply, null if none): we connect
-// there as a paired device, tell it, and forget it; if it can't be told (no
-// answer, refused, another device at that address) it's forgotten here only.
-// Otherwise only here. That connection's events never reach the caller (its
-// end shows as the list without the host: trust_generation moves on); while it
-// runs the client is busy (net_client_unpairing; net_client_connect fails).
-// False if there's no such host.
+// FORGET that tells the host whenever it can (a one-sided forget leaves the
+// other list wrong, and pairing again then fails with unknown_host). Connected
+// to it now: told at once (net_client_unpair). Not connected, the client idle
+// and `address` given (where it answers now: a LAN discovery reply, null if
+// none): we connect there as a paired device, tell it, and forget it; if it
+// can't be told (no answer, refused, another device at that address) it's
+// forgotten here only. Otherwise only here. That connection's events never
+// reach the caller (its end shows as the list without the host:
+// trust_generation moves on); while it runs the client is busy
+// (net_client_unpairing; net_client_connect fails). False if there's no such
+// host.
 bool net_client_unpair_when_reachable(NetClient* client, uint32_t device, const NetAddress* address);
 // Its end: forget_result and forget_count (told, or here only).
 // net_client_unpair_when_reachable's connection is running.

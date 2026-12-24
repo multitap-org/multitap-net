@@ -122,7 +122,7 @@ bool net_client_pair_beacon(NetClient* client, const NetAddress* servers, uint32
 // --- a beacon by name -------------------------------------------------------
 
 // The call the lookup was for, with the addresses found.
-// (The code is copied by the call: ours is wiped.)
+// (The code and the guest link are copied by the call: ours are wiped.)
 static bool named_start(NetClient* client, const NetAddress* servers, uint32_t count)
 {
     bool started = false;
@@ -146,6 +146,7 @@ static bool named_start(NetClient* client, const NetAddress* servers, uint32_t c
         break;
     }
     crypto_wipe(client->named_code, sizeof(client->named_code));
+    net_guest_link_wipe(&client->named_guest);
     if (started)
     {
         client->reach_beacon = client->named_beacon;   // kept in the host's record once it's ready
@@ -334,13 +335,14 @@ void net_client_ask_presence(NetClient* client, const NetAddress* servers, uint3
     if (client->online.size() != devices)
     {
         client->online.assign(devices, 0);
+        client->lists_revision++;
     }
     if (devices == 0 || count == 0)
     {
         return;
     }
-    // Answers count only from these (review 2026-11-29, access A13): anyone
-    // on the LAN could send a PRESENT to our socket and fake the online marks.
+    // Answers count only from these: anyone on the LAN could send a PRESENT to
+    // our socket and fake the online marks.
     client->presence_server_count = count < NET_BEACON_MAX_SERVERS ? count : NET_BEACON_MAX_SERVERS;
     for (uint32_t i = 0; i < client->presence_server_count; i++)
     {
@@ -378,6 +380,7 @@ void net_client_presence_step(NetClient* client, const char* beacon, double now,
         client->presence_next = 0.0;
         client->online.clear();
         client->presence_answered = false;
+        client->lists_revision++;
     }
     if (beacon[0] == '\0')
     {
@@ -395,8 +398,8 @@ void net_client_presence_step(NetClient* client, const char* beacon, double now,
     if (client->presence_server_count == 0)
     {
         // A name that doesn't resolve is looked up again and never kept as
-        // known (review 2026-11-29, transport A7): an app that starts offline
-        // sees who is online once the network is back.
+        // known: an app that starts offline sees who is online once the network
+        // is back.
         if (!net_beacon_lookup_pending(&client->presence_lookup) && now >= client->presence_lookup_next)
         {
             client->presence_lookup_next = now + NET_CLIENT_PRESENCE_LOOKUP_SECONDS;
@@ -438,5 +441,6 @@ void net_client_on_presence(NetClient* client, const NetSessionEvent* session_ev
         }
         client->online = client->online_pending;
         client->presence_answered = true;
+        client->lists_revision++;
     }
 }

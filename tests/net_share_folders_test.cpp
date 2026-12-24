@@ -28,6 +28,7 @@
 #endif
 
 #include "host_fs.h"
+#include "monocypher.h"
 #include "net_content.h"
 #include "net_link.h"
 #include "net_share_folders.h"
@@ -53,7 +54,7 @@ static bool has_entry(const std::vector<NetShareEntry>* entries, const char* nam
     return false;
 }
 
-// --- the host's worker (review 2026-11-29, transport A5) ---------------------
+// --- the host's worker ------------------------------------------------------
 
 // A gate the worker waits at before each job's disk work (the test hook), so a
 // "slow disk" lasts exactly as long as the test wants, with no sleeps.
@@ -568,9 +569,8 @@ static void test_config(Fixture* fixture)
           "nor the frontend's global settings");
 }
 
-// Typed names Windows would resolve to a refused file, and device names
-// (review 2026-11-29, share A1): refused on Windows only (names-windows-only);
-// elsewhere "Mario Bros." is an ordinary name.
+// Typed names Windows would resolve to a refused file, and device names:
+// refused on Windows only; elsewhere "Mario Bros." is an ordinary name.
 static void test_windows_names(Fixture* fixture)
 {
     NetShareFolders* config_folders = &fixture->config_folders;
@@ -609,7 +609,7 @@ static void test_windows_names(Fixture* fixture)
 }
 
 // A games folder that holds the settings folder doesn't serve the files
-// of this device through its own path (review 2026-11-29, share A2).
+// of this device through its own path.
 static void test_settings_inside_games(Fixture* fixture)
 {
     std::string base = fixture->base;
@@ -666,9 +666,200 @@ static void test_settings_inside_games(Fixture* fixture)
 #endif
 }
 
-// The client holds the host to the size it listed (review 2026-11-29,
-// share A4): get_ready with another size ends the copy, with the same one
-// the copy goes on.
+// A folder this device's own files are in stays where it is, even through a
+// games folder that holds it: renamed, the next start wouldn't find the
+// identity and every pairing would be lost.
+static void test_own_folders(Fixture* fixture)
+{
+    std::string games = fixture->base + "/portable";
+    std::string settings = games + "/piccolo/settings";
+    std::string cores = games + "/piccolo/cores";
+    host_fs_make_directories((settings + "/remaps").c_str());
+    host_fs_make_directories(cores.c_str());
+    host_fs_make_directories((games + "/piccolo2").c_str());
+    std::string identity = settings + "/net_identity.cfg";
+    write_text(&identity, "secret = x");
+    std::vector<std::string> none;
+    NetShareFolderPaths paths;
+    paths.games.push_back(games);
+    paths.config = settings;
+    paths.own_folders.push_back(cores);
+    paths.own_folders.push_back(games + "/not-there");
+    paths.own_folders.push_back("");
+    NetShareFolders folders;
+    net_share_set_folders(&folders, &paths);
+    check(net_share_rename(&folders, "portable/piccolo", "portable/moved", &none) == NetShareStatus::refused,
+          "the folder holding the settings isn't renamed");
+    check(net_share_rename(&folders, "portable/piccolo/settings", "portable/settings", &none) == NetShareStatus::refused,
+          "nor are the settings moved");
+    check(host_fs_exists(identity.c_str()), "the identity is where it was");
+    check(net_share_rename(&folders, "portable/piccolo/cores", "portable/piccolo/cores2", &none) ==
+                  NetShareStatus::refused &&
+              net_share_delete(&folders, "portable/piccolo/cores", &none) == NetShareStatus::refused &&
+              host_fs_is_directory(cores.c_str()),
+          "nor another folder this device needs, not even an empty one deleted");
+    check(net_share_rename(&folders, "portable/piccolo2", "portable/piccolo3", &none) == NetShareStatus::ok,
+          "a folder whose name only starts the same is renamed");
+    check(net_share_rename(&folders, "CONFIG/remaps", "CONFIG/remaps2", &none) == NetShareStatus::ok &&
+              net_share_delete(&folders, "CONFIG/remaps2", &none) == NetShareStatus::ok,
+          "what is inside the settings is changed as before");
+
+    // Through the host: the worker works on a copy of the folders, which must
+    // carry the rule too.
+    NetShareHost host;
+    NetAccess access;
+    fake_peer(&access, 1, 0x31);
+    net_share_host_start(&host);
+    net_share_host_set_folders(&host, &paths);
+    uint8_t request[256];
+    size_t size = net_share_write_rename_request(request, sizeof(request), 41, "portable/piccolo", "portable/moved");
+    NetAccessEvent event;
+    event_for(&event, 1, 0x31, request, size);
+    net_share_host_handle(&host, &access, &event);
+    check(pump_until_idle(&host, &access) && host.answered == 1 && host_fs_exists(identity.c_str()),
+          "a device's rename of the folder holding the settings is answered and refused");
+    net_share_host_stop(&host);
+}
+
+// Asks `folders` for one page and reads the answer.
+static bool list_page(NetShareFolders* folders, const char* path, uint32_t start, uint32_t* total,
+                      std::vector<NetShareEntry>* entries)
+{
+    static uint8_t out[NET_LINK_MAX_PAYLOAD];
+    uint8_t request[256];
+    size_t size = net_share_write_list_request(request, sizeof(request), 9, start, path);
+    size_t answer = net_share_answer_list(folders, request, size, out, sizeof(out));
+    uint32_t id = 0;
+    uint32_t from = 0;
+    NetShareStatus status = NetShareStatus::failed;
+    return net_share_read_list_result(out, answer, &id, &status, &from, total, entries) &&
+           status == NetShareStatus::ok && from == start;
+}
+
+// A listing's next pages are the folder as it is on the disk: the listing kept
+// from the first page is forgotten once a change is made through us.
+static void test_listing_after_change(Fixture* fixture)
+{
+    std::string folder = fixture->roms + "/paged";
+    host_fs_make_directories(folder.c_str());
+    for (int i = 0; i < 4; i++)
+    {
+        std::string file = folder + "/" + std::to_string(i) + ".gba";
+        write_text(&file, "GAME");
+    }
+    NetShareFolders* folders = &fixture->folders;
+    std::vector<std::string> none;
+    std::vector<NetShareEntry> entries;
+    uint32_t total = 0;
+    uint8_t request[256];
+    uint8_t answer[64];
+    check(list_page(folders, "roms/paged", 0, &total, &entries) && total == 4, "paged: the first page");
+    size_t size = net_share_write_delete_request(request, sizeof(request), 10, "roms/paged/3.gba");
+    net_share_answer_op(folders, request, size, &none, answer, sizeof(answer));
+    check(list_page(folders, "roms/paged", 1, &total, &entries) && total == 3 && !has_entry(&entries, "3.gba"),
+          "paged: a file deleted isn't in the next page");
+    size = net_share_write_rename_request(request, sizeof(request), 11, "roms/paged/2.gba", "roms/paged/9.gba");
+    net_share_answer_op(folders, request, size, &none, answer, sizeof(answer));
+    check(list_page(folders, "roms/paged", 1, &total, &entries) && has_entry(&entries, "9.gba") &&
+              !has_entry(&entries, "2.gba"),
+          "paged: nor a renamed one's old name");
+    size = net_share_write_folder_request(request, sizeof(request), 12, "roms/paged/new");
+    net_share_answer_op(folders, request, size, &none, answer, sizeof(answer));
+    check(list_page(folders, "roms/paged", 1, &total, &entries) && total == 4, "paged: a new folder counts");
+    // The shared folders themselves ("" is also what no listing kept looks like).
+    net_share_forget_listing(folders);
+    check(list_page(folders, "", 1, &total, &entries) && total == folders->roots.size(),
+          "paged: a later page of the shared folders, with no listing kept");
+
+    // A put that ends on the host.
+    NetShareHost* host = new NetShareHost();
+    NetAccess* access = new NetAccess();
+    fake_peer(access, 0, 0x41);
+    net_share_host_start(host);
+    net_share_host_set_folders(host, &fixture->paths);
+    NetAccessEvent event;
+    size = net_share_write_put_request(request, sizeof(request), 20, 3, 0, 0, "roms/paged/put.gba");
+    event_for(&event, 0, 0x41, request, size);
+    net_share_host_handle(host, access, &event);
+    check(pump_until_idle(host, access) && copy_taken_by(host, 0), "paged: a put begins");
+    size = net_share_write_list_request(request, sizeof(request), 21, 0, "roms/paged");
+    event_for(&event, 0, 0x41, request, size);
+    net_share_host_handle(host, access, &event);
+    pump_until_idle(host, access);
+    check(!has_entry(&host->work_folders.listed, "put.gba") && host->work_folders.listed.size() == 4,
+          "paged: listed while it runs, it isn't there");
+    size = net_share_write_chunk(request, sizeof(request), 20, 0, reinterpret_cast<const uint8_t*>("PUT"), 3);
+    event_for(&event, 0, 0x41, request, size);
+    event.channel = NetChannel::files;
+    net_share_host_handle(host, access, &event);
+    uint8_t hash[NET_SHARE_HASH_SIZE];
+    crypto_blake2b(hash, sizeof(hash), reinterpret_cast<const uint8_t*>("PUT"), 3);
+    size = net_share_write_end(request, sizeof(request), 20, hash);
+    event_for(&event, 0, 0x41, request, size);
+    event.channel = NetChannel::files;
+    net_share_host_handle(host, access, &event);
+    std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (copy_taken_by(host, 0) && std::chrono::steady_clock::now() < deadline)
+    {
+        net_share_host_pump(host, access, false);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    check(host_fs_exists((folder + "/put.gba").c_str()), "paged: the put ended");
+    size = net_share_write_list_request(request, sizeof(request), 22, 1, "roms/paged");
+    event_for(&event, 0, 0x41, request, size);
+    net_share_host_handle(host, access, &event);
+    pump_until_idle(host, access);
+    check(has_entry(&host->work_folders.listed, "put.gba"), "paged: the next page has the file that came in");
+    net_share_host_stop(host);
+    delete access;
+    delete host;
+}
+
+// A host that never answers: the page or the change ends `failed` after
+// NET_SHARE_REQUEST_TIMEOUT and what waits behind it goes on.
+static void test_client_no_answer(Fixture* fixture)
+{
+    NetShareClient client;
+    net_share_client_start(&client, &fixture->folders);
+    uint8_t wire[256];
+    NetChannel channel = NetChannel::control;
+    uint32_t first = net_share_client_op(&client, NetShareOpKind::rename, "roms/a", "roms/b");
+    uint32_t second = net_share_client_op(&client, NetShareOpKind::remove, "roms/c", nullptr);
+    net_share_client_list(&client, "roms");
+    check(net_share_client_take(&client, false, wire, sizeof(wire), &channel) > 0 && client.list_waiting,
+          "no answer: the listing is asked");
+    check(net_share_client_take(&client, false, wire, sizeof(wire), &channel) > 0 && client.ops[0].sent,
+          "no answer: then the first change");
+    // The time passes: both were asked that long ago.
+    client.list_sent_at -= NET_SHARE_REQUEST_TIMEOUT - 1.0;
+    client.ops[0].sent_at -= NET_SHARE_REQUEST_TIMEOUT - 1.0;
+    check(net_share_client_take(&client, false, wire, sizeof(wire), &channel) == 0 && client.list_waiting &&
+              client.ops.size() == 2,
+          "no answer: both still wait just before the limit");
+    client.list_sent_at -= 2.0;
+    client.ops[0].sent_at -= 2.0;
+    size_t size = net_share_client_take(&client, false, wire, sizeof(wire), &channel);
+    std::string path;
+    NetShareStatus status = NetShareStatus::ok;
+    std::vector<NetShareEntry> entries;
+    check(net_share_client_listing(&client, &path, &status, &entries) && status == NetShareStatus::failed &&
+              path == "roms" && !client.list_waiting,
+          "no answer: the listing ends failed");
+    check(client.ops_done.size() == 1 && client.ops_done[0].op.id == first &&
+              client.ops_done[0].status == NetShareStatus::failed,
+          "no answer: the change ends failed");
+    uint32_t id = 0;
+    check(net_share_read_delete_request(wire, size, &id, &path) && id == second,
+          "no answer: and the one behind it is sent");
+    size = net_share_write_op_result(wire, sizeof(wire), first, NetShareStatus::ok);
+    net_share_client_handle(&client, wire, size);
+    check(client.ops_done.size() == 1 && client.ops.size() == 1, "no answer: an answer that comes late is ignored");
+    net_share_client_disconnected(&client);
+    net_share_client_stop(&client);
+}
+
+// The client holds the host to the size it listed: get_ready with another size
+// ends the copy, with the same one the copy goes on.
 static void test_client_listed_size(Fixture* fixture)
 {
     NetShareFolders* folders = &fixture->folders;
@@ -703,8 +894,7 @@ static void test_client_listed_size(Fixture* fixture)
     net_share_client_stop(&share_client);
 }
 
-// A host that answers pages without end: the listing stops at the cap
-// (review 2026-11-29, share A10).
+// A host that answers pages without end: the listing stops at the cap.
 static void test_client_list_cap(Fixture* fixture)
 {
     NetShareFolders* folders = &fixture->folders;
@@ -733,9 +923,8 @@ static void test_client_list_cap(Fixture* fixture)
 }
 
 // The host's handler serves only a device with SHARE, not a guest, on the
-// channel the message belongs to (review 2026-11-29, access A1). The
-// test drives net_share_host_handle with events NetAccess would never
-// make, as the second layer of the rule.
+// channel the message belongs to. The test drives net_share_host_handle with
+// events NetAccess would never make, as the second layer of the rule.
 static void test_host_gate(Fixture* fixture)
 {
     const NetShareFolderPaths* paths = &fixture->paths;
@@ -798,9 +987,9 @@ static void test_host_gate(Fixture* fixture)
     net_share_host_stop(&share_host);
 }
 
-// The host's disk work runs on its worker (review 2026-11-29, transport
-// A5). The worker is held at a gate before each job, as a slow disk would
-// hold it; the network thread's calls must come back meanwhile.
+// The host's disk work runs on its worker. The worker is held at a gate before
+// each job, as a slow disk would hold it; the network thread's calls must come
+// back meanwhile.
 static void test_worker(Fixture* fixture)
 {
     const NetShareFolderPaths* paths = &fixture->paths;
@@ -939,10 +1128,10 @@ static void test_stop_in_worker(Fixture* fixture)
           "the jobs behind it never ran and none is kept");
 }
 
-// The presence lookup doesn't remember a name that didn't resolve
-// (review 2026-11-29, transport A7): its first round is at once, then it
-// waits NET_CLIENT_PRESENCE_LOOKUP_SECONDS and looks it up again. The final dot keeps a search domain from
-// completing it (a wildcard one would resolve it). (Fails before the fix when DNS answers within
+// The presence lookup doesn't remember a name that didn't resolve: its first
+// round is at once, then it waits NET_CLIENT_PRESENCE_LOOKUP_SECONDS and looks
+// it up again. The final dot keeps a search domain from completing it (a
+// wildcard one would resolve it). (Fails before the fix when DNS answers within
 // the time given here, as it does offline.)
 static void test_link_presence(Fixture* fixture)
 {
@@ -978,8 +1167,8 @@ static void test_link_presence(Fixture* fixture)
     }
 }
 
-// Two devices putting the same new file at once (review 2026-11-29, share
-// A9): the second is answered busy instead of sharing the first's part file.
+// Two devices putting the same new file at once: the second is answered busy
+// instead of sharing the first's part file.
 static void test_put_same_target(Fixture* fixture)
 {
     NetShareHost* host = new NetShareHost();
@@ -1004,10 +1193,9 @@ static void test_put_same_target(Fixture* fixture)
     delete host;
 }
 
-// A disconnect while the copy's worker is stuck in the disk (review
-// 2026-11-29, share A8): it returns at once (it runs under the link's lock,
-// on the UI thread), and the next copy starts once the worker let go (the
-// engine isn't left taken for good).
+// A disconnect while the copy's worker is stuck in the disk: it returns at once
+// (it runs under the link's lock, on the UI thread), and the next copy starts
+// once the worker let go (the engine isn't left taken for good).
 static void test_client_disconnect_busy(Fixture* fixture)
 {
     NetShareClient* share_client = new NetShareClient();
@@ -1137,7 +1325,7 @@ static void test_held_copy(Fixture* fixture)
 // its own.
 static void test_file_manager(Fixture* fixture)
 {
-    const NetShareFolders* folders = &fixture->folders;
+    NetShareFolders* folders = &fixture->folders;
     std::vector<std::string> none;
     std::string fm = fixture->roms + "/fm";
 
@@ -1286,7 +1474,7 @@ static void test_file_manager(Fixture* fixture)
     net_share_client_stop(&client);
 }
 
-// --- Part files left behind (review 2026-11-29, share A9) -------------------
+// --- Part files left behind -------------------------------------------------
 
 static bool path_in(const std::vector<std::string>* paths, const std::string* path)
 {
@@ -1538,8 +1726,8 @@ static void test_host_parts(Fixture* fixture)
 }
 
 // The client: a get from another device is held to the same cap as a put on
-// our host (shared-2 gaps 2): the parts in our folders, swept on the first
-// get, plus the new one; a lone part over the cap still goes.
+// our host: the parts in our folders, swept on the first get, plus the new one;
+// a lone part over the cap still goes.
 static void test_client_parts(Fixture* fixture)
 {
     // A shared folder of its own: no part file from the other tests.
@@ -1613,6 +1801,9 @@ int main(int argc, char** argv)
     test_config(&fixture);
     test_windows_names(&fixture);
     test_settings_inside_games(&fixture);
+    test_own_folders(&fixture);
+    test_listing_after_change(&fixture);
+    test_client_no_answer(&fixture);
     test_client_listed_size(&fixture);
     test_client_list_cap(&fixture);
     test_client_disconnect_busy(&fixture);

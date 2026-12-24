@@ -72,12 +72,12 @@
 constexpr double   NET_ACCESS_PAIRING_STEP_SECONDS = 30.0;   // a peer may sit in a pairing step this long
 constexpr double   NET_ACCESS_REQUEST_SECONDS = NET_PAIR_WAIT_SECONDS;   // a request or a shown code waits this long (net_pairing.h)
 constexpr NetCaps  NET_CAPS_UNSIGNED_OFF = NET_CAP_SHARE | NET_CAP_SETTINGS;   // not ticked for an unsigned build
-// A device that isn't paired does not take a place from one that is (review
-// 2026-11-29, access A5; Andrés: "si no están emparejados no deberíamos
-// ponerlo en un slot"). "Waiting" = a peer that is unpaired, requested or
-// pairing (a guest too, until it joins). At most this many at once: a third is
-// closed as it arrives; and waiting peers never hold the transport's last free
-// place: when none is left, the oldest waiting one is closed.
+// A device that isn't paired does not take a place from one that is (Andrés:
+// "si no están emparejados no deberíamos ponerlo en un slot"). "Waiting" = a
+// peer that is unpaired, requested or pairing (a guest too, until it joins). At
+// most this many at once: a third is closed as it arrives; and waiting peers
+// never hold the transport's last free place: when none is left, the oldest
+// waiting one is closed.
 constexpr uint32_t NET_MAX_WAITING_PEERS = 2;
 // Real sessions at once (Andrés: 8 places): authorized paired devices and
 // guests; a paired device's hello past it, or a pairing that ends past it,
@@ -142,7 +142,7 @@ enum class NetAccessEventType
     guest_joined,     // a guest took a seat: `peer`, `info.name`, `guest_level` (closed, `guest`, when it goes)
     guest_full,       // a guest came with the link but every seat was taken: `info.name` (it's closed)
     request_expired,  // `peer`'s request (pairing_requested) waited NET_ACCESS_REQUEST_SECONDS: it's being
-                      // closed (its `closed` follows), so the frontend says PAIRING TIMED OUT (review u33)
+                      // closed (its `closed` follows), so the frontend says PAIRING TIMED OUT
 };
 
 struct NetAccessEvent
@@ -188,7 +188,7 @@ struct NetAccess
     char          shown_code[NET_PAIR_CODE_DIGITS + 1] = {};
     NetCaps       shown_grants = 0;
     double        shown_since = 0.0;
-    uint32_t      shown_attempts = 0;      // guesses answered against the shown code, on every connection (A4)
+    uint32_t      shown_attempts = 0;      // guesses answered against the shown code, on every connection
     char          invite_slot[NET_PAIR_SLOT_DIGITS + 1] = {};
     std::vector<uint8_t> refused_keys;     // refused this run (NET_KEY_SIZE each): asked no more
     uint32_t      dropped_by_access = 0;   // messages a device's capabilities didn't cover

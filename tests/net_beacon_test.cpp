@@ -138,14 +138,14 @@ static void test_peer_reflexive()
     net_address_from_text("192.0.2.1", 5000, &wrong);   // where the beacon thought the host was
     std::memcpy(intro.address.ip, wrong.ip, sizeof(wrong.ip));
     intro.address.port = wrong.port;
-    check(net_beacon_client_receive(&beacon, &host, &intro, server, 0.1), "INTRO taken");
+    check(net_beacon_client_receive(&beacon, &intro, server, 0.1), "INTRO taken");
     check(beacon.state == NetBeaconMeetState::punching, "punching after INTRO");
 
     BeaconMessage stranger = intro;
     stranger.type = BeaconType::INTRO;
     NetAddress elsewhere;
     net_address_from_text("127.0.0.1", 10, &elsewhere);
-    check(!net_beacon_client_receive(&beacon, &host, &stranger, elsewhere, 0.1), "INTRO from a non-server dropped");
+    check(!net_beacon_client_receive(&beacon, &stranger, elsewhere, 0.1), "INTRO from a non-server dropped");
 
     BeaconMessage punch;
     punch.type = BeaconType::PUNCH;
@@ -153,9 +153,9 @@ static void test_peer_reflexive()
     punch.ids[0] = id;
     NetAddress real;
     net_address_from_text("198.51.100.7", 6000, &real);
-    check(!net_beacon_client_receive(&beacon, &host, &punch, real, 0.2), "PUNCH with another nonce dropped");
+    check(!net_beacon_client_receive(&beacon, &punch, real, 0.2), "PUNCH with another nonce dropped");
     punch.nonce = beacon.nonce;
-    check(net_beacon_client_receive(&beacon, &host, &punch, real, 0.2), "PUNCH taken");
+    check(net_beacon_client_receive(&beacon, &punch, real, 0.2), "PUNCH taken");
     check(beacon.state == NetBeaconMeetState::connect && net_address_equal(beacon.target, real),
           "connects where the host's PUNCH came from, not the INTRO address");
     net_host_destroy(&host);
@@ -208,8 +208,8 @@ static void test_end_to_end(const std::string& dir)
     net_client_destroy(world.client);
     delete world.client;
 
-    // The same by the beacon's name (review n27): the client looks it up on
-    // its own thread. A call closed while it looks up reports nothing.
+    // The same by the beacon's name: the client looks it up on its own thread.
+    // A call closed while it looks up reports nothing.
     char beacon_text[80];
     net_address_to_text(world.beacon_address, beacon_text, sizeof(beacon_text));
     world.client = nullptr;
@@ -230,7 +230,7 @@ static void test_end_to_end(const std::string& dir)
     check(pump_until(&world, &world.client_ready, 8000), "client ready through the beacon, by its name");
     check(!world.client_refused, "no refusal by name");
     check(world.client->trust.devices.size() == 1 && world.client->trust.devices[0].beacon == beacon_text,
-          "the host's record keeps the beacon it was reached through (n17)");
+          "the host's record keeps the beacon it was reached through");
     net_client_destroy(world.client);
     delete world.client;
 
@@ -346,8 +346,8 @@ static void test_end_to_end(const std::string& dir)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     check(world.client->online.size() == 1 && world.client->online[0] == 1, "presence: the paired host is online");
-    // A PRESENT from anyone but the beacon asked is ignored (review
-    // 2026-11-29, access A13): it would fake the online marks.
+    // A PRESENT from anyone but the beacon asked is ignored: it would fake the
+    // online marks.
     net_client_ask_presence(world.client, &world.beacon_address, 1);
     world.client->online.assign(1, 0);
     NetSessionEvent fake;

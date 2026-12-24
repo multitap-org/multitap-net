@@ -334,12 +334,13 @@ if(MULTITAP_BUILD_TESTS)
                           ARGS "${CMAKE_CURRENT_BINARY_DIR}/net_share_engine_test" FAIL_ALSO "ThreadSanitizer")
     multitap_net_add_test(multitap_net_share_folders tests/net_share_folders_test.cpp
                           "net share folders: all checks passed"
+                          LINK multitap_dep_monocypher
                           ARGS "${CMAKE_CURRENT_BINARY_DIR}/net_share_folders_test")
 
-    # Light paired links: they take no session place, stay invisible to the
+    # Paired links (net_paired_links.h): they take no session place, stay invisible to the
     # host's frontend, and tell both ends within a second that the other vanished.
-    multitap_net_add_test(multitap_net_light_link tests/net_light_link_test.cpp "net light link: all checks passed"
-                          ARGS "${CMAKE_CURRENT_BINARY_DIR}/net_light_link_test" LINK multitap_dep_enet)
+    multitap_net_add_test(multitap_net_paired_links tests/net_paired_links_test.cpp "net paired links: all checks passed"
+                          ARGS "${CMAKE_CURRENT_BINARY_DIR}/net_paired_links_test" LINK multitap_dep_enet)
 
     # Pairing's steps (net_pair_flow.h): a fake connection for every step, then
     # the real NetAccess + NetClient over loopback.
@@ -349,7 +350,7 @@ if(MULTITAP_BUILD_TESTS)
     # Guest links: the derivations, the link's forms, the messages, the card.
     multitap_net_add_test(multitap_net_guest tests/net_guest_test.cpp "net guest: all checks passed")
 
-    # The host link (net_pair_link.h): kept for links to come, checked here.
+    # The host link (net_pair_link.h).
     multitap_net_add_test(multitap_net_pair_link tests/net_pair_link_test.cpp "net pair link: all checks passed")
 
     # Speed test: messages, pacing, counting.

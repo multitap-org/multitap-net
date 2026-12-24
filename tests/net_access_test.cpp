@@ -442,9 +442,9 @@ static void remove_folder(const char* path)
 }
 
 // A paired-devices file that is there but can't be read (a folder stands in
-// for it: opening it fails) is not an empty list (review 2026-11-29, access
-// A7): the copy in memory stays, nothing is saved over it (a save, even a
-// failed one, advances net_trust_generation), and a missing file is still empty.
+// for it: opening it fails) is not an empty list: the copy in memory stays,
+// nothing is saved over it (a save, even a failed one, advances
+// net_trust_generation), and a missing file is still empty.
 static void test_unreadable_trust(const char* folder)
 {
     std::string path = std::string(folder) + "/unreadable_devices.cfg";
@@ -489,8 +489,8 @@ static void test_unreadable_trust(const char* folder)
     delete client;
 }
 
-// The share link says when its paired-devices file couldn't be read (review
-// n14): PAIR can tell the user with networking off, when there is no NetAccess.
+// The share link says when its paired-devices file couldn't be read: PAIR can
+// tell the user with networking off, when there is no NetAccess.
 static void test_link_trust_unreadable(const char* folder)
 {
     std::string path = std::string(folder) + "/link_unreadable_devices.cfg";
@@ -518,8 +518,8 @@ static void test_link_trust_unreadable(const char* folder)
     remove_folder(path.c_str());
 }
 
-// net_open_identity (review n12): the identity made once and found again, the
-// old hosts list merged into the paired list, never into an unreadable one.
+// net_open_identity: the identity made once and found again, the old hosts list
+// merged into the paired list, never into an unreadable one.
 static void test_open_identity(const char* folder)
 {
     std::string dir = std::string(folder) + "/open_identity";
@@ -547,7 +547,7 @@ static void test_open_identity(const char* folder)
     check(std::memcmp(first.public_key, again.public_key, NET_KEY_SIZE) == 0, "open identity: the same key");
     NetKeypair third;
     std::string third_path;
-    check(net_open_identity_load(dir.c_str(), &third, &third_path) == NetIdentityLoad::loaded &&
+    check(net_identity_open(dir.c_str(), &third, &third_path) == NetIdentityLoad::loaded &&
               third_path == devices && std::memcmp(first.public_key, third.public_key, NET_KEY_SIZE) == 0,
           "open identity: the one call says the key was loaded");
     NetTrust trust;
@@ -557,9 +557,9 @@ static void test_open_identity(const char* folder)
           "open identity: and renamed .old");
 }
 
-// The paired list's per-device address and beacon (review n17): written only
-// when known, read back; a file without them (older builds) reads as before;
-// a host name in `address` is not looked up.
+// The paired list's per-device address and beacon: written only when known,
+// read back; a file without them (older builds) reads as before; a host name in
+// `address` is not looked up.
 static void test_trust_reach(const char* folder)
 {
     std::string path = std::string(folder) + "/reach_devices.cfg";
@@ -803,11 +803,11 @@ static void test_pairing(const char* folder)
     check(std::memcmp(loop->host_last_key, client_key.public_key, NET_KEY_SIZE) == 0,
           "the message event carries the device's key");
 
-    // Every channel is gated, not only input and control (review 2026-11-29,
-    // access A1). This device uses no SHARE (so its effective caps never
-    // include it), but has GAMEPAD, STREAM and SETTINGS: a share request, a
-    // share chunk and a stream message on input, stream and files are dropped
-    // and counted; on control the share request is, the stream message isn't.
+    // Every channel is gated, not only input and control. This device uses no
+    // SHARE (so its effective caps never include it), but has GAMEPAD, STREAM
+    // and SETTINGS: a share request, a share chunk and a stream message on
+    // input, stream and files are dropped and counted; on control the share
+    // request is, the stream message isn't.
     const uint8_t share_request[] = {192, 0, 0, 0, 0};
     const uint8_t share_chunk[] = {198, 0, 0, 0, 0};
     const uint8_t stream_start[] = {NET_MESSAGE_FIRST_STREAM, 's'};
@@ -946,8 +946,8 @@ static void test_pairing(const char* folder)
     pump_for(loop, 200);
 
     // A shown code ends after NET_PAIR_SHOWN_CODE_MAX_FAILURES wrong attempts
-    // in total, over every connection (review 2026-11-29, access A4): the
-    // limit of 5 per connection alone let a device connect again for 5 more.
+    // in total, over every connection: the limit of 5 per connection alone let
+    // a device connect again for 5 more.
     char guessed[NET_PAIR_CODE_DIGITS + 1];
     check(net_access_show_code(&loop->host, NET_CAPS_ALL, guessed), "a code is shown to be guessed at");
     loop->host_code_ended = false;
@@ -991,8 +991,8 @@ static void test_pairing(const char* folder)
     pump_for(loop, 200);
 
     // A device waiting with the shown code takes the ticks as they are now,
-    // and ends with the code (review 2026-11-29, access A2 and A3): the user
-    // unticks after it connected; then cancels, or the code is replaced.
+    // and ends with the code: the user unticks after it connected; then
+    // cancels, or the code is replaced.
     char first_code[NET_PAIR_CODE_DIGITS + 1];
     char second_code[NET_PAIR_CODE_DIGITS + 1];
     loop->client_types = false;
@@ -1050,12 +1050,12 @@ static void test_pairing(const char* folder)
     delete loop;
 }
 
-// Devices that are not paired never cost a paired one its place (review
-// 2026-11-29, access A5). Many clients, each with its own key: the first ones
-// unpaired (they ask to pair and wait), the others paired (their keys are in
-// the host's file, the host's key in theirs). The transport has NET_MAX_PEERS
-// places (32: paired links don't take one of the 8 sessions'); bare ENet
-// connections that never finish their handshake fill it up to the last ones.
+// Devices that are not paired never cost a paired one its place. Many clients,
+// each with its own key: the first ones unpaired (they ask to pair and wait),
+// the others paired (their keys are in the host's file, the host's key in
+// theirs). The transport has NET_MAX_PEERS places (32: paired links don't take
+// one of the 8 sessions'); bare ENet connections that never finish their
+// handshake fill it up to the last ones.
 constexpr uint32_t WAIT_CLIENTS = 12;
 constexpr uint32_t WAIT_FILLERS = NET_MAX_PEERS;
 
@@ -1332,8 +1332,8 @@ static void link_pump_until(NetAccess* host, NetShareLink* link, NetShareLinkSta
     }
 }
 
-// The host unpairs a connected link (review n7): the link's refusal is
-// not_paired after the connection closes, not "connection".
+// The host unpairs a connected link: the link's refusal is not_paired after the
+// connection closes, not "connection".
 static void test_link_unpaired(const char* folder)
 {
     std::string host_trust = std::string(folder) + "/link_host_devices.cfg";
@@ -1362,13 +1362,29 @@ static void test_link_unpaired(const char* folder)
     NetAddress address;
     net_address_from_text("127.0.0.1", net_host_port(&host->session.host), &address);
     NetShareLinkStatus status;
-    net_share_link_set_name(link, "LINK RENAMED");   // SETTINGS after the link started (review b1)
+    net_share_link_set_name(link, "LINK RENAMED");   // SETTINGS after the link started
     check(net_share_link_connect(link, address, false), "link: connect asked");
     link_pump_until(host, link, NetShareLinkState::ready, 3000, &status);
     check(status.state == NetShareLinkState::ready, "link: connected to the paired host");
     link_pump_until(host, link, NetShareLinkState::off, 200, &status);
     check(host->trust.devices.size() == 1 && host->trust.devices[0].name == "LINK RENAMED",
           "link: the host sees the name set after the link started");
+    // The status' lists are copied only when they changed: a mark left in them
+    // stays until then. (A reply from the LAN between the two calls is a change.)
+    net_share_link_status(link, &status);
+    uint32_t lists_revision = status.lists_revision;
+    if (status.paired_devices.size() == 1)
+    {
+        status.paired_devices[0].name = "MARK";
+        net_share_link_status(link, &status);
+        check(status.paired_devices[0].name == "MARK" || status.lists_revision != lists_revision,
+              "link: lists that didn't change aren't copied again");
+        check(net_share_link_set_grants(link, 0, NET_CAP_SHARE), "link: the host's grants changed");
+        net_share_link_status(link, &status);
+        check(status.lists_revision != lists_revision && status.paired_devices.size() == 1 &&
+                  status.paired_devices[0].name == "LINK HOST" && status.paired_devices[0].grants == NET_CAP_SHARE,
+              "link: and lists that did are");
+    }
     net_share_link_set_name(link, "RENAMED AGAIN");
     link->lock.lock();
     check(std::strcmp(link->client.info.name, "LINK RENAMED") == 0,
@@ -1378,7 +1394,7 @@ static void test_link_unpaired(const char* folder)
     check(link->client.trust.devices.size() == 1 &&
               net_address_equal(link->client.trust.devices[0].address, address) &&
               link->client.trust.devices[0].beacon.empty(),
-          "link: the host's record keeps the address it was reached at (n17)");
+          "link: the host's record keeps the address it was reached at");
     link->lock.unlock();
     NetTrust on_disk;
     check(net_trust_load(&on_disk, client_trust.c_str()) && on_disk.devices.size() == 1 &&
@@ -1393,7 +1409,7 @@ static void test_link_unpaired(const char* folder)
     link_pump_until(host, link, NetShareLinkState::off, 300, &status);
     check(status.refusal == NetClientRefusal::not_paired, "link: still not_paired later");
 
-    // A paired device's own beacon (n17): used when the setting is empty.
+    // A paired device's own beacon: used when the setting is empty.
     NetTrust beacon_list;
     net_trust_add(&beacon_list, host_key.public_key, "LINK HOST");
     beacon_list.devices[0].beacon = "beacon.invalid.";
@@ -1473,9 +1489,8 @@ static void link_events_pump(LinkEventsHost* host, NetShareLink* link, std::vect
     }
 }
 
-// net_share_link_take_events (review u33): the connection's pairing events
-// in order, with the host's key; none for a close we asked for; cleared by a
-// connect; bounded.
+// net_share_link_take_events: the connection's pairing events in order, with
+// the host's key; none for a close we asked for; cleared by a connect; bounded.
 static void test_link_events(const char* folder)
 {
     std::string host_trust = std::string(folder) + "/events_host_devices.cfg";
@@ -1586,7 +1601,7 @@ static void test_link_events(const char* folder)
     delete host.access;
 }
 
-// Every refusal has its own key and English words (review u20); none has none.
+// Every refusal has its own key and English words; none has none.
 static void test_refusal_keys()
 {
     const uint32_t count = static_cast<uint32_t>(NetClientRefusal::guest_kicked) + 1;
@@ -1613,7 +1628,7 @@ static void test_refusal_keys()
           "Andrés's words for not_paired and wrong_code");
 }
 
-// What each kind offers and uses, and the English words (review n19).
+// What each kind offers and uses, and the English words.
 static void test_kind_tables()
 {
     check(net_app_kind_offers(NetAppKind::piccolo) == NET_CAPS_ALL &&
@@ -1635,9 +1650,9 @@ static void test_kind_tables()
           "a set's label in bit order, '-' for none");
 }
 
-// FORGET tells a host that isn't connected but answers (review n15): the
-// client connects, tells it and forgets it, and none of that connection's
-// events reach the caller; a host that doesn't answer is forgotten here only.
+// FORGET tells a host that isn't connected but answers: the client connects,
+// tells it and forgets it, and none of that connection's events reach the
+// caller; a host that doesn't answer is forgotten here only.
 static void test_unpair_when_reachable(const char* folder)
 {
     std::string host_trust = std::string(folder) + "/reach_host_devices.cfg";
@@ -1779,9 +1794,9 @@ static NetEvent discovery_event(const char* ip, uint16_t port, const char* name,
     return event;
 }
 
-// The LAN list (review n10): kept by address, our own reply dropped, a v2
-// reply after a v3 one keeps the key id, a paired device is paired by key id
-// wherever it answers from (DHCP), never by address or name, gone after
+// The LAN list: kept by address, our own reply dropped, a v2 reply after a v3
+// one keeps the key id, a paired device is paired by key id wherever it answers
+// from (DHCP), never by address or name, gone after
 // NET_DISCOVERY_LIST_GONE_SECONDS.
 static void test_discovery_list()
 {
@@ -1872,9 +1887,9 @@ static void test_permission_trust(const char* folder)
           "permission: a key in a folder that can't be entered is unreadable, not missing");
     check(!net_identity_load_or_create(identity_path.c_str(), &other), "permission: and no new key is made");
     std::string unset_path;
-    check(net_open_identity_load(closed.c_str(), &other, &unset_path) == NetIdentityLoad::unreadable &&
+    check(net_identity_open(closed.c_str(), &other, &unset_path) == NetIdentityLoad::unreadable &&
               unset_path.empty(),
-          "permission: net_open_identity_load says unreadable, no list path");
+          "permission: net_identity_open says unreadable, no list path");
     chmod(closed.c_str(), 0700);
 
     chmod(identity_path.c_str(), 0);

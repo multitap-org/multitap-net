@@ -169,9 +169,9 @@ static uint32_t sealed_offer(const NetSignalRoom* room, const uint8_t* nonce, ui
     return beacon_signaling_encode(&message, out, capacity);
 }
 
-// Replayed offers (review 2026-11-29, transport A6): the same sealed offer
-// again is dropped, and a new offer replaces the room's waiting peer instead
-// of taking another place. No beacon needed: the messages are fed in.
+// Replayed offers: the same sealed offer again is dropped, and a new offer
+// replaces the room's waiting peer instead of taking another place. No beacon
+// needed: the messages are fed in.
 static void test_offer_replay()
 {
     NetKeypair host_key;

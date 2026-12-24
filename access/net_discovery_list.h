@@ -1,16 +1,16 @@
 #pragma once
 
-// The devices found on the LAN, as a list both apps show (review n10: piccolo's
-// link and piccoletto each kept their own). Every NET_DISCOVERY_LIST_ASK_SECONDS
-// the LAN is asked (net_host_discover_devices); each reply is kept by its
-// listening address and refreshed, and a device not heard from for
+// The devices found on the LAN, as a list both apps show (piccolo's link and
+// piccoletto each kept their own). Every NET_DISCOVERY_LIST_ASK_SECONDS the LAN
+// is asked (net_host_discover_devices); each reply is kept by its listening
+// address and refreshed, and a device not heard from for
 // NET_DISCOVERY_LIST_GONE_SECONDS is dropped. This device's own listener
 // answers too: its reply is dropped by key id.
 //
 // A paired device is recognised by its key id (discovery version 3: the first
 // bytes of its public key), never by name (every install may be called
 // PICCOLO) and never by its last address (DHCP gives it another one; another
-// device may get the old one): docs/pairing.md. The mark is only for the
+// device may get the old one). The mark is only for the
 // lists (8 bytes, unauthenticated); the connection's key check decides.
 // Whether the paired ones are shown is each list's own choice.
 //
@@ -47,6 +47,7 @@ struct NetDiscoveryList
     double         next_ask = 0.0;
     uint8_t        own_key_id[NET_DISCOVERY_KEY_ID_SIZE] = {};   // this device's (its own reply is dropped)
     bool           own_known = false;
+    uint32_t       revision = 0;   // moves on whenever `found` changes (a device refreshed too)
 };
 
 // This device's public key: its own listener's reply is never listed.

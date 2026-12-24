@@ -4,7 +4,11 @@
 
 #include "net_content_path.h"
 
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
+
+#include "host_log.h"
 
 #if defined(_WIN32)
 // A Windows device name, with or without an extension and in any case
@@ -41,10 +45,10 @@ bool net_content_part_is_safe(const std::string* part)
 #if defined(_WIN32)
     // Windows strips a trailing '.' or ' ' when it opens a file, so
     // "net_identity.cfg." is "net_identity.cfg" there: a name a deny-list
-    // would miss. And a device name opens the device (review 2026-11-29,
-    // share A1). Only on Windows (pending table, names-windows-only): elsewhere
-    // "Mario Bros." is an ordinary file, listed and served like any other; a
-    // Windows device that lists it drops it here, since its disk can't hold it.
+    // would miss. And a device name opens the device. Only on Windows:
+    // elsewhere "Mario Bros." is an ordinary file, listed and served like any
+    // other; a Windows device that lists it drops it here, since its disk can't
+    // hold it.
     if (part->back() == '.' || part->back() == ' ' || is_device_name(part))
     {
         return false;
@@ -80,6 +84,25 @@ void net_content_split_path(const char* path, std::vector<std::string>* parts)
     parts->push_back(part);
 }
 
+bool net_content_split_checked(const char* path, std::vector<std::string>* parts)
+{
+    if (std::strlen(path) > NET_CONTENT_PATH_MAX)
+    {
+        host_log(LogLevel::warning, "Network: refused a path longer than %zu bytes", NET_CONTENT_PATH_MAX);
+        return false;
+    }
+    net_content_split_path(path, parts);
+    for (size_t i = 0; i < parts->size(); i++)
+    {
+        if (!net_content_part_is_safe(&(*parts)[i]))
+        {
+            host_log(LogLevel::warning, "Network: refused path \"%s\"", path);
+            return false;
+        }
+    }
+    return true;
+}
+
 // The folder's own name: "/home/ana/roms/" -> "roms"; a root ("/", "C:/")
 // has none, so it's shown whole.
 std::string net_content_folder_name(const std::string* path)
@@ -109,6 +132,16 @@ std::string net_content_folder_name(const std::string* path)
         {
             name = "_";
         }
+    }
+    return name;
+}
+
+std::string net_content_unique_name(const std::vector<std::string>* taken, const std::string* base)
+{
+    std::string name = *base;
+    for (uint32_t n = 2; std::find(taken->begin(), taken->end(), name) != taken->end(); n++)
+    {
+        name = *base + " " + std::to_string(n);
     }
     return name;
 }
