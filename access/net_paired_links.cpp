@@ -241,7 +241,7 @@ static void step_link(NetPairedLinks* links, NetPairedLink* link, double now)
     // Only a device still in our paired list (one that forgot us would
     // answer `not_paired` at every try).
     net_client_refresh_trust(client);
-    int32_t device = net_trust_find(&client->trust, link->key);
+    int32_t device = net_trust_find(&client->paired.trust, link->key);
     if (device < 0)
     {
         return;
@@ -545,7 +545,7 @@ bool net_paired_links_remote(NetPairedLinks* links, const uint8_t* key)
         return false;
     }
     const NetClient* presence = &links->presence;
-    int32_t device = net_trust_find(&presence->trust, key);
+    int32_t device = net_trust_find(&presence->paired.trust, key);
     return device >= 0 && static_cast<size_t>(device) < presence->online.size() &&
            presence->online[static_cast<size_t>(device)] != 0;
 }

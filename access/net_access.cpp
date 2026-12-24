@@ -33,11 +33,11 @@ void net_access_send_control(NetAccess* access, uint32_t peer, size_t size)
 NetCaps net_access_effective_caps(const NetAccess* access, const NetAccessPeer* peer)
 {
     if ((peer->state != NetAccessPeerState::authorized && peer->state != NetAccessPeerState::link) || peer->device < 0 ||
-        static_cast<size_t>(peer->device) >= access->trust.devices.size())
+        static_cast<size_t>(peer->device) >= access->paired.trust.devices.size())
     {
         return 0;
     }
-    return access->trust.devices[static_cast<size_t>(peer->device)].grants & access->info.offers & peer->info.uses;
+    return access->paired.trust.devices[static_cast<size_t>(peer->device)].grants & access->info.offers & peer->info.uses;
 }
 
 NetCaps net_access_peer_caps(const NetAccess* access, uint32_t peer)
@@ -77,11 +77,11 @@ bool net_access_key_listed(const std::vector<uint8_t>* keys, const uint8_t* key)
 void net_access_beacon_refresh_ids(NetAccess* access)
 {
     std::vector<BeaconId> ids;
-    ids.reserve(access->trust.devices.size() + 2);
-    for (size_t i = 0; i < access->trust.devices.size(); i++)
+    ids.reserve(access->paired.trust.devices.size() + 2);
+    for (size_t i = 0; i < access->paired.trust.devices.size(); i++)
     {
         BeaconId id;
-        if (net_beacon_host_meeting_id(&access->session.identity, access->trust.devices[i].key, &id))
+        if (net_beacon_host_meeting_id(&access->session.identity, access->paired.trust.devices[i].key, &id))
         {
             ids.push_back(id);
         }
@@ -106,14 +106,14 @@ void net_access_beacon_refresh_ids(NetAccess* access)
     {
         net_beacon_host_set_ids(&access->beacon, ids.data(), static_cast<uint32_t>(ids.size()));
         // The same pairings as signaling rooms (WebRTC: browsers).
-        std::vector<uint8_t> keys(access->trust.devices.size() * NET_KEY_SIZE);
-        for (size_t i = 0; i < access->trust.devices.size(); i++)
+        std::vector<uint8_t> keys(access->paired.trust.devices.size() * NET_KEY_SIZE);
+        for (size_t i = 0; i < access->paired.trust.devices.size(); i++)
         {
-            std::memcpy(&keys[i * NET_KEY_SIZE], access->trust.devices[i].key, NET_KEY_SIZE);
+            std::memcpy(&keys[i * NET_KEY_SIZE], access->paired.trust.devices[i].key, NET_KEY_SIZE);
         }
         net_signal_host_set_rooms(&access->signal, &access->session.identity,
                                   reinterpret_cast<const uint8_t(*)[NET_KEY_SIZE]>(keys.data()),
-                                  static_cast<uint32_t>(access->trust.devices.size()),
+                                  static_cast<uint32_t>(access->paired.trust.devices.size()),
                                   access->showing ? access->invite_slot : nullptr);
     }
 }
@@ -184,15 +184,12 @@ NetBeaconStatus net_access_internet_status(const NetAccess* access)
 bool net_access_create(NetAccess* access, uint16_t port, const NetDeviceInfo* info, const NetKeypair* identity,
                        const char* trust_path)
 {
-    access->trust_path = trust_path;
     access->info = *info;
     net_device_info_set_name(&access->info, info->name);   // as read_info will show it to the other side
     access->name = access->info.name;
     std::memcpy(access->host_key, identity->public_key, NET_KEY_SIZE);
     access->out.resize(NET_PAIR_MAX_MESSAGE);
-    net_trust_file_lock();
-    net_access_load_trust(access);
-    net_trust_file_unlock();
+    net_trust_copy_open(&access->paired, trust_path);
     if (!net_session_create_listener(&access->session, port, access->info.name, identity))
     {
         return false;
@@ -296,7 +293,7 @@ static void on_secured(NetAccess* access, const NetSessionEvent* session_event)
     std::memcpy(peer->handshake_hash, session_event->handshake_hash, NET_HASH_SIZE);
     peer->since = net_seconds();
 
-    int32_t device = net_trust_find(&access->trust, peer->key);
+    int32_t device = net_trust_find(&access->paired.trust, peer->key);
     if (device >= 0)
     {
         // Welcomed once it says who it is (hello): what it may use depends

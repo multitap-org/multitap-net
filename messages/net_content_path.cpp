@@ -145,3 +145,27 @@ std::string net_content_unique_name(const std::vector<std::string>* taken, const
     }
     return name;
 }
+
+static char lower_ascii(char c)
+{
+    return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+bool net_content_name_before(const std::string* a, const std::string* b)
+{
+    size_t length = a->size() < b->size() ? a->size() : b->size();
+    for (size_t i = 0; i < length; i++)
+    {
+        char x = lower_ascii((*a)[i]);
+        char y = lower_ascii((*b)[i]);
+        if (x != y)
+        {
+            return static_cast<uint8_t>(x) < static_cast<uint8_t>(y);
+        }
+    }
+    if (a->size() != b->size())
+    {
+        return a->size() < b->size();
+    }
+    return *a < *b;
+}

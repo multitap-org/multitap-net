@@ -13,14 +13,6 @@
 
 // --- the paired devices: our copy, and changes under the file lock ----------
 
-static void load_trust(NetClient* client)
-{
-    // An unreadable file keeps our copy (net_trust_load) and forbids saving
-    // it back until a load works: the next edit_begin tries again.
-    client->trust_readable = net_trust_load_copy(&client->trust, client->trust_path.c_str(), &client->trust_generation);
-    client->lists_revision++;
-}
-
 // The device we're connected to keeps its place in our list after a reload.
 static void remap_device(NetClient* client)
 {
@@ -28,32 +20,29 @@ static void remap_device(NetClient* client)
     {
         return;
     }
-    client->device = net_trust_find(&client->trust, client->host_key);
+    client->device = net_trust_find(&client->paired.trust, client->host_key);
 }
 
 void net_client_refresh_trust(NetClient* client)
 {
-    if (client->trust_generation == net_trust_generation())
+    if (net_trust_copy_refresh(&client->paired))
     {
-        return;
+        client->lists_revision++;
+        remap_device(client);
     }
-    net_trust_file_lock();
-    load_trust(client);
-    net_trust_file_unlock();
-    remap_device(client);
 }
 
+// A change: lock, a fresh copy, then edit_end saves it and unlocks.
 static void edit_begin(NetClient* client)
 {
-    net_trust_file_lock();
-    load_trust(client);
+    net_trust_copy_edit_begin(&client->paired);
+    client->lists_revision++;
     remap_device(client);
 }
 
 static void edit_end(NetClient* client)
 {
-    net_trust_save_copy(&client->trust, client->trust_path.c_str(), client->trust_readable, &client->trust_generation);
-    net_trust_file_unlock();
+    net_trust_copy_edit_end(&client->paired);
     client->lists_revision++;
 }
 
@@ -62,16 +51,14 @@ static void edit_end(NetClient* client)
 bool net_client_create(NetClient* client, const NetKeypair* identity, const NetDeviceInfo* info,
                        const char* trust_path)
 {
-    client->trust_path = trust_path;
     client->info = *info;
     // Kept as the messages will carry it (cut), so CPace's ADa matches the host's view.
     net_device_info_set_name(&client->info, info->name);
     client->name = client->info.name;
     std::memcpy(client->our_key, identity->public_key, NET_KEY_SIZE);
     client->out.resize(NET_PAIR_MAX_MESSAGE);
-    net_trust_file_lock();
-    load_trust(client);
-    net_trust_file_unlock();
+    net_trust_copy_open(&client->paired, trust_path);
+    client->lists_revision++;
     return net_session_create_client(&client->session, identity);
 }
 
@@ -377,7 +364,7 @@ static void store_host(NetClient* client)
     // name, that beacon. The other one is kept as it was.
     bool direct = !client->via_beacon && client->direct_address.port != 0;
     bool named = client->via_beacon && !client->reach_beacon.empty();
-    const NetTrustedDevice* known = &client->trust.devices[static_cast<size_t>(client->device)];
+    const NetTrustedDevice* known = &client->paired.trust.devices[static_cast<size_t>(client->device)];
     if (known->name == client->host.name && known->kind == client->host.kind &&
         known->signed_build == client->host_signed && known->granted == client->caps &&
         (!direct || net_address_equal(known->address, client->direct_address)) &&
@@ -388,8 +375,8 @@ static void store_host(NetClient* client)
     edit_begin(client);
     if (client->device >= 0)
     {
-        NetTrustedDevice* record = &client->trust.devices[static_cast<size_t>(client->device)];
-        net_trust_rename(&client->trust, static_cast<uint32_t>(client->device), client->host.name);
+        NetTrustedDevice* record = &client->paired.trust.devices[static_cast<size_t>(client->device)];
+        net_trust_rename(&client->paired.trust, static_cast<uint32_t>(client->device), client->host.name);
         record->kind = client->host.kind;
         record->signed_build = client->host_signed;
         record->granted = client->caps;
@@ -412,23 +399,23 @@ static void send_grant(NetClient* client)
     {
         return;   // (a paired link says it too: the host's record stays fresh between modes)
     }
-    NetCaps grants = client->trust.devices[static_cast<size_t>(client->device)].grants;
+    NetCaps grants = client->paired.trust.devices[static_cast<size_t>(client->device)].grants;
     send_control(client, net_message_write_grant(client->out.data(), client->out.size(), grants));
 }
 
 void net_client_set_grants(NetClient* client, uint32_t device, NetCaps grants)
 {
-    if (device >= client->trust.devices.size())
+    if (device >= client->paired.trust.devices.size())
     {
         return;
     }
     uint8_t key[NET_KEY_SIZE];
-    std::memcpy(key, client->trust.devices[device].key, NET_KEY_SIZE);
+    std::memcpy(key, client->paired.trust.devices[device].key, NET_KEY_SIZE);
     edit_begin(client);
-    int32_t found = net_trust_find(&client->trust, key);
+    int32_t found = net_trust_find(&client->paired.trust, key);
     if (found >= 0)
     {
-        client->trust.devices[static_cast<size_t>(found)].grants = grants & NET_CAPS_ALL;
+        client->paired.trust.devices[static_cast<size_t>(found)].grants = grants & NET_CAPS_ALL;
     }
     edit_end(client);
     if (found >= 0 && client->state == NetClientState::ready && client->device == found)
@@ -450,7 +437,7 @@ static void on_control_ready(NetClient* client, const uint8_t* data, size_t size
         edit_begin(client);
         if (client->device >= 0)
         {
-            net_trust_remove(&client->trust, static_cast<uint32_t>(client->device));
+            net_trust_remove(&client->paired.trust, static_cast<uint32_t>(client->device));
         }
         edit_end(client);
         client->device = -1;
@@ -485,7 +472,7 @@ static bool on_control_waiting(NetClient* client, const uint8_t* data, size_t si
     {
         client->host_signed = net_pair_build_signed(client->verify_build, client->verify_user, &client->host);
         net_client_refresh_trust(client);
-        int32_t device = net_trust_find(&client->trust, client->host_key);
+        int32_t device = net_trust_find(&client->paired.trust, client->host_key);
         if (device < 0)
         {
             net_client_refuse(client, NetClientRefusal::unknown_host, true, event);
@@ -580,8 +567,8 @@ static bool on_control_pairing(NetClient* client, const uint8_t* data, size_t si
         if (net_message_read_pair_result(data, size, &ok) && ok && client->state == NetClientState::confirming)
         {
             edit_begin(client);
-            uint32_t device = net_trust_add(&client->trust, client->host_key, client->host.name);
-            NetTrustedDevice* record = &client->trust.devices[device];
+            uint32_t device = net_trust_add(&client->paired.trust, client->host_key, client->host.name);
+            NetTrustedDevice* record = &client->paired.trust.devices[device];
             record->kind = client->host.kind;
             record->signed_build = client->host_signed;
             record->grants = 0;   // our user ticks them on the last screen (net_client_set_grants)
@@ -819,10 +806,10 @@ static bool poll_event(NetClient* client, NetClientEvent* event)
 static void forget_key(NetClient* client, const uint8_t* key)
 {
     edit_begin(client);
-    int32_t found = net_trust_find(&client->trust, key);
+    int32_t found = net_trust_find(&client->paired.trust, key);
     if (found >= 0)
     {
-        net_trust_remove(&client->trust, static_cast<uint32_t>(found));
+        net_trust_remove(&client->paired.trust, static_cast<uint32_t>(found));
     }
     edit_end(client);
     remap_device(client);
@@ -842,7 +829,7 @@ static bool unpair_step(NetClient* client, const NetClientEvent* event)
     if (client->unpair_phase == NetClientUnpair::connecting && event->type == NetClientEventType::ready)
     {
         bool same = event->device >= 0 &&
-                    crypto_verify32(client->trust.devices[static_cast<size_t>(event->device)].key, client->unpair_key) == 0;
+                    crypto_verify32(client->paired.trust.devices[static_cast<size_t>(event->device)].key, client->unpair_key) == 0;
         if (same)
         {
             net_client_unpair(client, static_cast<uint32_t>(event->device));   // told; it closes
@@ -894,7 +881,7 @@ bool net_client_poll(NetClient* client, NetClientEvent* event)
 
 bool net_client_unpair_when_reachable(NetClient* client, uint32_t device, const NetAddress* address)
 {
-    if (device >= client->trust.devices.size())
+    if (device >= client->paired.trust.devices.size())
     {
         return false;
     }
@@ -903,7 +890,7 @@ bool net_client_unpair_when_reachable(NetClient* client, uint32_t device, const 
     {
         return net_client_unpair(client, device);   // told now if connected, else only here
     }
-    std::memcpy(client->unpair_key, client->trust.devices[device].key, NET_KEY_SIZE);
+    std::memcpy(client->unpair_key, client->paired.trust.devices[device].key, NET_KEY_SIZE);
     client->forget_result = NetClientForget::none;   // running: its end is set when it ends
     if (!net_client_connect(client, *address, false))
     {
@@ -956,12 +943,12 @@ void net_client_close(NetClient* client)
 
 bool net_client_unpair(NetClient* client, uint32_t device)
 {
-    if (device >= client->trust.devices.size())
+    if (device >= client->paired.trust.devices.size())
     {
         return false;
     }
     uint8_t key[NET_KEY_SIZE];
-    std::memcpy(key, client->trust.devices[device].key, NET_KEY_SIZE);
+    std::memcpy(key, client->paired.trust.devices[device].key, NET_KEY_SIZE);
     bool told = client->state == NetClientState::ready && client->device == static_cast<int32_t>(device);
     if (told)
     {
@@ -973,10 +960,10 @@ bool net_client_unpair(NetClient* client, uint32_t device)
         client->device = -1;
     }
     edit_begin(client);
-    int32_t found = net_trust_find(&client->trust, key);
+    int32_t found = net_trust_find(&client->paired.trust, key);
     if (found >= 0)
     {
-        net_trust_remove(&client->trust, static_cast<uint32_t>(found));
+        net_trust_remove(&client->paired.trust, static_cast<uint32_t>(found));
     }
     edit_end(client);
     remap_device(client);

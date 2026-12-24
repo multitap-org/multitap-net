@@ -44,3 +44,7 @@ std::string net_content_folder_name(const std::string* path);
 // The name a shared folder gets beside the ones `taken`: `base`, or "base 2",
 // "base 3"... (names compare exactly).
 std::string net_content_unique_name(const std::vector<std::string>* taken, const std::string* base);
+
+// The order names are listed in: ignoring ASCII case, then exactly, so it is
+// the same every time.
+bool net_content_name_before(const std::string* a, const std::string* b);

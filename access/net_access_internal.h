@@ -15,7 +15,6 @@ bool net_access_key_listed(const std::vector<uint8_t>* keys, const uint8_t* key)
 void net_access_beacon_refresh_ids(NetAccess* access);
 
 // net_access_devices.cpp: the paired devices: our copy, and changes under the file lock
-void net_access_load_trust(NetAccess* access);
 void net_access_refresh_trust(NetAccess* access);
 void net_access_edit_begin(NetAccess* access);
 void net_access_edit_end(NetAccess* access);

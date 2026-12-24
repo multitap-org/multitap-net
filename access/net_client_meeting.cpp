@@ -73,13 +73,13 @@ bool net_client_start_meeting(NetClient* client, const NetAddress* servers, uint
 bool net_client_connect_beacon(NetClient* client, const NetAddress* servers, uint32_t count, uint32_t device)
 {
     net_client_refresh_trust(client);
-    if (client->state != NetClientState::idle || device >= client->trust.devices.size())
+    if (client->state != NetClientState::idle || device >= client->paired.trust.devices.size())
     {
         return false;
     }
     net_client_forget_secrets(client);
     client->pair = false;
-    std::memcpy(client->meet_key, client->trust.devices[device].key, NET_KEY_SIZE);
+    std::memcpy(client->meet_key, client->paired.trust.devices[device].key, NET_KEY_SIZE);
     client->meet_pairing = false;
     // Only that device: the beacon only says where to send, and a wrong
     // introduction (two devices on one id, our own registration) must end at
@@ -133,7 +133,7 @@ static bool named_start(NetClient* client, const NetAddress* servers, uint32_t c
         // By key: a FORGET during the lookup moves the indexes, and may have
         // removed this host.
         net_client_refresh_trust(client);
-        int32_t device = net_trust_find(&client->trust, client->named_key);
+        int32_t device = net_trust_find(&client->paired.trust, client->named_key);
         client->named_gone = device < 0;
         started = device >= 0 && net_client_connect_beacon(client, servers, count, static_cast<uint32_t>(device));
         break;
@@ -204,12 +204,12 @@ bool net_client_connect_beacon_named(NetClient* client, const char* beacon, uint
 {
     net_client_refresh_trust(client);
     if (client->state != NetClientState::idle || beacon == nullptr || beacon[0] == '\0' ||
-        device >= client->trust.devices.size())
+        device >= client->paired.trust.devices.size())
     {
         return false;
     }
     client->named_goal = NetClientNamedGoal::connect;
-    std::memcpy(client->named_key, client->trust.devices[device].key, NET_KEY_SIZE);
+    std::memcpy(client->named_key, client->paired.trust.devices[device].key, NET_KEY_SIZE);
     client->named_gone = false;
     return named_begin(client, beacon);
 }
@@ -330,7 +330,7 @@ bool net_client_beacon_step(NetClient* client, NetClientEvent* event)
 
 void net_client_ask_presence(NetClient* client, const NetAddress* servers, uint32_t count)
 {
-    size_t devices = client->trust.devices.size();
+    size_t devices = client->paired.trust.devices.size();
     client->online_pending.assign(devices, 0);
     if (client->online.size() != devices)
     {
@@ -357,7 +357,7 @@ void net_client_ask_presence(NetClient* client, const NetAddress* servers, uint3
         uint32_t id_count = 0;
         for (size_t i = first; i < devices && id_count < BEACON_MAX_IDS; i++)
         {
-            if (!net_beacon_client_meeting_id(&client->session.identity, client->trust.devices[i].key,
+            if (!net_beacon_client_meeting_id(&client->session.identity, client->paired.trust.devices[i].key,
                                               &ids[id_count]))
             {
                 std::memset(ids[id_count].bytes, 0xff, BEACON_ID_SIZE);   // can't be met: asks for nothing real

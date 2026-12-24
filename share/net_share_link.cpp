@@ -362,13 +362,13 @@ void net_share_link_set_beacon(NetShareLink* link, const char* server)
 bool net_share_link_connect_paired(NetShareLink* link, uint32_t device)
 {
     std::lock_guard<std::mutex> guard(link->lock);
-    if (!link->running || device >= link->client.trust.devices.size())
+    if (!link->running || device >= link->client.paired.trust.devices.size())
     {
         return false;
     }
     // The beacon it was last reached through (net_devices.cfg: a device
     // paired through a self-hosted beacon), else the setting.
-    std::string beacon = link->client.trust.devices[device].beacon;
+    std::string beacon = link->client.paired.trust.devices[device].beacon;
     if (beacon.empty())
     {
         beacon = link->beacon;
@@ -435,7 +435,7 @@ void net_share_link_take_events(NetShareLink* link, std::vector<NetClientEvent>*
 static void copy_lists(NetShareLink* link, NetShareLinkStatus* status)
 {
     // Paired by key, never by name (every install may be called PICCOLO).
-    net_discovery_list_mark_paired(&link->lan, &link->client.trust);
+    net_discovery_list_mark_paired(&link->lan, &link->client.paired.trust);
     // Both only go up, so their sum tells any change of either.
     uint32_t revision = link->lan.revision + link->client.lists_revision;
     if (status->lists_of == link && status->lists_revision == revision)
@@ -445,7 +445,7 @@ static void copy_lists(NetShareLink* link, NetShareLinkStatus* status)
     status->lists_of = link;
     status->lists_revision = revision;
     status->found.assign(link->lan.found, link->lan.found + link->lan.count);
-    status->paired_devices = link->client.trust.devices;
+    status->paired_devices = link->client.paired.trust.devices;
     status->paired.clear();
     for (size_t i = 0; i < status->paired_devices.size(); i++)
     {
@@ -472,7 +472,7 @@ void net_share_link_status(NetShareLink* link, NetShareLinkStatus* status)
     status->host_kind = link->client.host.kind;
     status->device = ready ? link->client.device : -1;
     copy_lists(link, status);
-    status->trust_readable = link->client.trust_readable;
+    status->trust_readable = link->client.paired.readable;
     status->forget_result = link->client.forget_result;
     status->forget_count = link->client.forget_count;
 }
@@ -482,7 +482,7 @@ void net_share_link_status(NetShareLink* link, NetShareLinkStatus* status)
 bool net_share_link_set_grants(NetShareLink* link, uint32_t device, NetCaps grants)
 {
     std::lock_guard<std::mutex> guard(link->lock);
-    if (!link->running || device >= link->client.trust.devices.size())
+    if (!link->running || device >= link->client.paired.trust.devices.size())
     {
         return false;
     }
@@ -494,13 +494,13 @@ bool net_share_link_set_grants(NetShareLink* link, uint32_t device, NetCaps gran
 bool net_share_link_forget_host_reachable(NetShareLink* link, uint32_t device)
 {
     std::lock_guard<std::mutex> guard(link->lock);
-    if (!link->running || device >= link->client.trust.devices.size())
+    if (!link->running || device >= link->client.paired.trust.devices.size())
     {
         return false;
     }
     // Where it answers on the LAN now, by its key (never by its last address
     // or its name): net_discovery_list.h.
-    int32_t found = net_discovery_list_find_key(&link->lan, link->client.trust.devices[device].key);
+    int32_t found = net_discovery_list_find_key(&link->lan, link->client.paired.trust.devices[device].key);
     const NetAddress* address = found >= 0 ? &link->lan.found[found].address : nullptr;
     return net_client_unpair_when_reachable(&link->client, device, address);
 }

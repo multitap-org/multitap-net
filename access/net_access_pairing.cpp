@@ -304,8 +304,8 @@ void net_access_on_pair_confirm(NetAccess* access, uint32_t index, const uint8_t
         return;
     }
     net_access_edit_begin(access);
-    uint32_t device = net_trust_add(&access->trust, peer->key, peer->info.name);
-    NetTrustedDevice* record = &access->trust.devices[device];
+    uint32_t device = net_trust_add(&access->paired.trust, peer->key, peer->info.name);
+    NetTrustedDevice* record = &access->paired.trust.devices[device];
     record->grants = peer->grants;
     record->kind = peer->info.kind;
     record->signed_build = peer->signed_build;

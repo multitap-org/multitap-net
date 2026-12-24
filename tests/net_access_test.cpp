@@ -376,7 +376,7 @@ static bool test_verify_build(void* user, const NetDeviceInfo* info)
 
 static NetTrustedDevice* host_record(PairLoop* loop, uint32_t index)
 {
-    return index < loop->host.trust.devices.size() ? &loop->host.trust.devices[index] : nullptr;
+    return index < loop->host.paired.trust.devices.size() ? &loop->host.paired.trust.devices[index] : nullptr;
 }
 
 static void test_trust_files(const char* folder)
@@ -463,7 +463,7 @@ static void test_unreadable_trust(const char* folder)
     NetClient* client = new NetClient();
     check(net_access_create(access, 0, &info, &identity, path.c_str()), "host created");
     check(net_client_create(client, &identity, &info, path.c_str()), "client created");
-    check(access->trust.devices.size() == 1 && client->trust.devices.size() == 1, "both read the list");
+    check(access->paired.trust.devices.size() == 1 && client->paired.trust.devices.size() == 1, "both read the list");
 
     std::remove(path.c_str());
     check(host_fs_make_directories(path.c_str()), "the file is replaced by something unreadable");
@@ -471,18 +471,18 @@ static void test_unreadable_trust(const char* folder)
     uint32_t generation = net_trust_generation();
     net_access_set_grants(access, 0, NET_CAP_GAMEPAD);
     net_client_set_grants(client, 0, NET_CAP_SHARE);
-    check(access->trust.devices.size() == 1 && access->trust.devices[0].grants == NET_CAP_GAMEPAD &&
-              client->trust.devices.size() == 1,
+    check(access->paired.trust.devices.size() == 1 && access->paired.trust.devices[0].grants == NET_CAP_GAMEPAD &&
+              client->paired.trust.devices.size() == 1,
           "the host and the client keep their devices when the load fails");
     check(net_trust_generation() == generation, "and nothing is saved over the file");
-    check(!access->trust_readable && !client->trust_readable, "they remember it was unreadable");
+    check(!access->paired.readable && !client->paired.readable, "they remember it was unreadable");
 
     remove_folder(path.c_str());
     NetTrust back;
     net_trust_add(&back, key, "Ana");
     check(net_trust_save(&back, path.c_str()), "the file is back");
     net_access_set_grants(access, 0, NET_CAP_STREAM);
-    check(access->trust_readable && net_trust_generation() != generation, "a good load saves again");
+    check(access->paired.readable && net_trust_generation() != generation, "a good load saves again");
     net_access_destroy(access);
     net_client_destroy(client);
     delete access;
@@ -720,14 +720,14 @@ static void test_pairing(const char* folder)
     pump_for(loop, 100);
     check(loop->host_paired, "host reported the new device");
     NetTrustedDevice* record = host_record(loop, 0);
-    check(loop->host.trust.devices.size() == 1 && record != nullptr && record->name == "Ana's phone" &&
+    check(loop->host.paired.trust.devices.size() == 1 && record != nullptr && record->name == "Ana's phone" &&
               record->kind == NetAppKind::piccoletto && record->grants == (NET_CAP_GAMEPAD | NET_CAP_SETTINGS),
           "host keeps the device: name, kind, grants");
     check(record != nullptr && std::memcmp(record->key, client_key.public_key, NET_KEY_SIZE) == 0,
           "host trusts the client's key");
-    check(loop->client.trust.devices.size() == 1 && loop->client.trust.devices[0].name == "Living room" &&
-              loop->client.trust.devices[0].granted == (NET_CAP_GAMEPAD | NET_CAP_SETTINGS) &&
-              loop->client.trust.devices[0].grants == 0,
+    check(loop->client.paired.trust.devices.size() == 1 && loop->client.paired.trust.devices[0].name == "Living room" &&
+              loop->client.paired.trust.devices[0].granted == (NET_CAP_GAMEPAD | NET_CAP_SETTINGS) &&
+              loop->client.paired.trust.devices[0].grants == 0,
           "client keeps the host: what it was granted, nothing granted back yet");
     loop->host_sets_grants = false;
 
@@ -865,7 +865,7 @@ static void test_pairing(const char* folder)
     net_access_remove_device(&loop->host, 0);
     pump_while(loop, &loop->client_closed, true);
     check(loop->client_closed, "removing the device closes its connection");
-    check(loop->client_unpaired && loop->client.trust.devices.empty(),
+    check(loop->client_unpaired && loop->client.paired.trust.devices.empty(),
           "a connected device is told: it forgets the host too");
     pump_for(loop, 100);
     check(loop->host_last == NetAccessEventType::closed, "and the host reports it closed (its pads can go)");
@@ -906,18 +906,18 @@ static void test_pairing(const char* folder)
     result = pair_attempt(loop, address, false);
     check(result.type == NetClientEventType::ready, "reconnected");
     pump_for(loop, 100);
-    check(loop->host.trust.devices.size() == 1 && loop->client.trust.devices.size() == 1, "both lists have it");
+    check(loop->host.paired.trust.devices.size() == 1 && loop->client.paired.trust.devices.size() == 1, "both lists have it");
     loop->client_closed = false;
     loop->host_unpaired = false;
     check(net_client_unpair(&loop->client, 0), "client unpairs");
-    check(loop->client.trust.devices.empty(), "the client forgot the host at once");
+    check(loop->client.paired.trust.devices.empty(), "the client forgot the host at once");
     for (int i = 0; i < 200 && !(loop->host_unpaired && loop->host_last == NetAccessEventType::closed); i++)
     {
         pair_pump(loop);
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     check(loop->host_unpaired && loop->host_unpaired_name == "ANA'S NEW PHONE", "the host is told who unpaired");
-    check(loop->host.trust.devices.empty(), "and forgets it");
+    check(loop->host.paired.trust.devices.empty(), "and forgets it");
     net_trust_load(&saved, host_trust.c_str());
     check(saved.devices.empty(), "the host's list on disk too");
 
@@ -965,7 +965,7 @@ static void test_pairing(const char* folder)
     check(!loop->host.showing && loop->host.shown_attempts == 0 && !net_pair_code_valid(loop->host.shown_code),
           "the code is gone and the counter with it");
     loop->client_mistypes = 0;
-    check(loop->host.trust.devices.empty(), "nobody paired");
+    check(loop->host.paired.trust.devices.empty(), "nobody paired");
     // The ended code is not accepted any more: a device that asks now is a
     // request of its own, with a new code of its own (not the shown one).
     loop->client_types = false;
@@ -1028,7 +1028,7 @@ static void test_pairing(const char* folder)
         check(waiting->state == NetAccessPeerState::none && !waiting->shown_code,
               "the pairing that took the old code ends with it");
         pump_for(loop, 300);
-        check(loop->host.trust.devices.empty(), "nothing was stored for it");
+        check(loop->host.paired.trust.devices.empty(), "nothing was stored for it");
         net_client_close(&loop->client);
         pump_for(loop, 300);
         net_access_end_code(&loop->host);
@@ -1215,7 +1215,7 @@ static void test_waiting_limits(const char* folder)
             uint32_t host_device = net_trust_add(&client_list, host_key.public_key, "Living room");
             client_list.devices[host_device].grants = NET_CAP_GAMEPAD;
             net_trust_save(&client_list, path.c_str());
-            net_trust_load(&loop->clients[i]->trust, path.c_str());
+            net_trust_load(&loop->clients[i]->paired.trust, path.c_str());
         }
     }
     net_trust_save(&host_list, host_trust.c_str());
@@ -1367,7 +1367,7 @@ static void test_link_unpaired(const char* folder)
     link_pump_until(host, link, NetShareLinkState::ready, 3000, &status);
     check(status.state == NetShareLinkState::ready, "link: connected to the paired host");
     link_pump_until(host, link, NetShareLinkState::off, 200, &status);
-    check(host->trust.devices.size() == 1 && host->trust.devices[0].name == "LINK RENAMED",
+    check(host->paired.trust.devices.size() == 1 && host->paired.trust.devices[0].name == "LINK RENAMED",
           "link: the host sees the name set after the link started");
     // The status' lists are copied only when they changed: a mark left in them
     // stays until then. (A reply from the LAN between the two calls is a change.)
@@ -1391,9 +1391,9 @@ static void test_link_unpaired(const char* folder)
           "link: a name set while connected waits for the next connection");
     link->lock.unlock();
     link->lock.lock();
-    check(link->client.trust.devices.size() == 1 &&
-              net_address_equal(link->client.trust.devices[0].address, address) &&
-              link->client.trust.devices[0].beacon.empty(),
+    check(link->client.paired.trust.devices.size() == 1 &&
+              net_address_equal(link->client.paired.trust.devices[0].address, address) &&
+              link->client.paired.trust.devices[0].beacon.empty(),
           "link: the host's record keeps the address it was reached at");
     link->lock.unlock();
     NetTrust on_disk;
@@ -1686,7 +1686,7 @@ static void test_unpair_when_reachable(const char* folder)
           "reach: FORGET connects to tell the host");
     check(!net_client_connect(client, address, false), "reach: the client is busy meanwhile");
     uint32_t caller_events = 0;
-    for (int i = 0; i < 300 && (net_client_unpairing(client) || !host->trust.devices.empty()); i++)
+    for (int i = 0; i < 300 && (net_client_unpairing(client) || !host->paired.trust.devices.empty()); i++)
     {
         NetAccessEvent host_event;
         while (net_access_poll(host, &host_event))
@@ -1700,9 +1700,9 @@ static void test_unpair_when_reachable(const char* folder)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     check(!net_client_unpairing(client) && client->state == NetClientState::idle, "reach: done, the client idle");
-    check(host->trust.devices.empty(), "reach: the host was told and forgot us");
+    check(host->paired.trust.devices.empty(), "reach: the host was told and forgot us");
     check(client->forget_result == NetClientForget::told && client->forget_count == 1, "reach: the result says told");
-    check(client->trust.devices.size() == 1 && client->trust.devices[0].name == "OFF", "reach: forgotten here too");
+    check(client->paired.trust.devices.size() == 1 && client->paired.trust.devices[0].name == "OFF", "reach: forgotten here too");
     check(caller_events == 0, "reach: none of FORGET's events reached the caller");
 
     // A host that doesn't answer (nothing listens there): only here.
@@ -1718,7 +1718,7 @@ static void test_unpair_when_reachable(const char* folder)
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    check(!net_client_unpairing(client) && client->trust.devices.empty() && caller_events == 0,
+    check(!net_client_unpairing(client) && client->paired.trust.devices.empty() && caller_events == 0,
           "reach: no answer: forgotten here only, silently");
     check(client->forget_result == NetClientForget::here_only && client->forget_count == 2,
           "reach: the result says only here when it doesn't answer");
@@ -1742,7 +1742,7 @@ static void test_unpair_when_reachable(const char* folder)
     link->lan.found[0].key_id_known = true;
     link->lan.found[0].seen_at = 1e12;   // never expires in this test
     link->lock.unlock();
-    for (int i = 0; i < 50 && host->trust.devices.size() != 1; i++)
+    for (int i = 0; i < 50 && host->paired.trust.devices.size() != 1; i++)
     {
         NetAccessEvent host_event;
         while (net_access_poll(host, &host_event))
@@ -1751,7 +1751,7 @@ static void test_unpair_when_reachable(const char* folder)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     check(net_share_link_forget_host_reachable(link, 0), "reach: the link's FORGET");
-    for (int i = 0; i < 300 && !host->trust.devices.empty(); i++)
+    for (int i = 0; i < 300 && !host->paired.trust.devices.empty(); i++)
     {
         NetAccessEvent host_event;
         while (net_access_poll(host, &host_event))
@@ -1759,7 +1759,7 @@ static void test_unpair_when_reachable(const char* folder)
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    check(host->trust.devices.empty(), "reach: the link told the host, found by key in the LAN list");
+    check(host->paired.trust.devices.empty(), "reach: the link told the host, found by key in the LAN list");
     NetShareLinkStatus link_status;
     net_share_link_status(link, &link_status);
     check(link_status.forget_result == NetClientForget::told && link_status.forget_count == 1,
@@ -1846,6 +1846,19 @@ static void test_discovery_list()
 // never "nobody paired yet" or "no key yet"; nothing is written over it.
 // POSIX only, and not as root (root reads anything).
 #if !defined(_WIN32)
+static std::string file_text(const char* path)
+{
+    uint8_t* data = nullptr;
+    size_t size = 0;
+    std::string text;
+    if (host_fs_read_file(path, &data, &size))
+    {
+        text.assign(reinterpret_cast<const char*>(data), size);
+        delete[] data;
+    }
+    return text;
+}
+
 static void test_permission_trust(const char* folder)
 {
     if (geteuid() == 0)
@@ -1879,7 +1892,7 @@ static void test_permission_trust(const char* folder)
     NetDeviceInfo info = make_info("Closed", NetAppKind::piccolo, NET_CAPS_ALL, NET_CAP_SHARE);
     NetAccess* access = new NetAccess();
     check(net_access_create(access, 0, &info, &made, devices.c_str()), "permission: host created");
-    check(!access->trust_readable, "permission: the host knows its list is unreadable");
+    check(!access->paired.readable, "permission: the host knows its list is unreadable");
     net_access_destroy(access);
     delete access;
     NetKeypair other;
@@ -1901,6 +1914,36 @@ static void test_permission_trust(const char* folder)
           "permission: the key was never written over");
     NetTrust back;
     check(net_trust_load(&back, devices.c_str()) && back.devices.size() == 1, "permission: the list was kept");
+
+    // The list itself without read permission, in a folder that can be
+    // written: a save would work, and must not happen, from either side.
+    access = new NetAccess();
+    NetClient* client = new NetClient();
+    check(net_access_create(access, 0, &info, &made, devices.c_str()) &&
+              net_client_create(client, &made, &info, devices.c_str()),
+          "permission: a host and a client on the list");
+    std::string before = file_text(devices.c_str());
+    chmod(devices.c_str(), 0);
+    net_access_set_grants(access, 0, NET_CAP_GAMEPAD);
+    chmod(devices.c_str(), 0600);
+    check(!before.empty() && file_text(devices.c_str()) == before && !access->paired.readable,
+          "permission: the host doesn't save over a list it can't read");
+    chmod(devices.c_str(), 0);
+    net_client_set_grants(client, 0, NET_CAP_SHARE);
+    chmod(devices.c_str(), 0600);
+    check(file_text(devices.c_str()) == before && !client->paired.readable,
+          "permission: the client doesn't save over a list it can't read");
+    net_client_set_grants(client, 0, NET_CAP_SHARE);
+    check(file_text(devices.c_str()) != before && client->paired.readable,
+          "permission: and saves again once it reads");
+    net_access_set_grants(access, 0, NET_CAP_GAMEPAD);
+    check(access->paired.readable && access->paired.trust.devices.size() == 1 && net_trust_load(&back, devices.c_str()) &&
+              back.devices.size() == 1 && back.devices[0].grants == NET_CAP_GAMEPAD,
+          "permission: so does the host");
+    net_access_destroy(access);
+    net_client_destroy(client);
+    delete access;
+    delete client;
 }
 #endif
 
@@ -2034,7 +2077,7 @@ static void test_two_devices(const char* folder)
     check(!two->desktop_request.signed_build && two->desktop_request.caps == 0,
           "an unsigned build: nothing ticked by default on the request");
     // The X1's last screen (pairing_apply_ticks): by key, as piccolo does.
-    int32_t desktop_on_x1 = net_trust_find(&two->x1_client.trust, desktop_key.public_key);
+    int32_t desktop_on_x1 = net_trust_find(&two->x1_client.paired.trust, desktop_key.public_key);
     check(desktop_on_x1 >= 0, "the X1 keeps the desktop");
     if (desktop_on_x1 >= 0)
     {

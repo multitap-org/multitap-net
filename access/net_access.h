@@ -114,7 +114,7 @@ struct NetAccessPeer
     NetCaps  grants = 0;                            // requested / pairing: what it will get here
     uint32_t failures = 0;                          // wrong codes on this connection
     uint8_t  isk[NET_CPACE_ISK_SIZE] = {};
-    int32_t  device = -1;   // index in trust.devices once authorized
+    int32_t  device = -1;   // index in paired.trust.devices once authorized
     bool     forgotten = false;   // its device was removed while connected: `closed` still reported
     bool     guest_only = false;  // unpaired while pairing is closed: only guest_hello may follow
     char     guest_name[NET_GUEST_MAX_NAME + 1] = {};   // a guest: what its app calls itself (unverified)
@@ -149,7 +149,7 @@ struct NetAccessEvent
 {
     NetAccessEventType type = NetAccessEventType::none;
     uint32_t       peer = NET_NO_PEER;
-    int32_t        device = -1;   // index in trust.devices, valid only at the moment the event was made: the list may change
+    int32_t        device = -1;   // index in paired.trust.devices, valid only at the moment the event was made: the list may change
                                   // before a frontend (another thread) reads it. Use `key` and look the device up again.
     uint8_t        key[NET_KEY_SIZE] = {};   // the device's key (authorized / paired / message / granted / closed of a paired
                                              // device); zero when the event has no device (net_trust_find)
@@ -173,10 +173,7 @@ struct NetAccessEvent
 struct NetAccess
 {
     NetSession    session;
-    NetTrust      trust;             // our copy of the paired devices (net_trust.h: shared with the client side)
-    std::string   trust_path;
-    uint32_t      trust_generation = 0;   // of our copy
-    bool          trust_readable = true;  // the last load of the file worked (else it is never saved over)
+    NetTrustCopy  paired;            // our copy of the paired devices (net_trust.h: shared with the client side)
     NetDeviceInfo info;              // ours: name (as discovery shows it), kind, offers, uses, build proof
     std::string   name;              // info.name
     NetVerifyBuildFn verify_build = nullptr;

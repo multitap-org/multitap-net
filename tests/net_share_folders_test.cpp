@@ -113,11 +113,11 @@ static bool gate_wait_entered(JobGate* gate, uint32_t count)
 // still count as an answer handed over.
 static void fake_peer(NetAccess* access, uint32_t peer, uint8_t key_byte)
 {
-    if (access->trust.devices.empty())
+    if (access->paired.trust.devices.empty())
     {
         NetTrustedDevice device;
         device.grants = NET_CAPS_ALL;
-        access->trust.devices.push_back(device);
+        access->paired.trust.devices.push_back(device);
     }
     access->info.offers = NET_CAPS_ALL;
     NetAccessPeer* slot = &access->peers[peer];

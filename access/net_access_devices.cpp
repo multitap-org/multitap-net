@@ -12,13 +12,6 @@
 
 // --- the paired devices: our copy, and changes under the file lock ----------
 
-void net_access_load_trust(NetAccess* access)
-{
-    // An unreadable file keeps our copy (net_trust_load) and forbids saving
-    // it back until a load works: the next net_access_edit_begin tries again.
-    access->trust_readable = net_trust_load_copy(&access->trust, access->trust_path.c_str(), &access->trust_generation);
-}
-
 // After the list was loaded again: each authorized peer (or paired link)
 // finds its device by key; one whose device is gone was unpaired on the other
 // side (forgotten).
@@ -32,7 +25,7 @@ static void remap_peers(NetAccess* access)
         {
             continue;
         }
-        int32_t device = net_trust_find(&access->trust, peer->key);
+        int32_t device = net_trust_find(&access->paired.trust, peer->key);
         if (device < 0)
         {
             host_log(LogLevel::info, "Network: a connected device was forgotten on this device's other side: closed");
@@ -50,29 +43,23 @@ static void remap_peers(NetAccess* access)
 // devices' new places (a device forgotten there closes here).
 void net_access_refresh_trust(NetAccess* access)
 {
-    if (access->trust_generation == net_trust_generation())
+    if (net_trust_copy_refresh(&access->paired))
     {
-        return;
+        remap_peers(access);
+        net_access_beacon_refresh_ids(access);
     }
-    net_trust_file_lock();
-    net_access_load_trust(access);
-    net_trust_file_unlock();
-    remap_peers(access);
-    net_access_beacon_refresh_ids(access);
 }
 
 // A change: lock, a fresh copy, then net_access_edit_end saves it and unlocks.
 void net_access_edit_begin(NetAccess* access)
 {
-    net_trust_file_lock();
-    net_access_load_trust(access);
+    net_trust_copy_edit_begin(&access->paired);
     remap_peers(access);
 }
 
 void net_access_edit_end(NetAccess* access)
 {
-    net_trust_save_copy(&access->trust, access->trust_path.c_str(), access->trust_readable, &access->trust_generation);
-    net_trust_file_unlock();
+    net_trust_copy_edit_end(&access->paired);
     net_access_beacon_refresh_ids(access);
 }
 
@@ -141,14 +128,14 @@ void net_access_on_paired_hello(NetAccess* access, uint32_t index, const uint8_t
     {
         return;   // forgotten meanwhile (remap_peers closed it)
     }
-    const NetTrustedDevice* known = &access->trust.devices[static_cast<size_t>(peer->device)];
+    const NetTrustedDevice* known = &access->paired.trust.devices[static_cast<size_t>(peer->device)];
     if (known->name != peer->info.name || known->kind != peer->info.kind || known->signed_build != peer->signed_build)
     {
         net_access_edit_begin(access);
         if (peer->state == NetAccessPeerState::hello_wait)
         {
-            NetTrustedDevice* device = &access->trust.devices[static_cast<size_t>(peer->device)];
-            net_trust_rename(&access->trust, static_cast<uint32_t>(peer->device), peer->info.name);
+            NetTrustedDevice* device = &access->paired.trust.devices[static_cast<size_t>(peer->device)];
+            net_trust_rename(&access->paired.trust, static_cast<uint32_t>(peer->device), peer->info.name);
             device->kind = peer->info.kind;
             device->signed_build = peer->signed_build;
         }
@@ -211,16 +198,16 @@ static void store_grant(NetAccess* access, const NetAccessPeer* peer, NetCaps gr
 {
     NetAccessPeerState state = peer->state;
     bool changed = (state == NetAccessPeerState::authorized || state == NetAccessPeerState::link) && peer->device >= 0 &&
-                   static_cast<size_t>(peer->device) < access->trust.devices.size() &&
-                   access->trust.devices[static_cast<size_t>(peer->device)].granted != granted;
+                   static_cast<size_t>(peer->device) < access->paired.trust.devices.size() &&
+                   access->paired.trust.devices[static_cast<size_t>(peer->device)].granted != granted;
     if (!changed)
     {
         return;
     }
     net_access_edit_begin(access);
-    if (peer->state == state && peer->device >= 0 && static_cast<size_t>(peer->device) < access->trust.devices.size())
+    if (peer->state == state && peer->device >= 0 && static_cast<size_t>(peer->device) < access->paired.trust.devices.size())
     {
-        access->trust.devices[static_cast<size_t>(peer->device)].granted = granted;
+        access->paired.trust.devices[static_cast<size_t>(peer->device)].granted = granted;
     }
     net_access_edit_end(access);
 }
@@ -232,7 +219,7 @@ static void store_grant(NetAccess* access, const NetAccessPeer* peer, NetCaps gr
 static void forget_device(NetAccess* access, const uint8_t* key, uint32_t unpaired_by)
 {
     net_access_edit_begin(access);
-    int32_t found = net_trust_find(&access->trust, key);
+    int32_t found = net_trust_find(&access->paired.trust, key);
     if (found < 0)
     {
         net_trust_file_unlock();
@@ -266,7 +253,7 @@ static void forget_device(NetAccess* access, const uint8_t* key, uint32_t unpair
             peer->device--;   // indexes after it move down
         }
     }
-    net_trust_remove(&access->trust, device);
+    net_trust_remove(&access->paired.trust, device);
     net_access_edit_end(access);
 }
 
@@ -353,28 +340,28 @@ bool net_access_on_link_message(NetAccess* access, uint32_t index, const NetSess
 
 void net_access_remove_device(NetAccess* access, uint32_t device)
 {
-    if (device >= access->trust.devices.size())
+    if (device >= access->paired.trust.devices.size())
     {
         return;
     }
     uint8_t key[NET_KEY_SIZE];
-    std::memcpy(key, access->trust.devices[device].key, NET_KEY_SIZE);
+    std::memcpy(key, access->paired.trust.devices[device].key, NET_KEY_SIZE);
     forget_device(access, key, NET_NO_PEER);
 }
 
 void net_access_set_grants(NetAccess* access, uint32_t device, NetCaps grants)
 {
-    if (device >= access->trust.devices.size())
+    if (device >= access->paired.trust.devices.size())
     {
         return;
     }
     uint8_t key[NET_KEY_SIZE];
-    std::memcpy(key, access->trust.devices[device].key, NET_KEY_SIZE);
+    std::memcpy(key, access->paired.trust.devices[device].key, NET_KEY_SIZE);
     net_access_edit_begin(access);
-    int32_t found = net_trust_find(&access->trust, key);
+    int32_t found = net_trust_find(&access->paired.trust, key);
     if (found >= 0)
     {
-        access->trust.devices[static_cast<size_t>(found)].grants = grants & NET_CAPS_ALL;
+        access->paired.trust.devices[static_cast<size_t>(found)].grants = grants & NET_CAPS_ALL;
     }
     net_access_edit_end(access);
     // A connected device gets a new welcome (to show what it can use), on its

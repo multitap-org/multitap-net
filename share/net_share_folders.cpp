@@ -281,8 +281,7 @@ static NetShareStatus resolve_existing(const NetShareFolders* folders, const cha
 
 // --- Listing ----------------------------------------------------------------
 
-// Folders first, then by name ignoring ASCII case (then exactly, so the
-// order is the same every time).
+// Folders first, then by name (net_content_name_before).
 static bool entry_before(const NetShareEntry& a, const NetShareEntry& b)
 {
     bool a_folder = a.kind == NetShareKind::folder;
@@ -291,21 +290,7 @@ static bool entry_before(const NetShareEntry& a, const NetShareEntry& b)
     {
         return a_folder;
     }
-    size_t length = a.name.size() < b.name.size() ? a.name.size() : b.name.size();
-    for (size_t i = 0; i < length; i++)
-    {
-        char x = lower_ascii(a.name[i]);
-        char y = lower_ascii(b.name[i]);
-        if (x != y)
-        {
-            return static_cast<uint8_t>(x) < static_cast<uint8_t>(y);
-        }
-    }
-    if (a.name.size() != b.name.size())
-    {
-        return a.name.size() < b.name.size();
-    }
-    return a.name < b.name;
+    return net_content_name_before(&a.name, &b.name);
 }
 
 NetShareStatus net_share_list(const NetShareFolders* folders, const char* path, std::vector<NetShareEntry>* entries)

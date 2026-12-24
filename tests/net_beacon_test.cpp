@@ -229,7 +229,7 @@ static void test_end_to_end(const std::string& dir)
     check(net_client_connect_beacon_named(world.client, beacon_text, 0), "a named connect again");
     check(pump_until(&world, &world.client_ready, 8000), "client ready through the beacon, by its name");
     check(!world.client_refused, "no refusal by name");
-    check(world.client->trust.devices.size() == 1 && world.client->trust.devices[0].beacon == beacon_text,
+    check(world.client->paired.trust.devices.size() == 1 && world.client->paired.trust.devices[0].beacon == beacon_text,
           "the host's record keeps the beacon it was reached through");
     net_client_destroy(world.client);
     delete world.client;
@@ -326,8 +326,8 @@ static void test_end_to_end(const std::string& dir)
     check(pump_until(&world, &world.client_ready, 12000), "client paired and ready");
     check(world.newly_paired, "as newly paired");
     check(pump_until(&world, &world.host_paired, 2000), "host saw the new device");
-    check(world.client->trust.devices.size() == 1 &&
-              std::memcmp(world.client->trust.devices[0].key, host_key.public_key, NET_KEY_SIZE) == 0,
+    check(world.client->paired.trust.devices.size() == 1 &&
+              std::memcmp(world.client->paired.trust.devices[0].key, host_key.public_key, NET_KEY_SIZE) == 0,
           "the client keeps the host's key");
     check(!world.host->showing, "the shown code ended once it paired a device");
     world.invite_code.clear();

@@ -137,10 +137,7 @@ enum class NetClientForget : uint8_t
 struct NetClient
 {
     NetSession     session;
-    NetTrust       trust;                // our copy of the paired devices (net_trust.h: shared with the host side)
-    std::string    trust_path;
-    uint32_t       trust_generation = 0;
-    bool           trust_readable = true;   // the last load of the file worked (else it is never saved over)
+    NetTrustCopy   paired;               // our copy of the paired devices (net_trust.h: shared with the host side)
     NetDeviceInfo  info;                 // ours: name (as the host will show it), kind, offers, uses, build proof
     std::string    name;                 // info.name
     NetVerifyBuildFn verify_build = nullptr;
@@ -157,7 +154,7 @@ struct NetClient
     std::vector<uint8_t> online_pending;   // this round's answers, OR'ed over the servers
     uint64_t       presence_base = 0;     // the round's first nonce (one per 8 hosts)
     bool           presence_answered = false;   // a beacon answered once (an old one never does: unknown)
-    uint32_t       lists_revision = 0;    // moves on whenever `trust`, `online` or presence_answered may have changed
+    uint32_t       lists_revision = 0;    // moves on whenever `paired`, `online` or presence_answered may have changed
     NetAddress     presence_servers[NET_BEACON_MAX_SERVERS];   // the round's beacon: answers count only from it
     uint32_t       presence_server_count = 0;
     // net_client_presence_step: the beacon's name, its lookup, and when each comes again.
@@ -339,7 +336,7 @@ bool net_client_unpair(NetClient* client, uint32_t device);
 // can't be told (no answer, refused, another device at that address) it's
 // forgotten here only. Otherwise only here. That connection's events never
 // reach the caller (its end shows as the list without the host:
-// trust_generation moves on); while it runs the client is busy
+// paired.generation moves on); while it runs the client is busy
 // (net_client_unpairing; net_client_connect fails). False if there's no such
 // host.
 bool net_client_unpair_when_reachable(NetClient* client, uint32_t device, const NetAddress* address);

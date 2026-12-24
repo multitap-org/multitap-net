@@ -1,5 +1,5 @@
 // Who we are and whom we trust, on disk: the paired-devices file's lock and
-// generation, capability and app kind names, hex, device names, our identity,
+// generation, capability and app kind names, device names, our identity,
 // lookups and edits in the list, and the paired-devices file.
 
 #include "net_trust.h"
@@ -12,6 +12,7 @@
 #include <mutex>
 
 #include "host_fs.h"
+#include "host_hex.h"
 #include "host_log.h"
 #include "host_utf8.h"
 #include "monocypher.h"
@@ -221,60 +222,6 @@ std::string net_caps_label(NetCaps caps)
     return out.empty() ? std::string("-") : out;
 }
 
-// --- hex --------------------------------------------------------------------
-
-static int32_t hex_value(char c)
-{
-    if (c >= '0' && c <= '9')
-    {
-        return c - '0';
-    }
-    if (c >= 'a' && c <= 'f')
-    {
-        return c - 'a' + 10;
-    }
-    if (c >= 'A' && c <= 'F')
-    {
-        return c - 'A' + 10;
-    }
-    return -1;
-}
-
-bool net_hex_to_bytes(const char* hex, uint8_t* out, size_t size)
-{
-    if (std::strlen(hex) != size * 2)
-    {
-        return false;
-    }
-    for (size_t i = 0; i < size; i++)
-    {
-        int32_t high = hex_value(hex[2 * i]);
-        int32_t low = hex_value(hex[2 * i + 1]);
-        if (high < 0 || low < 0)
-        {
-            return false;
-        }
-        out[i] = static_cast<uint8_t>((high << 4) | low);
-    }
-    return true;
-}
-
-void net_bytes_to_hex(const uint8_t* data, size_t size, char* out, size_t capacity)
-{
-    static constexpr char DIGITS[] = "0123456789abcdef";
-    size_t written = 0;
-    for (size_t i = 0; i < size && written + 2 < capacity; i++)
-    {
-        out[written] = DIGITS[data[i] >> 4];
-        out[written + 1] = DIGITS[data[i] & 0x0F];
-        written += 2;
-    }
-    if (capacity > 0)
-    {
-        out[written] = '\0';
-    }
-}
-
 // --- names ------------------------------------------------------------------
 
 // A name that came off the wire (or goes into a file): cut to
@@ -341,7 +288,7 @@ NetIdentityLoad net_identity_open_file(const char* path, NetKeypair* identity)
         {
             const char* secret_hex = settings_file_get(&file, "", "secret");
             uint8_t secret[NET_KEY_SIZE];
-            if (secret_hex != nullptr && net_hex_to_bytes(secret_hex, secret, sizeof(secret)))
+            if (secret_hex != nullptr && host_hex_to_bytes(secret_hex, std::strlen(secret_hex), secret, sizeof(secret)))
             {
                 net_keypair_from_secret(identity, secret);
                 crypto_wipe(secret, sizeof(secret));
@@ -362,7 +309,7 @@ NetIdentityLoad net_identity_open_file(const char* path, NetKeypair* identity)
         return NetIdentityLoad::failed;
     }
     char hex[2 * NET_KEY_SIZE + 1];
-    net_bytes_to_hex(identity->secret, NET_KEY_SIZE, hex, sizeof(hex));
+    host_bytes_to_hex(identity->secret, NET_KEY_SIZE, hex, sizeof(hex));
     std::string text = "# This device's network key. Keep it private: whoever has it is this device.\n";
     text += "secret = ";
     text += hex;
@@ -473,7 +420,8 @@ static bool load_devices(const char* path, std::vector<NetTrustedDevice>* device
             continue;
         }
         NetTrustedDevice device;
-        if (!net_hex_to_bytes(section + prefix_length, device.key, NET_KEY_SIZE))
+        const char* key_hex = section + prefix_length;
+        if (!host_hex_to_bytes(key_hex, std::strlen(key_hex), device.key, NET_KEY_SIZE))
         {
             host_log(LogLevel::warning, "Network: %s: [%s] is not a device key, skipped", path, section);
             continue;
@@ -568,7 +516,7 @@ bool net_trust_save(const NetTrust* trust, const char* path)
     {
         const NetTrustedDevice* device = &trust->devices[i];
         char hex[2 * NET_KEY_SIZE + 1];
-        net_bytes_to_hex(device->key, NET_KEY_SIZE, hex, sizeof(hex));
+        host_bytes_to_hex(device->key, NET_KEY_SIZE, hex, sizeof(hex));
         std::string section = std::string(DEVICE_PREFIX) + hex;
         settings_file_set(&file, section.c_str(), "name", device->name.c_str());
         settings_file_set(&file, section.c_str(), "kind", net_app_kind_name(device->kind));
@@ -603,26 +551,58 @@ bool net_trust_save(const NetTrust* trust, const char* path)
     return saved;
 }
 
-bool net_trust_load_copy(NetTrust* trust, const char* path, uint32_t* generation)
+// --- a side's copy ----------------------------------------------------------
+
+// Under the file lock.
+static void load_copy(NetTrustCopy* copy)
 {
-    *generation = net_trust_generation();
-    return net_trust_load(trust, path);
+    copy->generation = net_trust_generation();
+    copy->readable = net_trust_load(&copy->trust, copy->path.c_str());
 }
 
-void net_trust_save_copy(const NetTrust* trust, const char* path, bool readable, uint32_t* generation)
+void net_trust_copy_open(NetTrustCopy* copy, const char* path)
 {
-    if (!readable)
+    copy->path = path;
+    net_trust_file_lock();
+    load_copy(copy);
+    net_trust_file_unlock();
+}
+
+bool net_trust_copy_refresh(NetTrustCopy* copy)
+{
+    if (copy->generation == net_trust_generation())
+    {
+        return false;
+    }
+    net_trust_file_lock();
+    load_copy(copy);
+    net_trust_file_unlock();
+    return true;
+}
+
+void net_trust_copy_edit_begin(NetTrustCopy* copy)
+{
+    net_trust_file_lock();
+    load_copy(copy);
+}
+
+void net_trust_copy_edit_end(NetTrustCopy* copy)
+{
+    if (!copy->readable)
     {
         // The change stays in memory only: saving now would replace the
         // file we couldn't read with a list that may lack its devices.
-        host_log(LogLevel::error, "Network: %s was unreadable: not saving over it", path);
+        host_log(LogLevel::error, "Network: %s was unreadable: not saving over it", copy->path.c_str());
     }
-    else if (!net_trust_save(trust, path))
+    else if (!net_trust_save(&copy->trust, copy->path.c_str()))
     {
-        host_log(LogLevel::error, "Network: could not save the paired devices to %s", path);
+        host_log(LogLevel::error, "Network: could not save the paired devices to %s", copy->path.c_str());
     }
-    *generation = net_trust_generation();
+    copy->generation = net_trust_generation();
+    net_trust_file_unlock();
 }
+
+// --- the hosts list from before 2026-11-25 ----------------------------------
 
 bool net_trust_merge_old_hosts(NetTrust* trust, const char* path, const char* old_hosts_path)
 {

@@ -303,7 +303,7 @@ static void test_link_invisible(const char* folder)
     check(!phone->link_closed, "invisible: the link survives the session starting (no let-go)");
 
     // A change of grants reaches the link too.
-    int32_t device = net_trust_find(&loop->host.trust, phone->key.public_key);
+    int32_t device = net_trust_find(&loop->host.paired.trust, phone->key.public_key);
     net_access_set_grants(&loop->host, static_cast<uint32_t>(device), NET_CAP_GAMEPAD);
     double took = -1.0;
     {
@@ -329,7 +329,7 @@ static void test_link_invisible(const char* folder)
     // FORGET on the host: the link hears it (unpaired), the frontend gets no `closed`.
     connect_link(loop, 0);
     pump_until(loop, &phone->link_ready, 3.0);
-    device = net_trust_find(&loop->host.trust, phone->key.public_key);
+    device = net_trust_find(&loop->host.paired.trust, phone->key.public_key);
     net_access_remove_device(&loop->host, static_cast<uint32_t>(device));
     pump_until(loop, &phone->link_unpaired, 2.0);
     pump_for(loop, 200);

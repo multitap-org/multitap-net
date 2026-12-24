@@ -111,20 +111,26 @@ struct NetTrust
     std::vector<NetTrustedDevice> devices;
 };
 
+// One side's copy of the paired devices, and the file it comes from.
+struct NetTrustCopy
+{
+    NetTrust    trust;
+    std::string path;
+    uint32_t    generation = 0;    // net_trust_generation of this copy
+    bool        readable = true;   // the last load of the file worked (else it is never saved over)
+};
+
 // One file, two writers: the host side (net_access.h) and the client side
-// (net_client.h) of the same device each keep a copy of the paired devices,
-// on their own threads. A change is made under the file lock on a fresh copy
-// (lock, load, change, save, unlock), and every save moves the generation on;
-// a side whose copy is older loads it again. (A process-wide lock: the file is
+// (net_client.h) of the same device each keep a copy of the paired devices
+// (NetTrustCopy), on their own threads. A change is made under the file lock on
+// a fresh copy (lock, load, change, save, unlock: net_trust_copy_edit_begin and
+// _end), and every save moves the generation on; a side whose copy is older
+// loads it again (net_trust_copy_refresh). (A process-wide lock: the file is
 // the process's, and the two sides are separate objects that don't know each
 // other.)
 void     net_trust_file_lock();
 void     net_trust_file_unlock();
 uint32_t net_trust_generation();
-
-// "6f1c...e2" -> bytes. False unless exactly 2 * size hex digits.
-bool net_hex_to_bytes(const char* hex, uint8_t* out, size_t size);
-void net_bytes_to_hex(const uint8_t* data, size_t size, char* out, size_t capacity);
 
 // A name from the wire made safe to show: cut to NET_DEVICE_NAME_MAX at a
 // UTF-8 boundary, control characters and line breaks replaced by '_'.
@@ -171,12 +177,20 @@ void net_trust_remove(NetTrust* trust, uint32_t index);
 bool net_trust_load(NetTrust* trust, const char* path);
 bool net_trust_save(const NetTrust* trust, const char* path);
 
-// A side's copy, under the lock. Load: notes the generation, then loads;
-// returns whether the file was readable. Save: saves unless the last load
-// found the file unreadable (logged either way it fails), then notes the
-// generation. The caller unlocks.
-bool     net_trust_load_copy(NetTrust* trust, const char* path, uint32_t* generation);
-void     net_trust_save_copy(const NetTrust* trust, const char* path, bool readable, uint32_t* generation);
+// The first load of a side's copy, from `path`. An unreadable file leaves the
+// copy as it was, here and in every load below, and forbids saving over the
+// file until a load works.
+void net_trust_copy_open(NetTrustCopy* copy, const char* path);
+// Loads the copy again if the other side saved since. True when it did: the
+// indexes the side keeps into `trust.devices` are then old, and it finds its
+// devices again by key.
+bool net_trust_copy_refresh(NetTrustCopy* copy);
+// A change: takes the file lock and loads a fresh copy (its indexes are new,
+// as after a refresh). Then the caller changes `trust` and calls _edit_end,
+// which saves it and gives the lock back; with nothing to save, only
+// net_trust_file_unlock.
+void net_trust_copy_edit_begin(NetTrustCopy* copy);
+void net_trust_copy_edit_end(NetTrustCopy* copy);
 
 // Before 2026-11-25 a device kept two lists: whom it lets in (devices) and
 // whom it goes to (hosts). If the old hosts list at `old_hosts_path` exists,
