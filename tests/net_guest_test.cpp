@@ -245,7 +245,7 @@ static void test_card()
     check(!net_guest_seats_body(&link, &seats, &body), "too many seats");
 }
 
-// What a guest may send: the stream's start / stop / keyframe request, its pad
+// What a guest may send: the stream's start / stop / keyframe request, its player's name, its pad
 // only at PLAY, and never a console start (81, the owner's: Andrés,
 // 2026-12-16), whatever its level.
 static void test_may_send()
@@ -253,6 +253,7 @@ static void test_may_send()
     const uint8_t start[1] = {70};
     const uint8_t stop[1] = {71};
     const uint8_t keyframe[1] = {72};
+    const uint8_t user_name[3] = {83, 0, 0};
     const uint8_t console_start[5] = {81, 2, 0, 0, 0};
     const uint8_t other[1] = {75};   // NET_STREAM_TUNING_RESULT
     const uint8_t pad[4] = {1, 0, 0, 0};
@@ -262,8 +263,9 @@ static void test_may_send()
         NetGuestLevel level = levels[i];
         check(net_access_guest_may_send(level, NetChannel::control, start, sizeof(start)) &&
                   net_access_guest_may_send(level, NetChannel::control, stop, sizeof(stop)) &&
-                  net_access_guest_may_send(level, NetChannel::control, keyframe, sizeof(keyframe)),
-              "a guest starts, stops and asks for keyframes");
+                  net_access_guest_may_send(level, NetChannel::control, keyframe, sizeof(keyframe)) &&
+                  net_access_guest_may_send(level, NetChannel::control, user_name, sizeof(user_name)),
+              "a guest starts, stops, asks for keyframes and says its player's name");
         check(!net_access_guest_may_send(level, NetChannel::control, console_start, sizeof(console_start)),
               "a guest never starts a console (81)");
         check(!net_access_guest_may_send(level, NetChannel::control, other, sizeof(other)),

@@ -157,7 +157,7 @@ bool net_access_guest_may_send(NetGuestLevel level, NetChannel channel, const ui
     // Never NET_STREAM_CONSOLE_START (81): only the host and the owner's
     // paired devices start a console (Andrés, 2026-12-16).
     uint8_t type = net_message_type(data, size);
-    return type == 70 || type == 71 || type == 72;   // NET_STREAM_START, STOP, KEYFRAME_REQUEST (net_stream.h)
+    return type == 70 || type == 71 || type == 72 || type == 83;   // NET_STREAM_START, STOP, KEYFRAME_REQUEST, USER_NAME (net_stream.h)
 }
 
 // on_message for a guest: every path returns.
