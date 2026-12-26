@@ -798,7 +798,16 @@ static void test_listing_after_change(Fixture* fixture)
     event_for(&event, 0, 0x41, request, size);
     event.channel = NetChannel::files;
     net_share_host_handle(host, access, &event);
+    // The device is a fake no answer reaches, and a copy that can't be answered stops: pumped
+    // before the file has its name (Windows takes a while to close it), the host would drop it.
     std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    NetShareProgress progress;
+    copy_progress(host, 0, &progress);
+    while (!progress.finished && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        copy_progress(host, 0, &progress);
+    }
     while (copy_taken_by(host, 0) && std::chrono::steady_clock::now() < deadline)
     {
         net_share_host_pump(host, access, false);
