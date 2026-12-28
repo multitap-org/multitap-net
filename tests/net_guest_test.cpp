@@ -1,7 +1,7 @@
 // net_guest: the derivations (the beacon's vectors, computed with Python's
 // hashlib.blake2b: deps/beacon tests/http_test.cpp has the same), every form
 // of the link, the messages, the title, the card's body and what a guest may
-// send (net_access_guest_may_send).
+// send (net_access_guest_may_send), and netplay rooms' messages, check and router.
 
 #include <cstdio>
 #include <cstring>
@@ -261,21 +261,210 @@ static void test_may_send()
     for (uint32_t i = 0; i < 2; i++)
     {
         NetGuestLevel level = levels[i];
-        check(net_access_guest_may_send(level, NetChannel::control, start, sizeof(start)) &&
-                  net_access_guest_may_send(level, NetChannel::control, stop, sizeof(stop)) &&
-                  net_access_guest_may_send(level, NetChannel::control, keyframe, sizeof(keyframe)) &&
-                  net_access_guest_may_send(level, NetChannel::control, user_name, sizeof(user_name)),
+        check(net_access_guest_may_send(level, false, NetChannel::control, start, sizeof(start)) &&
+                  net_access_guest_may_send(level, false, NetChannel::control, stop, sizeof(stop)) &&
+                  net_access_guest_may_send(level, false, NetChannel::control, keyframe, sizeof(keyframe)) &&
+                  net_access_guest_may_send(level, false, NetChannel::control, user_name, sizeof(user_name)),
               "a guest starts, stops, asks for keyframes and says its player's name");
-        check(!net_access_guest_may_send(level, NetChannel::control, console_start, sizeof(console_start)),
+        check(!net_access_guest_may_send(level, false, NetChannel::control, console_start, sizeof(console_start)),
               "a guest never starts a console (81)");
-        check(!net_access_guest_may_send(level, NetChannel::control, other, sizeof(other)),
+        check(!net_access_guest_may_send(level, false, NetChannel::control, other, sizeof(other)),
               "nor sends anything else on control");
-        check(!net_access_guest_may_send(level, NetChannel::control, nullptr, 0), "nor an empty message");
+        check(!net_access_guest_may_send(level, false, NetChannel::control, nullptr, 0), "nor an empty message");
     }
-    check(net_access_guest_may_send(NetGuestLevel::play, NetChannel::input, pad, sizeof(pad)), "PLAY: its pad");
-    check(!net_access_guest_may_send(NetGuestLevel::watch, NetChannel::input, pad, sizeof(pad)), "WATCH: no pad");
-    check(!net_access_guest_may_send(NetGuestLevel::play, NetChannel::input, console_start, sizeof(console_start)),
+    check(net_access_guest_may_send(NetGuestLevel::play, false, NetChannel::input, pad, sizeof(pad)), "PLAY: its pad");
+    check(!net_access_guest_may_send(NetGuestLevel::watch, false, NetChannel::input, pad, sizeof(pad)), "WATCH: no pad");
+    check(!net_access_guest_may_send(NetGuestLevel::play, false, NetChannel::input, console_start, sizeof(console_start)),
           "no application message on input");
+    const uint8_t frame[6] = {1, 0, 0xff, 0xff, 'h', 'i'};
+    check(net_access_guest_may_send(NetGuestLevel::watch, true, NetChannel::link, frame, sizeof(frame)),
+          "netplay, checked: link frames");
+    check(!net_access_guest_may_send(NetGuestLevel::play, false, NetChannel::link, frame, sizeof(frame)),
+          "not seated or not checked: no link");
+}
+
+static void test_netplay_messages()
+{
+    uint8_t out[NET_GUEST_NETPLAY_MAX_MESSAGE + 8];
+    NetAppKind kind = NetAppKind::piccolino;
+    size_t size = net_guest_write_netplay_app(out, sizeof(out), NetAppKind::piccoletto);
+    check(size == 3 && out[0] == 14 && out[1] == 1 && net_guest_read_netplay_app(out, size, &kind) &&
+              kind == NetAppKind::piccoletto,
+          "netplay app: round trip");
+    check(!net_guest_read_netplay_app(out, 2, &kind) && !net_guest_read_netplay_app(out, 4, &kind),
+          "netplay app: exactly its size");
+    out[2] = NET_APP_KIND_COUNT;
+    check(!net_guest_read_netplay_app(out, 3, &kind), "netplay app: no app we don't know");
+    check(net_guest_netplay_kind(out, 3) == 1 && net_guest_netplay_kind(out, 1) == 0, "netplay: its kind byte");
+
+    NetGuestCore core;
+    check(net_guest_core_set(&core, "mGBA", "0.10.3", "00ff7a"), "a core");
+    check(!net_guest_core_set(&core, "mGBA", "0.10.3", "00fg") && core.library_name[0] == '\0',
+          "a build of anything but hex digits: no (and nothing kept)");
+    check(!net_guest_core_set(&core, "mGBA\t", "0.10.3", ""), "no control characters");
+    check(!net_guest_core_set(&core, "m\xc3\xa9", "0.10.3", ""), "printable ASCII only");
+    std::string long_name(NET_GUEST_MAX_CORE_NAME + 1, 'a');
+    check(!net_guest_core_set(&core, long_name.c_str(), "1", "") &&
+              net_guest_core_set(&core, long_name.substr(1).c_str(), "1", ""),
+          "a name up to its limit");
+    std::string long_build(NET_GUEST_MAX_CORE_BUILD + 1, 'f');
+    check(!net_guest_core_set(&core, "x", "1", long_build.c_str()), "a build up to its limit");
+
+    NetGuestNetplayRoom room;
+    net_guest_core_set(&room.core, "mGBA", "0.10.3", "00ff7a");
+    room.seats = 3;
+    size = net_guest_write_netplay_room(out, sizeof(out), &room, 2);
+    NetGuestNetplayRoom read;
+    uint8_t seat = 0;
+    check(size == 5 + 3 + 4 + 6 + 6 && net_guest_read_netplay_room(out, size, &read, &seat) && seat == 2 &&
+              read.seats == 3 && read.mode == NetGuestNetplayMode::link &&
+              std::strcmp(read.core.library_name, "mGBA") == 0 && std::strcmp(read.core.version, "0.10.3") == 0 &&
+              std::strcmp(read.core.build, "00ff7a") == 0,
+          "netplay room: round trip");
+    check(!net_guest_read_netplay_room(out, size - 1, &read, &seat) && !net_guest_read_netplay_room(out, size + 1, &read, &seat),
+          "netplay room: exactly its size");
+    check(net_guest_write_netplay_room(out, size - 1, &room, 2) == 0, "netplay room: a writer that doesn't fit");
+    uint8_t bad[sizeof(out)];
+    std::memcpy(bad, out, size);
+    bad[3] = 0;
+    check(!net_guest_read_netplay_room(bad, size, &read, &seat), "netplay room: seat 0 is the host's");
+    bad[3] = 4;
+    check(!net_guest_read_netplay_room(bad, size, &read, &seat), "netplay room: no seat past the seats");
+    std::memcpy(bad, out, size);
+    bad[4] = NET_GUEST_NETPLAY_MAX_SEATS + 1;
+    check(!net_guest_read_netplay_room(bad, size, &read, &seat), "netplay room: at most NET_GUEST_NETPLAY_MAX_SEATS");
+    std::memcpy(bad, out, size);
+    bad[2] = 2;
+    check(!net_guest_read_netplay_room(bad, size, &read, &seat), "netplay room: a mode we don't know");
+    std::memcpy(bad, out, size);
+    bad[5] = 200;   // the name's length runs past the end
+    check(!net_guest_read_netplay_room(bad, size, &read, &seat), "netplay room: a length past the end");
+    std::memcpy(bad, out, size);
+    bad[size - 1] = 'z';   // the build's last digit
+    check(!net_guest_read_netplay_room(bad, size, &read, &seat), "netplay room: a build that isn't hex");
+
+    NetGuestCore got;
+    net_guest_core_set(&core, "Snes9x", "1.62.3 abc", "");
+    size = net_guest_write_netplay_core(out, sizeof(out), &core);
+    check(size == 2 + 3 + 6 + 10 && net_guest_read_netplay_core(out, size, &got) &&
+              std::strcmp(got.library_name, "Snes9x") == 0 && std::strcmp(got.version, "1.62.3 abc") == 0 &&
+              got.build[0] == '\0',
+          "netplay core: round trip, an empty build");
+    check(!net_guest_read_netplay_core(out, size - 1, &got) && !net_guest_read_netplay_core(out, size + 1, &got),
+          "netplay core: exactly its size");
+    std::memcpy(bad, out, size);
+    bad[4] = 0x07;   // a control character in the name
+    check(!net_guest_read_netplay_core(bad, size, &got), "netplay core: no control characters");
+
+    size = net_guest_write_netplay_stopped(out, sizeof(out));
+    check(size == 2 && net_guest_read_netplay_stopped(out, size) && !net_guest_read_netplay_stopped(out, 3),
+          "netplay stopped: round trip, exactly its size");
+    bool unverified = false;
+    size = net_guest_write_netplay_core_ok(out, sizeof(out), true);
+    check(size == 3 && net_guest_read_netplay_core_ok(out, size, &unverified) && unverified, "netplay core_ok: round trip");
+    out[2] = 2;
+    check(!net_guest_read_netplay_core_ok(out, size, &unverified) && !net_guest_read_netplay_core_ok(out, 2, &unverified),
+          "netplay core_ok: a flag is 0 or 1, exactly its size");
+
+    NetGuestBye bye = NetGuestBye::none;
+    size = net_guest_write_bye(out, sizeof(out), NetGuestBye::netplay_build);
+    check(net_guest_read_bye(out, size, &bye) && bye == NetGuestBye::netplay_build, "bye: netplay_build");
+    out[1] = static_cast<uint8_t>(NetGuestBye::netplay_build) + 1;
+    check(!net_guest_read_bye(out, size, &bye), "bye: none past netplay_build");
+
+    // Frames.
+    const uint8_t packet[3] = {9, 8, 7};
+    uint16_t from = 0;
+    uint16_t to = 0;
+    const uint8_t* got_packet = nullptr;
+    size_t got_size = 0;
+    size = net_guest_write_netplay_frame(out, sizeof(out), 2, NET_GUEST_NETPLAY_BROADCAST, packet, sizeof(packet));
+    check(size == 7 && out[0] == 2 && out[1] == 0 && out[2] == 0xff && out[3] == 0xff &&
+              net_guest_read_netplay_frame(out, size, &from, &to, &got_packet, &got_size) && from == 2 &&
+              to == NET_GUEST_NETPLAY_BROADCAST && got_size == 3 && got_packet == out + 4,
+          "frame: round trip, little-endian");
+    check(net_guest_read_netplay_frame(out, 4, &from, &to, &got_packet, &got_size) && got_size == 0,
+          "frame: an empty packet");
+    check(!net_guest_read_netplay_frame(out, 3, &from, &to, &got_packet, &got_size), "frame: less than a header");
+    std::vector<uint8_t> big(NET_GUEST_NETPLAY_FRAME_HEADER + NET_GUEST_NETPLAY_MAX_PACKET + 1, 0);
+    check(!net_guest_read_netplay_frame(big.data(), big.size(), &from, &to, &got_packet, &got_size) &&
+              net_guest_read_netplay_frame(big.data(), big.size() - 1, &from, &to, &got_packet, &got_size),
+          "frame: a packet up to NET_GUEST_NETPLAY_MAX_PACKET");
+    check(net_guest_write_netplay_frame(big.data(), big.size(), 0, 0, big.data(), NET_GUEST_NETPLAY_MAX_PACKET + 1) == 0,
+          "frame: a writer won't make a bigger one");
+}
+
+static void test_netplay_check()
+{
+    NetGuestCore host;
+    NetGuestCore guest;
+    net_guest_core_set(&host, "mGBA", "0.10.3", "a1b2");
+    net_guest_core_set(&guest, "mGBA", "0.10.3", "A1B2");
+    check(net_guest_core_check(&host, &guest) == NetGuestCoreCheck::same_build, "the same build (either case)");
+    net_guest_core_set(&guest, "mGBA", "0.10.4", "a1b2");
+    check(net_guest_core_check(&host, &guest) == NetGuestCoreCheck::same_build, "the build decides when both are known");
+    net_guest_core_set(&guest, "mGBA", "0.10.3", "a1b3");
+    check(net_guest_core_check(&host, &guest) == NetGuestCoreCheck::other_build, "another build: refused");
+    net_guest_core_set(&guest, "mGBA", "0.10.3", "");
+    check(net_guest_core_check(&host, &guest) == NetGuestCoreCheck::unverified &&
+              net_guest_core_check(&guest, &host) == NetGuestCoreCheck::unverified,
+          "an empty build id on either side, the same version: unverified");
+    net_guest_core_set(&guest, "mGBA", "0.11.0", "");
+    check(net_guest_core_check(&host, &guest) == NetGuestCoreCheck::other_version, "empty, another version: refused");
+    net_guest_core_set(&guest, "VBA-M", "0.10.3", "a1b2");
+    check(net_guest_core_check(&host, &guest) == NetGuestCoreCheck::other_core, "another core: refused");
+    check(net_guest_core_check_ok(NetGuestCoreCheck::same_build) && net_guest_core_check_ok(NetGuestCoreCheck::unverified) &&
+              !net_guest_core_check_ok(NetGuestCoreCheck::other_core) &&
+              !net_guest_core_check_ok(NetGuestCoreCheck::other_version) &&
+              !net_guest_core_check_ok(NetGuestCoreCheck::other_build),
+          "which checks pass");
+}
+
+static bool route_is(const NetGuestNetplayRoute* route, bool local, const uint16_t* seats, uint32_t count)
+{
+    if (route->local != local || route->count != count)
+    {
+        return false;
+    }
+    for (uint32_t i = 0; i < count; i++)
+    {
+        if (route->seats[i] != seats[i])
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void test_netplay_route()
+{
+    const uint16_t seated[3] = {1, 2, 3};
+    const uint16_t two_three[2] = {2, 3};
+    const uint16_t one_two_three[3] = {1, 2, 3};
+    const uint16_t two[1] = {2};
+    const uint16_t three[1] = {3};
+    NetGuestNetplayRoute route;
+    net_guest_netplay_route(1, NET_GUEST_NETPLAY_BROADCAST, seated, 3, &route);
+    check(route_is(&route, true, two_three, 2), "broadcast from seat 1: the host and every other guest");
+    net_guest_netplay_route(NET_GUEST_NETPLAY_HOST, NET_GUEST_NETPLAY_BROADCAST, seated, 3, &route);
+    check(route_is(&route, false, one_two_three, 3), "broadcast from the host: every guest, not itself");
+    net_guest_netplay_route(2, 0, seated, 3, &route);
+    check(route_is(&route, true, nullptr, 0), "to 0: the host's core");
+    net_guest_netplay_route(NET_GUEST_NETPLAY_HOST, 0, seated, 3, &route);
+    check(route_is(&route, false, nullptr, 0), "the host to itself: nowhere");
+    net_guest_netplay_route(1, 3, seated, 3, &route);
+    check(route_is(&route, false, three, 1), "to seat 3: that guest only");
+    net_guest_netplay_route(NET_GUEST_NETPLAY_HOST, 2, seated, 3, &route);
+    check(route_is(&route, false, two, 1), "the host to seat 2");
+    net_guest_netplay_route(1, 5, seated, 3, &route);
+    check(route_is(&route, false, nullptr, 0), "to a seat nobody holds: nowhere");
+    net_guest_netplay_route(2, 2, seated, 3, &route);
+    check(route_is(&route, false, nullptr, 0), "to itself: nowhere");
+    net_guest_netplay_route(1, NET_GUEST_NETPLAY_BROADCAST, seated, 1, &route);
+    check(route_is(&route, true, nullptr, 0), "broadcast alone in the room: the host only");
+    const uint16_t repeated[4] = {2, 2, 0, 3};
+    net_guest_netplay_route(1, NET_GUEST_NETPLAY_BROADCAST, repeated, 4, &route);
+    check(route_is(&route, true, two_three, 2), "a seat listed twice, or seat 0, goes once / not at all");
 }
 
 int main()
@@ -286,5 +475,8 @@ int main()
     test_titles();
     test_card();
     test_may_send();
+    test_netplay_messages();
+    test_netplay_check();
+    test_netplay_route();
     return test_result("net guest");
 }

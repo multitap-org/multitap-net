@@ -189,6 +189,7 @@ bool net_access_create(NetAccess* access, uint16_t port, const NetDeviceInfo* in
     access->name = access->info.name;
     std::memcpy(access->host_key, identity->public_key, NET_KEY_SIZE);
     access->out.resize(NET_PAIR_MAX_MESSAGE);
+    access->netplay_in.resize(NET_GUEST_NETPLAY_FRAME_HEADER + NET_GUEST_NETPLAY_MAX_PACKET);
     net_trust_copy_open(&access->paired, trust_path);
     if (!net_session_create_listener(&access->session, port, access->info.name, identity))
     {
@@ -360,8 +361,9 @@ static bool on_authorized_message(NetAccess* access, uint32_t index, const NetSe
             return false;
         }
     }
-    else if (session_event->channel == NetChannel::stream)
+    else if (session_event->channel == NetChannel::stream || session_event->channel == NetChannel::link)
     {
+        // link: netplay rooms are guests' (net_access_guest_set_netplay).
         access->dropped_by_access++;
         return false;
     }
@@ -425,7 +427,12 @@ static bool on_message(NetAccess* access, const NetSessionEvent* session_event, 
         return false;   // input from someone not authorized: ignored
     }
     uint8_t type = net_message_type(session_event->data, session_event->size);
-    if (peer->state == NetAccessPeerState::hello_wait)
+    if (peer->state == NetAccessPeerState::unpaired && peer->guest_app_wait)
+    {
+        // A netplay room: only its app may follow its hello.
+        net_access_on_guest_app(access, index, session_event->data, session_event->size, event, &filled);
+    }
+    else if (peer->state == NetAccessPeerState::hello_wait)
     {
         if (type == static_cast<uint8_t>(NetMessage::hello))
         {
@@ -505,6 +512,15 @@ static bool check_timers(NetAccess* access, NetAccessEvent* event)
                        peer->state == NetAccessPeerState::hello_wait;
         bool requested = peer->state == NetAccessPeerState::requested;
         bool hello = peer->state == NetAccessPeerState::unpaired && peer->guest_only;
+        if (peer->state == NetAccessPeerState::unpaired && peer->guest_app_wait &&
+            now - peer->since > NET_ACCESS_GUEST_HELLO_SECONDS)
+        {
+            // A netplay room, and its app never said what it is (an older
+            // piccoletto, say): not piccolo.
+            net_access_netplay_refuse_app(access, i, event);
+            event->peer = i;
+            return true;
+        }
         bool expired = requested && now - peer->since > NET_ACCESS_REQUEST_SECONDS;
         if ((waiting && now - peer->since > NET_ACCESS_PAIRING_STEP_SECONDS) || expired ||
             (hello && now - peer->since > NET_ACCESS_GUEST_HELLO_SECONDS))
@@ -601,6 +617,7 @@ bool net_access_poll(NetAccess* access, NetAccessEvent* event)
             bool forgotten = peer->forgotten;
             bool shown = peer->shown_code;
             bool link = peer->link;
+            uint8_t netplay_seat = peer->netplay_seat;
             peer_reset(peer);
             if (link)
             {
@@ -626,6 +643,7 @@ bool net_access_poll(NetAccess* access, NetAccessEvent* event)
                 event->peer = session_event.peer;
                 event->device = -1;
                 event->guest = true;
+                event->netplay_seat = netplay_seat;   // the seat it held (it may be someone else's already)
                 event->address = session_event.address;
                 filled = true;
             }
@@ -662,14 +680,20 @@ bool net_access_send(NetAccess* access, uint32_t peer, NetChannel channel, const
         // A guest only hears what runs (game_state, type 16) and the stream
         // (64..127, and the stream channel); never the devices, settings or
         // files of this machine.
+        // In a netplay room, link frames too, once its check passed. All of
+        // link is reliable for now: RETRO_NETPACKET_UNRELIABLE would go on
+        // an unreliable channel of its own (none yet; NetChannel::input is
+        // the pads').
         uint8_t type = net_message_type(data, size);
         bool allowed = channel == NetChannel::stream ||
                        (channel == NetChannel::control &&
                         (type == NET_MESSAGE_FIRST_APP ||
-                         (type >= NET_MESSAGE_FIRST_STREAM && type < NET_MESSAGE_FIRST_SETTINGS)));
+                         (type >= NET_MESSAGE_FIRST_STREAM && type < NET_MESSAGE_FIRST_SETTINGS))) ||
+                       (channel == NetChannel::link && size >= NET_GUEST_NETPLAY_FRAME_HEADER &&
+                        net_access_guest_netplay_ready(access, peer));
         return allowed && net_session_send(&access->session, peer, channel, data, size);
     }
-    if (access->peers[peer].state != NetAccessPeerState::authorized)
+    if (access->peers[peer].state != NetAccessPeerState::authorized || channel == NetChannel::link)
     {
         return false;
     }

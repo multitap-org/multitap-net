@@ -168,6 +168,12 @@ const char* net_client_refusal_key(NetClientRefusal refusal)
         return "net_refused_guest_link";
     case NetClientRefusal::guest_kicked:
         return "net_refused_guest_kicked";
+    case NetClientRefusal::guest_netplay_app:
+        return "net_refused_guest_netplay_app";
+    case NetClientRefusal::guest_netplay_core:
+        return "net_refused_guest_netplay_core";
+    case NetClientRefusal::guest_netplay_build:
+        return "net_refused_guest_netplay_build";
     }
     return "net_refused_connection";
 }
@@ -205,6 +211,12 @@ const char* net_client_refusal_english(NetClientRefusal refusal)
         return "THIS SESSION ENDED, OR THE HOST MADE A NEW LINK";
     case NetClientRefusal::guest_kicked:
         return "THE HOST REMOVED YOU FROM THIS SESSION";
+    case NetClientRefusal::guest_netplay_app:
+        return "THIS NETPLAY ROOM IS FOR PICCOLO ONLY.";
+    case NetClientRefusal::guest_netplay_core:
+        return "THE HOST PLAYS WITH ANOTHER CORE OR VERSION.";
+    case NetClientRefusal::guest_netplay_build:
+        return "THE HOST PLAYS WITH ANOTHER BUILD OF THIS CORE.";
     }
     return "COULDN'T CONNECT.";
 }
@@ -917,6 +929,10 @@ bool net_client_send(NetClient* client, NetChannel channel, const uint8_t* data,
     if (channel == NetChannel::control && net_message_type(data, size) < NET_MESSAGE_FIRST_APP)
     {
         return false;
+    }
+    if (channel == NetChannel::link && (!client->guest || !client->netplay_core_ok))
+    {
+        return false;   // the host would drop it
     }
     return net_session_send(&client->session, client->peer, channel, data, size);
 }

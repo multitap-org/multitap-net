@@ -1,7 +1,8 @@
 // Checks access to a device: pairing codes, capabilities, the paired-devices
 // file (trust files, an unreadable list), pairing and access end to end over
-// loopback (NetAccess and NetClient), and the limit on unpaired devices
-// waiting. The transport under them is checked in net_test.cpp.
+// loopback (NetAccess and NetClient), the limit on unpaired devices
+// waiting, and netplay rooms (the host against bare guest sessions, and a
+// guest client's events). The transport under them is checked in net_test.cpp.
 //
 // Exit code 0 = all checks passed. Each failure is printed.
 
@@ -18,6 +19,7 @@
 
 #include "net_access.h"
 #include "net_client.h"
+#include "net_client_internal.h"   // net_client_on_guest_control: a guest's events without a beacon
 #include "net_discovery_list.h"
 #include "net_share_link.h"
 #include "net_trust.h"
@@ -1604,7 +1606,7 @@ static void test_link_events(const char* folder)
 // Every refusal has its own key and English words; none has none.
 static void test_refusal_keys()
 {
-    const uint32_t count = static_cast<uint32_t>(NetClientRefusal::guest_kicked) + 1;
+    const uint32_t count = static_cast<uint32_t>(NetClientRefusal::guest_netplay_build) + 1;
     bool all = true;
     bool distinct = true;
     for (uint32_t i = 1; i < count; i++)
@@ -2107,6 +2109,530 @@ static void test_two_devices(const char* folder)
     delete two;
 }
 
+// --- netplay rooms ----------------------------------------------------------
+
+// A guest as bare as it gets: a session of its own that says what the test
+// tells it (net_client joins only through a beacon). What it gets is kept.
+struct RawGuest
+{
+    NetSession session;
+    NetKeypair key;
+    uint32_t   peer = NET_NO_PEER;
+    bool       secured = false;
+    bool       closed = false;
+    uint8_t    handshake_hash[NET_HASH_SIZE] = {};
+    std::vector<std::vector<uint8_t>> control;   // every control message, in order
+    std::vector<std::vector<uint8_t>> link;      // every link frame
+};
+
+struct NetplayLoop
+{
+    NetAccess host;
+    NetGuestLink link;
+    NetAddress address;
+    RawGuest* guests[12] = {};
+    std::vector<NetAccessEvent> events;   // the host's (their data not kept)
+    std::vector<std::vector<uint8_t>> host_link;   // link frames that reached the host
+};
+
+static void netplay_pump(NetplayLoop* loop, int milliseconds)
+{
+    for (int round = 0; round < milliseconds / 5; round++)
+    {
+        NetAccessEvent event;
+        while (net_access_poll(&loop->host, &event))
+        {
+            if (event.type == NetAccessEventType::message && event.channel == NetChannel::link)
+            {
+                loop->host_link.push_back(std::vector<uint8_t>(event.data, event.data + event.size));
+            }
+            event.data = nullptr;
+            loop->events.push_back(event);
+        }
+        for (uint32_t i = 0; i < 12; i++)
+        {
+            RawGuest* guest = loop->guests[i];
+            if (guest == nullptr)
+            {
+                continue;
+            }
+            NetSessionEvent session_event;
+            while (net_session_poll(&guest->session, &session_event))
+            {
+                if (session_event.type == NetSessionEventType::secured)
+                {
+                    guest->secured = true;
+                    std::memcpy(guest->handshake_hash, session_event.handshake_hash, NET_HASH_SIZE);
+                }
+                else if (session_event.type == NetSessionEventType::message)
+                {
+                    std::vector<uint8_t> data(session_event.data, session_event.data + session_event.size);
+                    if (session_event.channel == NetChannel::control)
+                    {
+                        guest->control.push_back(data);
+                    }
+                    else if (session_event.channel == NetChannel::link)
+                    {
+                        guest->link.push_back(data);
+                    }
+                }
+                else if (session_event.type == NetSessionEventType::closed)
+                {
+                    guest->closed = true;
+                }
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+}
+
+static void raw_send(RawGuest* guest, NetChannel channel, const uint8_t* data, size_t size)
+{
+    net_session_send(&guest->session, guest->peer, channel, data, size);
+}
+
+// Connects guest `index` with the link's token; says `app` after its hello
+// unless `say_app` is false. Waits a little for the answer.
+static RawGuest* raw_join(NetplayLoop* loop, uint32_t index, NetAppKind app, bool say_app)
+{
+    RawGuest* guest = new RawGuest();
+    loop->guests[index] = guest;
+    net_keypair_generate(&guest->key);
+    net_session_create_client(&guest->session, &guest->key);
+    net_session_connect(&guest->session, loop->address, &guest->peer);
+    for (int i = 0; i < 200 && !guest->secured && !guest->closed; i++)
+    {
+        netplay_pump(loop, 5);
+    }
+    uint8_t mac[NET_GUEST_MAC_SIZE];
+    net_guest_mac(&loop->link, false, guest->handshake_hash, mac);
+    uint8_t hello[NET_GUEST_MAX_MESSAGE];
+    raw_send(guest, NetChannel::control, hello, net_guest_write_hello(hello, sizeof(hello), mac, "Guest"));
+    if (say_app)
+    {
+        uint8_t message[3];
+        raw_send(guest, NetChannel::control, message, net_guest_write_netplay_app(message, sizeof(message), app));
+    }
+    netplay_pump(loop, 150);
+    return guest;
+}
+
+static void raw_leave(NetplayLoop* loop, uint32_t index)
+{
+    RawGuest* guest = loop->guests[index];
+    if (guest == nullptr)
+    {
+        return;
+    }
+    net_session_destroy(&guest->session);
+    delete guest;
+    loop->guests[index] = nullptr;
+}
+
+// The guest's netplay messages of `kind`, and the last one of them.
+static uint32_t raw_count(const RawGuest* guest, NetGuestNetplay kind, std::vector<uint8_t>* last)
+{
+    uint32_t count = 0;
+    for (size_t i = 0; i < guest->control.size(); i++)
+    {
+        const std::vector<uint8_t>* message = &guest->control[i];
+        if (net_guest_netplay_kind(message->data(), message->size()) == static_cast<uint8_t>(kind))
+        {
+            count++;
+            if (last != nullptr)
+            {
+                *last = *message;
+            }
+        }
+    }
+    return count;
+}
+
+static bool raw_got_bye(const RawGuest* guest, NetGuestBye want)
+{
+    for (size_t i = 0; i < guest->control.size(); i++)
+    {
+        NetGuestBye bye = NetGuestBye::none;
+        if (net_guest_read_bye(guest->control[i].data(), guest->control[i].size(), &bye) && bye == want)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool raw_got_type(const RawGuest* guest, uint8_t type)
+{
+    for (size_t i = 0; i < guest->control.size(); i++)
+    {
+        if (!guest->control[i].empty() && guest->control[i][0] == type)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The room's seat the guest was given (0: none).
+static uint8_t raw_seat(const RawGuest* guest)
+{
+    std::vector<uint8_t> room;
+    if (raw_count(guest, NetGuestNetplay::room, &room) == 0)
+    {
+        return 0;
+    }
+    NetGuestNetplayRoom read;
+    uint8_t seat = 0;
+    return net_guest_read_netplay_room(room.data(), room.size(), &read, &seat) ? seat : 0;
+}
+
+// The host's events of `type` since `from`, the last one in `last`.
+static uint32_t host_count(const NetplayLoop* loop, NetAccessEventType type, size_t from, NetAccessEvent* last)
+{
+    uint32_t count = 0;
+    for (size_t i = from; i < loop->events.size(); i++)
+    {
+        if (loop->events[i].type == type)
+        {
+            count++;
+            if (last != nullptr)
+            {
+                *last = loop->events[i];
+            }
+        }
+    }
+    return count;
+}
+
+static void raw_send_core(RawGuest* guest, const char* name, const char* version, const char* build)
+{
+    NetGuestCore core;
+    net_guest_core_set(&core, name, version, build);
+    uint8_t message[NET_GUEST_NETPLAY_MAX_MESSAGE];
+    raw_send(guest, NetChannel::control, message, net_guest_write_netplay_core(message, sizeof(message), &core));
+}
+
+static void raw_send_frame(RawGuest* guest, uint16_t from, uint16_t to, const char* text)
+{
+    uint8_t frame[64];
+    size_t size = net_guest_write_netplay_frame(frame, sizeof(frame), from, to, reinterpret_cast<const uint8_t*>(text),
+                                                std::strlen(text));
+    raw_send(guest, NetChannel::link, frame, size);
+}
+
+static void test_netplay_host(const char* folder)
+{
+    std::string host_trust = std::string(folder) + "/netplay_host_devices.cfg";
+    std::remove(host_trust.c_str());
+    NetKeypair host_key;
+    net_keypair_generate(&host_key);
+    NetDeviceInfo host_info = make_info("Living room", NetAppKind::piccolo, NET_CAPS_ALL, NET_CAP_SHARE);
+    NetplayLoop* loop = new NetplayLoop();
+    check(net_access_create(&loop->host, 0, &host_info, &host_key, host_trust.c_str()), "netplay: host created");
+    net_address_from_text("127.0.0.1", net_host_port(&loop->host.session.host), &loop->address);
+    check(net_guest_link_make(&loop->link), "netplay: a link");
+    net_access_guest_open(&loop->host, &loop->link, 2, 2);
+    NetGuestNetplayRoom room;
+    check(net_guest_core_set(&room.core, "mGBA", "0.10.3", "a1b2c3"), "netplay: the host's core");
+    check(room.seats == NET_GUEST_NETPLAY_SEATS && NET_GUEST_NETPLAY_SEATS == 3, "netplay: 3 seats by default");
+    net_access_guest_set_netplay(&loop->host, &room);
+
+    // Three piccolos take seats 1, 2, 3: the welcome, then the room.
+    for (uint32_t i = 0; i < 3; i++)
+    {
+        size_t from = loop->events.size();
+        RawGuest* guest = raw_join(loop, i, NetAppKind::piccolo, true);
+        NetAccessEvent joined;
+        check(host_count(loop, NetAccessEventType::guest_joined, from, &joined) == 1 && joined.netplay_seat == i + 1 &&
+                  joined.guest_level == NetGuestLevel::watch,
+              "netplay: a piccolo joins with the lowest free seat, at WATCH");
+        check(raw_seat(guest) == i + 1 && !guest->control.empty(), "netplay: the room tells it its seat");
+        size_t welcome_at = guest->control.size();
+        size_t room_at = guest->control.size();
+        for (size_t m = 0; m < guest->control.size(); m++)
+        {
+            const std::vector<uint8_t>* got = &guest->control[m];
+            if (welcome_at == guest->control.size() && (*got)[0] == static_cast<uint8_t>(NetGuestMessage::welcome))
+            {
+                welcome_at = m;
+            }
+            if (net_guest_netplay_kind(got->data(), got->size()) == static_cast<uint8_t>(NetGuestNetplay::room))
+            {
+                room_at = m;
+            }
+        }
+        check(welcome_at < room_at && room_at < guest->control.size(), "netplay: the welcome first, then the room");
+        std::vector<uint8_t> room_message;
+        raw_count(guest, NetGuestNetplay::room, &room_message);
+        NetGuestNetplayRoom read;
+        uint8_t seat = 0;
+        check(net_guest_read_netplay_room(room_message.data(), room_message.size(), &read, &seat) && read.seats == 3 &&
+                  std::strcmp(read.core.library_name, "mGBA") == 0 && std::strcmp(read.core.build, "a1b2c3") == 0,
+              "netplay: the room says the seats and the host's core");
+    }
+    NetGuestSeats seats = net_access_guest_seats(&loop->host);
+    check(seats.players == 3 && seats.player_seats == 3 && seats.spectator_seats == 0 && net_guest_seats_full(&seats),
+          "netplay: the seats count as players, and it's full");
+
+    // A fourth: guest_full, before it ever picks a game.
+    size_t from = loop->events.size();
+    RawGuest* fourth = raw_join(loop, 3, NetAppKind::piccolo, true);
+    netplay_pump(loop, 100);
+    check(raw_got_type(fourth, static_cast<uint8_t>(NetGuestMessage::full)) && fourth->closed &&
+              host_count(loop, NetAccessEventType::guest_full, from, nullptr) == 1,
+          "netplay: a full room says guest_full and closes");
+    raw_leave(loop, 3);
+
+    // A piccoletto: bye netplay_app, closed, before any welcome.
+    from = loop->events.size();
+    RawGuest* phone = raw_join(loop, 4, NetAppKind::piccoletto, true);
+    netplay_pump(loop, 100);
+    NetAccessEvent refused;
+    check(raw_got_bye(phone, NetGuestBye::netplay_app) && phone->closed &&
+              !raw_got_type(phone, static_cast<uint8_t>(NetGuestMessage::welcome)) &&
+              host_count(loop, NetAccessEventType::netplay_refused, from, &refused) == 1 &&
+              refused.guest_bye == NetGuestBye::netplay_app && std::strcmp(refused.info.name, "Guest") == 0,
+          "netplay: a piccoletto is refused (bye netplay_app)");
+    raw_leave(loop, 4);
+
+    // Something else than its app after the hello: closed, nothing reported.
+    from = loop->events.size();
+    RawGuest* old = raw_join(loop, 5, NetAppKind::piccolo, false);
+    const uint8_t start[1] = {70};
+    raw_send(old, NetChannel::control, start, sizeof(start));
+    netplay_pump(loop, 150);
+    check(old->closed && !raw_got_type(old, static_cast<uint8_t>(NetGuestMessage::welcome)) &&
+              loop->events.size() == from,
+          "netplay: anything but its app after the hello is closed");
+    raw_leave(loop, 5);
+
+    // Seat 2 leaves: its closed says seat 2, and a newcomer gets seat 2.
+    uint32_t peer2 = net_access_guest_netplay_peer(&loop->host, 2);
+    check(peer2 != NET_NO_PEER && net_access_guest_netplay_seat(&loop->host, peer2) == 2, "netplay: seat 2's peer");
+    from = loop->events.size();
+    net_session_close(&loop->guests[1]->session, loop->guests[1]->peer);
+    netplay_pump(loop, 300);
+    NetAccessEvent closed;
+    check(host_count(loop, NetAccessEventType::closed, from, &closed) == 1 && closed.guest && closed.netplay_seat == 2 &&
+              closed.peer == peer2,
+          "netplay: a guest that leaves frees its seat (closed says which)");
+    raw_leave(loop, 1);
+    RawGuest* again = raw_join(loop, 1, NetAppKind::piccolo, true);
+    check(raw_seat(again) == 2, "netplay: the freed seat is the next guest's");
+
+    // The build check. Seat 1: the same build.
+    RawGuest* one = loop->guests[0];
+    RawGuest* two = loop->guests[1];
+    RawGuest* three = loop->guests[2];
+    uint32_t peer1 = net_access_guest_netplay_peer(&loop->host, 1);
+    uint32_t peer3 = net_access_guest_netplay_peer(&loop->host, 3);
+    // Not checked yet: no link either way.
+    from = loop->events.size();
+    size_t host_frames = loop->host_link.size();
+    uint32_t dropped = loop->host.dropped_by_access;
+    raw_send_frame(one, 1, NET_GUEST_NETPLAY_BROADCAST, "early");
+    netplay_pump(loop, 100);
+    uint8_t frame[16];
+    size_t frame_size = net_guest_write_netplay_frame(frame, sizeof(frame), 0, 1, reinterpret_cast<const uint8_t*>("x"), 1);
+    check(loop->host_link.size() == host_frames && loop->host.dropped_by_access > dropped &&
+              !net_access_send(&loop->host, peer1, NetChannel::link, frame, frame_size) &&
+              !net_access_guest_netplay_ready(&loop->host, peer1),
+          "netplay: a seated guest whose core isn't checked neither sends nor gets link");
+
+    raw_send_core(one, "mGBA", "0.10.3", "A1B2C3");   // the same build, in capitals
+    netplay_pump(loop, 150);
+    NetAccessEvent ok;
+    std::vector<uint8_t> ok_message;
+    bool unverified = true;
+    check(host_count(loop, NetAccessEventType::netplay_core_ok, from, &ok) == 1 && ok.peer == peer1 &&
+              ok.netplay_seat == 1 && ok.netplay_check == NetGuestCoreCheck::same_build &&
+              raw_count(one, NetGuestNetplay::core_ok, &ok_message) == 1 &&
+              net_guest_read_netplay_core_ok(ok_message.data(), ok_message.size(), &unverified) && !unverified,
+          "netplay: the same build passes");
+    // Seat 3: no build id, the same version: passes, flagged.
+    raw_send_core(three, "mGBA", "0.10.3", "");
+    netplay_pump(loop, 150);
+    check(host_count(loop, NetAccessEventType::netplay_core_ok, from, &ok) == 2 && ok.peer == peer3 &&
+              ok.netplay_check == NetGuestCoreCheck::unverified &&
+              raw_count(three, NetGuestNetplay::core_ok, &ok_message) == 1 &&
+              net_guest_read_netplay_core_ok(ok_message.data(), ok_message.size(), &unverified) && unverified,
+          "netplay: an empty build id with the same version passes, flagged");
+
+    // Link: seat 1 broadcasts, claiming to be seat 7: the host sees seat 1.
+    raw_send_frame(one, 7, NET_GUEST_NETPLAY_BROADCAST, "hello");
+    netplay_pump(loop, 150);
+    uint16_t frame_from = 0;
+    uint16_t frame_to = 0;
+    const uint8_t* packet = nullptr;
+    size_t packet_size = 0;
+    NetAccessEvent link_event;
+    check(loop->host_link.size() == host_frames + 1 &&
+              net_guest_read_netplay_frame(loop->host_link.back().data(), loop->host_link.back().size(), &frame_from,
+                                           &frame_to, &packet, &packet_size) &&
+              frame_from == 1 && frame_to == NET_GUEST_NETPLAY_BROADCAST && packet_size == 5 &&
+              std::memcmp(packet, "hello", 5) == 0 &&
+              host_count(loop, NetAccessEventType::message, from, &link_event) >= 1 &&
+              link_event.channel == NetChannel::link && link_event.netplay_seat == 1,
+          "netplay: a frame's from is the sender's seat, whatever it wrote");
+    uint16_t seated[NET_GUEST_NETPLAY_MAX_SEATS];
+    uint32_t seated_count = net_access_guest_netplay_seated(&loop->host, seated);
+    check(seated_count == 2 && ((seated[0] == 1 && seated[1] == 3) || (seated[0] == 3 && seated[1] == 1)),
+          "netplay: the seats that take link traffic (checked ones)");
+    check(net_access_send(&loop->host, peer1, NetChannel::link, frame, frame_size), "netplay: the host sends to seat 1");
+    netplay_pump(loop, 100);
+    check(!one->link.empty() && one->link.back().size() == frame_size, "netplay: seat 1 gets it on link");
+    check(!net_access_send(&loop->host, peer1, NetChannel::link, frame, 3), "netplay: never less than a frame's header");
+
+    // A bad frame (less than its header): closed. Seat 3 is that one; seat 2
+    // gets the other build.
+    raw_send_core(two, "mGBA", "0.10.3", "ffff");
+    netplay_pump(loop, 200);
+    NetAccessEvent build_refused;
+    check(host_count(loop, NetAccessEventType::netplay_refused, from, &build_refused) == 1 &&
+              build_refused.guest_bye == NetGuestBye::netplay_build && build_refused.netplay_seat == 2 &&
+              build_refused.netplay_check == NetGuestCoreCheck::other_build && raw_got_bye(two, NetGuestBye::netplay_build) &&
+              two->closed,
+          "netplay: another build is refused (bye netplay_build) and closed");
+    check(net_access_guest_netplay_peer(&loop->host, 2) == NET_NO_PEER, "netplay: its seat is free at once");
+    raw_leave(loop, 1);
+    RawGuest* other_core = raw_join(loop, 1, NetAppKind::piccolo, true);
+    raw_send_core(other_core, "melonDS DS", "0.10.3", "a1b2c3");
+    netplay_pump(loop, 200);
+    check(raw_seat(other_core) == 2 && raw_got_bye(other_core, NetGuestBye::netplay_core) && other_core->closed,
+          "netplay: another core is refused (bye netplay_core)");
+    raw_leave(loop, 1);
+    RawGuest* other_version = raw_join(loop, 1, NetAppKind::piccolo, true);
+    raw_send_core(other_version, "mGBA", "0.11.0", "");
+    netplay_pump(loop, 200);
+    check(raw_got_bye(other_version, NetGuestBye::netplay_core) && other_version->closed,
+          "netplay: an empty build id and another version is refused (bye netplay_core)");
+    raw_leave(loop, 1);
+
+    // Malformed: a core message one byte short is closed.
+    RawGuest* bad = raw_join(loop, 1, NetAppKind::piccolo, true);
+    uint8_t core_message[NET_GUEST_NETPLAY_MAX_MESSAGE];
+    NetGuestCore core;
+    net_guest_core_set(&core, "mGBA", "0.10.3", "a1b2c3");
+    size_t core_size = net_guest_write_netplay_core(core_message, sizeof(core_message), &core);
+    raw_send(bad, NetChannel::control, core_message, core_size - 1);
+    netplay_pump(loop, 200);
+    check(bad->closed, "netplay: a malformed core message closes the guest");
+    raw_leave(loop, 1);
+    RawGuest* short_frame = raw_join(loop, 1, NetAppKind::piccolo, true);
+    raw_send(short_frame, NetChannel::control, core_message, core_size);
+    netplay_pump(loop, 150);
+    const uint8_t three_bytes[3] = {1, 0, 0};
+    raw_send(short_frame, NetChannel::link, three_bytes, sizeof(three_bytes));
+    netplay_pump(loop, 200);
+    check(short_frame->closed, "netplay: a link frame shorter than its header closes its sender");
+    raw_leave(loop, 1);
+
+    // Seat 1's game stops: no link from it until its next core.
+    from = loop->events.size();
+    uint8_t stopped[2];
+    raw_send(one, NetChannel::control, stopped, net_guest_write_netplay_stopped(stopped, sizeof(stopped)));
+    netplay_pump(loop, 150);
+    host_frames = loop->host_link.size();
+    raw_send_frame(one, 1, 0, "late");
+    netplay_pump(loop, 100);
+    check(host_count(loop, NetAccessEventType::netplay_stopped, from, nullptr) == 1 &&
+              !net_access_guest_netplay_ready(&loop->host, peer1) && loop->host_link.size() == host_frames,
+          "netplay: a stopped game sends no link");
+
+    // A kick frees the seat at once.
+    net_access_guest_kick(&loop->host, peer3);
+    check(net_access_guest_netplay_peer(&loop->host, 3) == NET_NO_PEER && net_access_guest_netplay_seated(&loop->host, seated) == 0,
+          "netplay: a kick frees the seat at once");
+    netplay_pump(loop, 200);
+
+    // A paired device never uses link; a room set to none is a guest session again.
+    net_access_guest_set_netplay(&loop->host, nullptr);
+    RawGuest* plain = raw_join(loop, 6, NetAppKind::piccoletto, true);
+    check(raw_got_type(plain, static_cast<uint8_t>(NetGuestMessage::welcome)) && raw_seat(plain) == 0 && !plain->closed,
+          "netplay: outside a netplay room a piccoletto joins as before, no room");
+
+    for (uint32_t i = 0; i < 12; i++)
+    {
+        raw_leave(loop, i);
+    }
+    net_access_destroy(&loop->host);
+    delete loop;
+}
+
+// A guest client's side: the room, the core's answer and the byes, fed to
+// its control handling as the host would send them.
+static void test_netplay_client(const char* folder)
+{
+    std::string trust = std::string(folder) + "/netplay_client_devices.cfg";
+    std::remove(trust.c_str());
+    NetKeypair key;
+    net_keypair_generate(&key);
+    NetDeviceInfo info = make_info("Piccolo", NetAppKind::piccolo, NET_CAPS_ALL, NET_CAPS_ALL);
+    NetClient* client = new NetClient();
+    check(net_client_create(client, &key, &info, trust.c_str()), "netplay client: created");
+    NetGuestLink link;
+    net_guest_link_make(&link);
+    client->guest = true;
+    client->guest_link = link;
+    client->state = NetClientState::waiting;
+    for (uint32_t i = 0; i < NET_HASH_SIZE; i++)
+    {
+        client->handshake_hash[i] = static_cast<uint8_t>(i);
+    }
+    uint8_t mac[NET_GUEST_MAC_SIZE];
+    net_guest_mac(&link, true, client->handshake_hash, mac);
+    uint8_t message[NET_GUEST_NETPLAY_MAX_MESSAGE + NET_GUEST_MAX_MESSAGE];
+    NetClientEvent event;
+    net_client_on_guest_control(client, message,
+                                net_guest_write_welcome(message, sizeof(message), mac, NetGuestLevel::watch), &event);
+    check(event.type == NetClientEventType::ready && client->state == NetClientState::ready, "netplay client: welcomed");
+    NetGuestCore core;
+    net_guest_core_set(&core, "mGBA", "0.10.3", "a1b2c3");
+    check(!net_client_guest_send_core(client, &core), "netplay client: no core before the room");
+
+    NetGuestNetplayRoom room;
+    room.core = core;
+    event = {};
+    net_client_on_guest_control(client, message, net_guest_write_netplay_room(message, sizeof(message), &room, 2), &event);
+    check(event.type == NetClientEventType::netplay_room && event.netplay_seat == 2 && event.netplay_room.seats == 3 &&
+              std::strcmp(event.netplay_room.core.library_name, "mGBA") == 0 && client->netplay &&
+              client->netplay_seat == 2,
+          "netplay client: the room and its seat");
+    const uint8_t frame[4] = {2, 0, 0, 0};
+    check(!net_client_send(client, NetChannel::link, frame, sizeof(frame)), "netplay client: no link before core_ok");
+    event = {};
+    net_client_on_guest_control(client, message, net_guest_write_netplay_core_ok(message, sizeof(message), true), &event);
+    check(event.type == NetClientEventType::netplay_core_ok && event.netplay_unverified && client->netplay_core_ok,
+          "netplay client: core_ok, flagged");
+    event = {};
+    const uint8_t future[3] = {static_cast<uint8_t>(NetGuestMessage::netplay), 99, 0};
+    net_client_on_guest_control(client, future, sizeof(future), &event);
+    check(event.type == NetClientEventType::none && client->state == NetClientState::ready,
+          "netplay client: a netplay message it doesn't know is ignored");
+    event = {};
+    net_client_on_guest_control(client, message, net_guest_write_bye(message, sizeof(message), NetGuestBye::netplay_build),
+                                &event);
+    check(client->guest_bye == NetGuestBye::netplay_build, "netplay client: a bye once in is kept for closed");
+
+    // Before the welcome, a bye is the refusal.
+    const NetGuestBye byes[3] = {NetGuestBye::netplay_app, NetGuestBye::netplay_core, NetGuestBye::netplay_build};
+    const NetClientRefusal refusals[3] = {NetClientRefusal::guest_netplay_app, NetClientRefusal::guest_netplay_core,
+                                          NetClientRefusal::guest_netplay_build};
+    for (uint32_t i = 0; i < 3; i++)
+    {
+        client->guest = true;
+        client->guest_link = link;
+        client->state = NetClientState::waiting;
+        event = {};
+        net_client_on_guest_control(client, message, net_guest_write_bye(message, sizeof(message), byes[i]), &event);
+        check(event.type == NetClientEventType::refused && event.refusal == refusals[i] && !client->netplay,
+              "netplay client: a netplay bye before the welcome is its refusal");
+    }
+    client->state = NetClientState::idle;
+    net_client_destroy(client);
+    delete client;
+}
+
 int main(int argc, char** argv)
 {
     test_caps();
@@ -2136,6 +2662,8 @@ int main(int argc, char** argv)
         test_link_events(argv[1]);
         test_link_trust_unreadable(argv[1]);
         test_unpair_when_reachable(argv[1]);
+        test_netplay_host(argv[1]);
+        test_netplay_client(argv[1]);
     }
     else
     {

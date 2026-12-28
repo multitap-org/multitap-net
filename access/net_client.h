@@ -19,6 +19,15 @@
 // session uses a throwaway key (made once per run, never saved) instead of
 // ours, so the host can't tie a guest to this device, and a host that banned
 // us refuses the same key if we come back.
+//
+// A guest says its app right behind its hello (net_guest.h, netplay app). In
+// a netplay room the host then sends the room and our seat (`netplay_room`)
+// right after the welcome (`ready`); when our game runs we say its core
+// (net_client_guest_send_core) and the host answers `netplay_core_ok`, or
+// closes with its bye (netplay_core / netplay_build in `closed`'s
+// guest_bye). Link frames (NetChannel::link) flow from then until
+// net_client_guest_send_stopped. A piccoletto (any app but piccolo) is
+// refused (guest_netplay_app) before the welcome.
 
 #include <cstddef>
 #include <cstdint>
@@ -60,6 +69,9 @@ enum class NetClientRefusal
     guest_full,       // guest: every seat is taken; paired: the host has no place now (NetMessage::full)
     guest_link,       // guest: the link doesn't work any more (the session ended, or the host made a new one)
     guest_kicked,     // guest: the host kicked us, or banned us (net_access_ban_guest: refused for the rest of its session)
+    guest_netplay_app,     // guest: it's a netplay room, and those take piccolo only
+    guest_netplay_core,    // guest: a netplay room, and our game runs another core (or version) than the host's
+    guest_netplay_build,   // guest: a netplay room, our game runs another build of the host's core
 };
 
 // A stable key per refusal ("net_refused_not_paired"; "" for none): the key
@@ -81,6 +93,8 @@ enum class NetClientEventType
     message,      // from the host: `data`/`size` on `channel`
     closed,       // the host went away after ready
     unpaired,     // the host unpaired us: it's gone from our list too (`closed` follows when it closes)
+    netplay_room,     // guest, after `ready`: a netplay room (`netplay_room`), our seat `netplay_seat`
+    netplay_core_ok,  // guest: the host took our core (`netplay_unverified`: a build id was empty, warn)
 };
 // (A guest's `ready` and `caps` carry `guest` and `guest_level`; its `closed`
 // says why in `guest_bye` when the host said.)
@@ -108,6 +122,9 @@ struct NetClientEvent
     // closed / refused: the connection went silent (the host gone or out of
     // reach), not closed or refused by the host on purpose.
     bool           timed_out = false;
+    NetGuestNetplayRoom netplay_room;   // netplay_room
+    uint8_t        netplay_seat = 0;    // netplay_room
+    bool           netplay_unverified = false;   // netplay_core_ok
 };
 
 // What a *_named call starts once its beacon's addresses are known.
@@ -193,6 +210,11 @@ struct NetClient
     NetKeypair     home_identity;        // ours, put back when the guest connection ends
     NetGuestLevel  guest_level = NetGuestLevel::watch;
     NetGuestBye    guest_bye = NetGuestBye::none;   // what the host said before closing
+    bool           netplay = false;      // the host said its netplay room (netplay_room)
+    NetGuestNetplayRoom netplay_room;
+    uint8_t        netplay_seat = 0;
+    bool           netplay_core_ok = false;   // the host took our core: link frames flow
+    bool           netplay_unverified = false;
     // FORGET of a host that isn't connected but answers (net_client_unpair_when_reachable).
     NetClientUnpair unpair_phase = NetClientUnpair::none;
     // The last FORGET's end, and how many have ended (an app shows "REMOVE
@@ -315,7 +337,16 @@ void net_client_presence_step(NetClient* client, const char* beacon, double now,
 void net_client_set_signal(NetClient* client, const char* url, const char* stun);
 bool net_client_poll(NetClient* client, NetClientEvent* event);
 // Only when ready. A control payload starts with its type (NET_MESSAGE_FIRST_APP or above).
+// NetChannel::link only as a guest the host's netplay room took the core of
+// (`netplay_core_ok`): frames (net_guest_write_netplay_frame).
 bool net_client_send(NetClient* client, NetChannel channel, const uint8_t* data, size_t size);
+// A guest in a netplay room (after `netplay_room`): our game runs `core`
+// (net_guest_core_set), again when it runs another; `netplay_core_ok` or the
+// host's bye follows. False otherwise.
+bool net_client_guest_send_core(NetClient* client, const NetGuestCore* core);
+// Our game stopped: no link frames until the next core. False unless a
+// netplay room's guest.
+bool net_client_guest_send_stopped(NetClient* client);
 void net_client_close(NetClient* client);
 
 // How the connection to the host is doing (ping). False unless ready.

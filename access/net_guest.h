@@ -32,6 +32,10 @@
 // thing that tells it this is the host the link names. The welcome comes
 // again when the host changes the level.
 //
+// Netplay (NETPLAY in the apps; Andrés, 2026-12-28; below "Netplay rooms"):
+// right after its hello a guest says which app it is (netplay app), and a
+// netplay room answers with the room and the guest's seat.
+//
 // Other forms of the same link (the join page passes them on):
 //   piccoletto://join/<room>?t=<token>[&b=<beacon>]     (Android's intent)
 //   piccolo://join/<room>#<token>
@@ -43,6 +47,7 @@
 
 #include "beacon_wire.h"
 #include "net_noise.h"
+#include "net_trust.h"
 
 constexpr size_t NET_GUEST_TOKEN_SIZE = 26;      // base32 characters
 constexpr size_t NET_GUEST_ROOM_SIZE = 13;       // base32 characters
@@ -64,6 +69,9 @@ enum class NetGuestMessage : uint8_t
     welcome = 11,
     full = 12,
     bye = 13,
+    // Netplay (below): a second byte says which (NetGuestNetplay). One number
+    // for all of them: 15 is the last free one under NET_MESSAGE_FIRST_APP.
+    netplay = 14,
 };
 
 // What a guest may do: watch (the stream), or also play (a pad on a free port).
@@ -78,6 +86,11 @@ enum class NetGuestBye : uint8_t
     none = 0,
     kicked = 1,     // KICK, or BAN (net_access_ban_guest): also what a banned guest gets coming back
     ended = 2,      // the session ended (END, the game closed, piccolo quit)
+    // Netplay rooms (below). Today's apps read none of these (their reader
+    // stops at `ended`): they see the close only.
+    netplay_app = 3,     // a netplay room takes piccolo only (this guest is another app, or never said)
+    netplay_core = 4,    // the guest's game runs another core (library_name), or another version of it
+    netplay_build = 5,   // the same core and version, but another build of it
 };
 
 struct NetGuestLink
@@ -130,6 +143,136 @@ constexpr uint8_t NET_GUEST_PORT_MESSAGE = 78;
 constexpr uint8_t NET_GUEST_NO_PORT = 0xff;
 size_t net_guest_write_port(uint8_t* out, size_t capacity, uint8_t port);
 bool   net_guest_read_port(const uint8_t* data, size_t size, uint8_t* port);
+
+// ---------------------------------------------------------------------------
+// Netplay rooms (Andrés, 2026-12-28)
+// ---------------------------------------------------------------------------
+//
+// LINK mode: the cores' netpacket (libretro) between piccolos, each running
+// its own console. The host is netpacket client 0; each guest gets a seat,
+// its client id 1..seats, and the host relays between guests (a star).
+//
+// The messages, all on control, all NetGuestMessage::netplay (14) and a
+// second byte (NetGuestNetplay); every one has an exact size:
+//   guest -> host  app      [14][1][NetAppKind]: sent right after the hello, in
+//                           any room (an older host drops it). A netplay room
+//                           waits for it before it answers the hello; any other
+//                           app is told bye netplay_app and closed.
+//   host -> guest  room     [14][2][mode][seat][seats][core]: right after the
+//                           welcome (which stays as it was). A full room
+//                           answers with guest_full instead of the welcome, as
+//                           any full guest session does.
+//   guest -> host  core     [14][3][core]: its game runs (and again when it
+//                           runs another). The host checks it against its own
+//                           (net_guest_core_check): a refusal is bye
+//                           netplay_core / netplay_build and the close.
+//   guest -> host  stopped  [14][4]: its game stopped (no link traffic now).
+//   host -> guest  core_ok  [14][5][unverified]: the check passed; unverified
+//                           = 1 when a build id was empty (the app warns).
+// [core] = [name length][library_name][version length][version][build length]
+// [build], printable ASCII (build: hex digits, may be empty: a core installed
+// by hand has no build id).
+//
+// On NetChannel::link, once the check passed: frames [u16 from][u16 to] +
+// the packet (little-endian). `to` NET_GUEST_NETPLAY_BROADCAST is
+// everybody else (RETRO_NETPACKET_BROADCAST). The host writes the sender's
+// own seat into `from` of anything a guest sends: it is never trusted.
+// Everything on link is reliable for now; RETRO_NETPACKET_UNRELIABLE would
+// want an unreliable channel of its own (see net_access_send).
+
+enum class NetGuestNetplay : uint8_t
+{
+    app = 1,
+    room = 2,
+    core = 3,
+    stopped = 4,
+    core_ok = 5,
+};
+
+enum class NetGuestNetplayMode : uint8_t
+{
+    link = 1,   // netpacket between the cores (the only mode so far)
+};
+
+constexpr size_t   NET_GUEST_MAX_CORE_NAME = 64;      // library_name
+constexpr size_t   NET_GUEST_MAX_CORE_VERSION = 64;   // library_version
+constexpr size_t   NET_GUEST_MAX_CORE_BUILD = 64;     // the build id, hex digits
+constexpr uint32_t NET_GUEST_NETPLAY_SEATS = 3;       // a room's seats by default
+constexpr uint32_t NET_GUEST_NETPLAY_MAX_SEATS = NET_GUEST_MAX_SEATS;
+constexpr uint16_t NET_GUEST_NETPLAY_HOST = 0;        // the host's netpacket client id
+constexpr uint16_t NET_GUEST_NETPLAY_BROADCAST = 0xffff;
+constexpr size_t   NET_GUEST_NETPLAY_FRAME_HEADER = 4;
+constexpr size_t   NET_GUEST_NETPLAY_MAX_PACKET = 60 * 1024;   // a frame stays under one message (NET_LINK_MAX_PAYLOAD)
+constexpr size_t   NET_GUEST_NETPLAY_MAX_MESSAGE = 2 + 3 + 3 + NET_GUEST_MAX_CORE_NAME + NET_GUEST_MAX_CORE_VERSION +
+                                                   NET_GUEST_MAX_CORE_BUILD;
+
+// A core as both sides say it.
+struct NetGuestCore
+{
+    char library_name[NET_GUEST_MAX_CORE_NAME + 1] = {};
+    char version[NET_GUEST_MAX_CORE_VERSION + 1] = {};
+    char build[NET_GUEST_MAX_CORE_BUILD + 1] = {};   // "" = unknown (a core installed by hand)
+};
+
+// A netplay room, as the host sets it (net_access_guest_set_netplay) and the
+// guest learns it.
+struct NetGuestNetplayRoom
+{
+    NetGuestNetplayMode mode = NetGuestNetplayMode::link;
+    uint8_t      seats = NET_GUEST_NETPLAY_SEATS;   // 1..NET_GUEST_NETPLAY_MAX_SEATS
+    NetGuestCore core;                              // the host's
+};
+
+// Fills a core, each text cut to its limit. False if a text doesn't fit, has
+// a character outside printable ASCII, or the build isn't hex digits.
+bool net_guest_core_set(NetGuestCore* core, const char* library_name, const char* version, const char* build);
+
+enum class NetGuestCoreCheck : uint8_t
+{
+    same_build,    // the same build: OK
+    unverified,    // a build id is empty, name and version match: OK, the app warns
+    other_core,    // another library_name: refused (bye netplay_core)
+    other_version, // the same core, another version, a build id empty: refused (bye netplay_core)
+    other_build,   // the same core, both build ids known and different: refused (bye netplay_build)
+};
+NetGuestCoreCheck net_guest_core_check(const NetGuestCore* host, const NetGuestCore* guest);
+bool net_guest_core_check_ok(NetGuestCoreCheck check);
+
+size_t net_guest_write_netplay_app(uint8_t* out, size_t capacity, NetAppKind kind);
+bool   net_guest_read_netplay_app(const uint8_t* data, size_t size, NetAppKind* kind);
+size_t net_guest_write_netplay_room(uint8_t* out, size_t capacity, const NetGuestNetplayRoom* room, uint8_t seat);
+bool   net_guest_read_netplay_room(const uint8_t* data, size_t size, NetGuestNetplayRoom* room, uint8_t* seat);
+size_t net_guest_write_netplay_core(uint8_t* out, size_t capacity, const NetGuestCore* core);
+bool   net_guest_read_netplay_core(const uint8_t* data, size_t size, NetGuestCore* core);
+size_t net_guest_write_netplay_stopped(uint8_t* out, size_t capacity);
+bool   net_guest_read_netplay_stopped(const uint8_t* data, size_t size);
+size_t net_guest_write_netplay_core_ok(uint8_t* out, size_t capacity, bool unverified);
+bool   net_guest_read_netplay_core_ok(const uint8_t* data, size_t size, bool* unverified);
+// Which netplay message it is (NetGuestNetplay as a byte), 0 if it isn't one.
+uint8_t net_guest_netplay_kind(const uint8_t* data, size_t size);
+
+// A frame on NetChannel::link. The reader is false for less than a header or
+// a packet over NET_GUEST_NETPLAY_MAX_PACKET; `packet` points into `data`.
+size_t net_guest_write_netplay_frame(uint8_t* out, size_t capacity, uint16_t from, uint16_t to, const uint8_t* packet,
+                                     size_t packet_size);
+bool   net_guest_read_netplay_frame(const uint8_t* data, size_t size, uint16_t* from, uint16_t* to,
+                                    const uint8_t** packet, size_t* packet_size);
+
+// Where a frame goes, on the host (a pure function: the relay asks, then
+// sends). `from`: the sender's seat (NET_GUEST_NETPLAY_HOST for the host's own
+// core). `seated`: the seats of the guests that may take link traffic now
+// (seated, check passed), `count` of them. Broadcast: the host's core unless
+// it sent it, and every seated guest but the sender. To 0: the host's core
+// (from a guest). To N: the guest in seat N, if there is one and it isn't the
+// sender. Anything else goes nowhere.
+struct NetGuestNetplayRoute
+{
+    bool     local = false;                          // to the host's own core
+    uint32_t count = 0;
+    uint16_t seats[NET_GUEST_NETPLAY_MAX_SEATS] = {};   // to these guests
+};
+void net_guest_netplay_route(uint16_t from, uint16_t to, const uint16_t* seated, uint32_t count,
+                             NetGuestNetplayRoute* route);
 
 // A game's file name as a card title: "Teenage Mutant Ninja Turtles IV (USA)
 // [!]" -> "Teenage Mutant Ninja Turtles IV" (groups in () and [] dropped,

@@ -183,6 +183,8 @@ static void take_client_event(NetPairedLinks* links, NetPairedLink* link, const 
     case NetClientEventType::none:
     case NetClientEventType::code_needed:
     case NetClientEventType::message:
+    case NetClientEventType::netplay_room:
+    case NetClientEventType::netplay_core_ok:
         break;   // (app messages are the feature connection's business: a link only listens)
     }
 }

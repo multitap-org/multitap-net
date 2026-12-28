@@ -1,10 +1,11 @@
 // Guests on the host side of NetAccess: their hello, what they may send, seats
-// (PLAYERS and SPECTATORS), kick, close. The rest of NetAccess: net_access.cpp (core),
+// (PLAYERS and SPECTATORS, or a netplay room's), kick, close. The rest of NetAccess: net_access.cpp (core),
 // net_access_devices.cpp, net_access_pairing.cpp.
 
 #include "net_access.h"
 
 #include <cstdio>
+#include <cstring>
 
 #include "host_log.h"
 #include "monocypher.h"
@@ -25,9 +26,28 @@ uint32_t net_access_guest_count(const NetAccess* access)
     return count;
 }
 
+static bool guest_in(const NetAccessPeer* peer)
+{
+    return peer->state == NetAccessPeerState::guest && !peer->guest_leaving;
+}
+
 NetGuestSeats net_access_guest_seats(const NetAccess* access)
 {
     NetGuestSeats seats;
+    if (access->netplay)
+    {
+        // A netplay room has its seats and nothing else: they count as
+        // players (the join page's numbers), whatever the guests' level.
+        seats.player_seats = access->netplay_room.seats;
+        for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+        {
+            if (guest_in(&access->peers[i]) && access->peers[i].netplay_seat != 0)
+            {
+                seats.players++;
+            }
+        }
+        return seats;
+    }
     seats.player_seats = static_cast<uint8_t>(access->guest_players);
     seats.spectator_seats = static_cast<uint8_t>(access->guest_spectators);
     for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
@@ -69,7 +89,49 @@ static void send_guest_welcome(NetAccess* access, uint32_t index)
                                                     access->peers[index].guest_level));
 }
 
+static_assert(NET_GUEST_NETPLAY_MAX_MESSAGE <= NET_PAIR_MAX_MESSAGE, "access->out holds every netplay message");
+static_assert(NET_GUEST_NETPLAY_FRAME_HEADER + NET_GUEST_NETPLAY_MAX_PACKET <= NET_LINK_MAX_PAYLOAD,
+              "a link frame fits one message");
+
+// The lowest seat no guest holds (a leaving one's is free already), 0 if none.
+static uint8_t free_netplay_seat(const NetAccess* access)
+{
+    for (uint32_t seat = 1; seat <= access->netplay_room.seats; seat++)
+    {
+        bool taken = false;
+        for (uint32_t i = 0; i < NET_MAX_PEERS && !taken; i++)
+        {
+            taken = guest_in(&access->peers[i]) && access->peers[i].netplay_seat == seat;
+        }
+        if (!taken)
+        {
+            return static_cast<uint8_t>(seat);
+        }
+    }
+    return 0;
+}
+
+// A peer that broke the guest protocol: closed like a bad hello. A joined
+// guest is leaving (its `closed` is still reported); one that hadn't joined
+// is forgotten.
+static void guest_protocol_error(NetAccess* access, uint32_t index, const char* what)
+{
+    NetAccessPeer* peer = &access->peers[index];
+    host_log(LogLevel::warning, "Network: guest \"%s\" sent %s: closed", peer->guest_name, what);
+    net_session_close(&access->session, index);
+    if (peer->state == NetAccessPeerState::guest)
+    {
+        peer->guest_leaving = true;
+    }
+    else
+    {
+        peer->state = NetAccessPeerState::none;
+    }
+}
+
 // --- a guest's hello and messages -------------------------------------------
+
+static void guest_admit(NetAccess* access, uint32_t index, NetAccessEvent* event, bool* filled);
 
 // guest_hello from a device we don't know: the link's token, for this very
 // connection. Anything wrong is closed without a word (no dialog, no reply).
@@ -100,6 +162,25 @@ void net_access_on_guest_hello(NetAccess* access, uint32_t index, const uint8_t*
         peer->state = NetAccessPeerState::none;
         return;
     }
+    std::snprintf(peer->guest_name, sizeof(peer->guest_name), "%s", name);
+    if (access->netplay)
+    {
+        // A netplay room takes piccolo only: the answer waits for its app
+        // (netplay app, right behind the hello; check_timers ends the wait).
+        peer->guest_app_wait = true;
+        peer->guest_only = false;
+        peer->since = net_seconds();
+        return;
+    }
+    guest_admit(access, index, event, filled);
+}
+
+// A guest whose hello checked out (and, in a netplay room, its app): a seat,
+// or guest_full.
+static void guest_admit(NetAccess* access, uint32_t index, NetAccessEvent* event, bool* filled)
+{
+    NetAccessPeer* peer = &access->peers[index];
+    const char* name = peer->guest_name;
     NetGuestSeats seats = net_access_guest_seats(access);
     if (net_guest_seats_full(&seats) || net_access_session_count(access) >= NET_MAX_SESSIONS)
     {
@@ -117,14 +198,25 @@ void net_access_on_guest_hello(NetAccess* access, uint32_t index, const uint8_t*
         *filled = true;
         return;
     }
-    // A PLAYER while a player seat is free, then a SPECTATOR.
-    peer->guest_level = seats.players < seats.player_seats ? NetGuestLevel::play : NetGuestLevel::watch;
+    // A PLAYER while a player seat is free, then a SPECTATOR. In a netplay
+    // room a seat, at WATCH: its console is its own, no pad plays here.
+    peer->guest_level = seats.players < seats.player_seats && !access->netplay ? NetGuestLevel::play
+                                                                              : NetGuestLevel::watch;
+    peer->netplay_seat = access->netplay ? free_netplay_seat(access) : 0;
     peer->state = NetAccessPeerState::guest;
     net_access_session_timers(access, index);   // it holds through a silence (NET_SESSION_*)
     peer->guest_only = false;
+    peer->guest_app_wait = false;
     peer->since = net_seconds();
-    std::snprintf(peer->guest_name, sizeof(peer->guest_name), "%s", name);
     send_guest_welcome(access, index);
+    if (access->netplay)
+    {
+        net_access_send_control(access, index,
+                                net_guest_write_netplay_room(access->out.data(), access->out.size(),
+                                                             &access->netplay_room, peer->netplay_seat));
+        host_log(LogLevel::info, "Network: guest \"%s\" took netplay seat %u of %u", name,
+                 static_cast<unsigned>(peer->netplay_seat), static_cast<unsigned>(access->netplay_room.seats));
+    }
     host_log(LogLevel::info, "Network: guest \"%s\" joined as a %s (players %u of %u, spectators %u of %u)", name,
              peer->guest_level == NetGuestLevel::play ? "player" : "spectator",
              static_cast<unsigned>(seats.players + (peer->guest_level == NetGuestLevel::play ? 1 : 0)),
@@ -135,15 +227,148 @@ void net_access_on_guest_hello(NetAccess* access, uint32_t index, const uint8_t*
     event->guest = true;
     event->guest_level = peer->guest_level;
     event->caps = NET_CAP_STREAM;
+    event->netplay_seat = peer->netplay_seat;
     net_device_info_set_name(&event->info, name);
     *filled = true;
+}
+
+// netplay app from a peer whose hello checked out in a netplay room.
+void net_access_on_guest_app(NetAccess* access, uint32_t index, const uint8_t* data, size_t size,
+                             NetAccessEvent* event, bool* filled)
+{
+    NetAccessPeer* peer = &access->peers[index];
+    NetAppKind kind = NetAppKind::piccolo;
+    if (!net_guest_read_netplay_app(data, size, &kind))
+    {
+        guest_protocol_error(access, index, "something else than its app");
+        return;
+    }
+    peer->has_guest_app = true;
+    peer->guest_app = kind;
+    if (kind != NetAppKind::piccolo && access->netplay)
+    {
+        host_log(LogLevel::info, "Network: guest \"%s\" (%s) can't join a netplay room: piccolo only", peer->guest_name,
+                 net_app_kind_name(kind));
+        net_access_netplay_refuse_app(access, index, event);
+        *filled = true;
+        return;
+    }
+    guest_admit(access, index, event, filled);
+}
+
+// A peer waiting in a netplay room is told it isn't piccolo (bye netplay_app)
+// and closed: `netplay_refused` with its name.
+void net_access_netplay_refuse_app(NetAccess* access, uint32_t index, NetAccessEvent* event)
+{
+    NetAccessPeer* peer = &access->peers[index];
+    send_guest_bye(access, index, NetGuestBye::netplay_app);
+    net_session_close(&access->session, index);
+    event->type = NetAccessEventType::netplay_refused;
+    event->guest = true;
+    event->guest_bye = NetGuestBye::netplay_app;
+    net_device_info_set_name(&event->info, peer->guest_name);
+    peer->state = NetAccessPeerState::none;
+    peer->guest_app_wait = false;
+}
+
+// A netplay message from a joined guest (control, type netplay). True when
+// it fills `event`.
+static bool on_guest_netplay(NetAccess* access, uint32_t index, const uint8_t* data, size_t size,
+                             NetAccessEvent* event)
+{
+    NetAccessPeer* peer = &access->peers[index];
+    uint8_t kind = net_guest_netplay_kind(data, size);
+    if (kind == static_cast<uint8_t>(NetGuestNetplay::app))
+    {
+        NetAppKind app = NetAppKind::piccolo;
+        if (!net_guest_read_netplay_app(data, size, &app) || peer->has_guest_app)
+        {
+            guest_protocol_error(access, index, "a bad or second app");
+            return false;
+        }
+        // Outside a netplay room it comes after the welcome: only noted.
+        peer->has_guest_app = true;
+        peer->guest_app = app;
+        return false;
+    }
+    if (kind == static_cast<uint8_t>(NetGuestNetplay::core))
+    {
+        NetGuestCore core;
+        if (!net_guest_read_netplay_core(data, size, &core))
+        {
+            guest_protocol_error(access, index, "a bad core");
+            return false;
+        }
+        if (!access->netplay || peer->netplay_seat == 0)
+        {
+            access->dropped_by_access++;
+            return false;
+        }
+        NetGuestCoreCheck check = net_guest_core_check(&access->netplay_room.core, &core);
+        event->peer = index;
+        event->guest = true;
+        event->netplay_seat = peer->netplay_seat;
+        event->netplay_check = check;
+        event->netplay_core = core;
+        net_device_info_set_name(&event->info, peer->guest_name);
+        if (!net_guest_core_check_ok(check))
+        {
+            // Another core, version or build: its seat is free at once.
+            NetGuestBye reason = check == NetGuestCoreCheck::other_build ? NetGuestBye::netplay_build
+                                                                         : NetGuestBye::netplay_core;
+            host_log(LogLevel::info, "Network: guest \"%s\" runs %s %s (build \"%s\"), not ours: closed",
+                     peer->guest_name, core.library_name, core.version, core.build);
+            send_guest_bye(access, index, reason);
+            net_session_close(&access->session, index);
+            peer->guest_leaving = true;
+            peer->netplay_core_ok = false;
+            event->type = NetAccessEventType::netplay_refused;
+            event->guest_bye = reason;
+            return true;
+        }
+        peer->netplay_core_ok = true;
+        peer->netplay_unverified = check == NetGuestCoreCheck::unverified;
+        net_access_send_control(access, index,
+                                net_guest_write_netplay_core_ok(access->out.data(), access->out.size(),
+                                                                peer->netplay_unverified));
+        event->type = NetAccessEventType::netplay_core_ok;
+        return true;
+    }
+    if (kind == static_cast<uint8_t>(NetGuestNetplay::stopped))
+    {
+        if (!net_guest_read_netplay_stopped(data, size))
+        {
+            guest_protocol_error(access, index, "a bad stop");
+            return false;
+        }
+        if (!access->netplay || peer->netplay_seat == 0 || !peer->netplay_core_ok)
+        {
+            return false;
+        }
+        peer->netplay_core_ok = false;
+        peer->netplay_unverified = false;
+        event->type = NetAccessEventType::netplay_stopped;
+        event->peer = index;
+        event->guest = true;
+        event->netplay_seat = peer->netplay_seat;
+        return true;
+    }
+    // The host's own (room, core_ok) or one newer than us: dropped.
+    access->dropped_by_access++;
+    return false;
 }
 
 // What a guest may send: the stream's start, stop and keyframe requests on the
 // control channel, and its pad on the input channel when the link says PLAY.
 // Nothing that changes the host for everyone (headless, tuning, actions).
-bool net_access_guest_may_send(NetGuestLevel level, NetChannel channel, const uint8_t* data, size_t size)
+bool net_access_guest_may_send(NetGuestLevel level, bool netplay, NetChannel channel, const uint8_t* data, size_t size)
 {
+    if (channel == NetChannel::link)
+    {
+        // A frame (net_guest.h): read after this (a bad one closes the
+        // guest), its `from` rewritten.
+        return netplay;
+    }
     if (channel == NetChannel::input)
     {
         // A pad packet (a type below NET_MESSAGE_FIRST_APP): an application
@@ -165,8 +390,18 @@ bool net_access_on_guest_message(NetAccess* access, uint32_t index, const NetSes
                                  NetAccessEvent* event)
 {
     NetAccessPeer* peer = &access->peers[index];
-    if (peer->guest_leaving ||
-        !net_access_guest_may_send(peer->guest_level, session_event->channel, session_event->data, session_event->size))
+    if (peer->guest_leaving)
+    {
+        access->dropped_by_access++;
+        return false;
+    }
+    if (session_event->channel == NetChannel::control &&
+        net_message_type(session_event->data, session_event->size) == static_cast<uint8_t>(NetGuestMessage::netplay))
+    {
+        return on_guest_netplay(access, index, session_event->data, session_event->size, event);
+    }
+    if (!net_access_guest_may_send(peer->guest_level, net_access_guest_netplay_ready(access, index),
+                                   session_event->channel, session_event->data, session_event->size))
     {
         access->dropped_by_access++;
         return false;
@@ -181,6 +416,24 @@ bool net_access_on_guest_message(NetAccess* access, uint32_t index, const NetSes
     event->channel = session_event->channel;
     event->data = session_event->data;
     event->size = session_event->size;
+    if (session_event->channel == NetChannel::link)
+    {
+        // Its `from` is its seat, whatever it wrote (never trusted).
+        uint16_t from = 0;
+        uint16_t to = 0;
+        const uint8_t* packet = nullptr;
+        size_t packet_size = 0;
+        if (!net_guest_read_netplay_frame(session_event->data, session_event->size, &from, &to, &packet, &packet_size))
+        {
+            guest_protocol_error(access, index, "a bad link frame");
+            return false;
+        }
+        size_t size = net_guest_write_netplay_frame(access->netplay_in.data(), access->netplay_in.size(),
+                                                    peer->netplay_seat, to, packet, packet_size);
+        event->data = access->netplay_in.data();
+        event->size = size;
+        event->netplay_seat = peer->netplay_seat;
+    }
     return true;
 }
 
@@ -263,13 +516,14 @@ void net_access_guest_close(NetAccess* access)
             net_session_close(&access->session, i);
             peer->guest_leaving = true;
         }
-        else if (peer->guest_only)
+        else if (peer->guest_only || peer->guest_app_wait)
         {
             net_session_close(&access->session, i);
         }
     }
     bool was = access->guest_open;
     access->guest_open = false;
+    access->netplay = false;
     net_guest_link_wipe(&access->guest_link);
     access->guest_banned.clear();
     if (was)
@@ -292,4 +546,71 @@ const NetAccessPeer* net_access_guest(const NetAccess* access, uint32_t peer)
 bool net_access_guest_ready(const NetAccess* access)
 {
     return access->guest_open && net_signal_guest_room_joined(&access->signal);
+}
+
+// --- netplay rooms ----------------------------------------------------------
+
+void net_access_guest_set_netplay(NetAccess* access, const NetGuestNetplayRoom* room)
+{
+    if (room == nullptr)
+    {
+        access->netplay = false;
+        access->netplay_room = {};
+        return;
+    }
+    access->netplay_room = *room;
+    access->netplay_room.mode = NetGuestNetplayMode::link;
+    if (access->netplay_room.seats == 0)
+    {
+        access->netplay_room.seats = 1;
+    }
+    if (access->netplay_room.seats > NET_GUEST_NETPLAY_MAX_SEATS)
+    {
+        access->netplay_room.seats = static_cast<uint8_t>(NET_GUEST_NETPLAY_MAX_SEATS);
+    }
+    access->netplay = true;
+}
+
+uint8_t net_access_guest_netplay_seat(const NetAccess* access, uint32_t peer)
+{
+    if (!guest_present(access, peer))
+    {
+        return 0;
+    }
+    return access->peers[peer].netplay_seat;
+}
+
+bool net_access_guest_netplay_ready(const NetAccess* access, uint32_t peer)
+{
+    return access->netplay && guest_present(access, peer) && access->peers[peer].netplay_seat != 0 &&
+           access->peers[peer].netplay_core_ok;
+}
+
+uint32_t net_access_guest_netplay_seated(const NetAccess* access, uint16_t* seats)
+{
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < NET_MAX_PEERS && count < NET_GUEST_NETPLAY_MAX_SEATS; i++)
+    {
+        if (net_access_guest_netplay_ready(access, i))
+        {
+            seats[count++] = access->peers[i].netplay_seat;
+        }
+    }
+    return count;
+}
+
+uint32_t net_access_guest_netplay_peer(const NetAccess* access, uint16_t seat)
+{
+    if (seat == 0)
+    {
+        return NET_NO_PEER;
+    }
+    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+    {
+        if (guest_in(&access->peers[i]) && access->peers[i].netplay_seat == seat)
+        {
+            return i;
+        }
+    }
+    return NET_NO_PEER;
 }

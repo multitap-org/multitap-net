@@ -451,7 +451,8 @@ size_t net_guest_write_bye(uint8_t* out, size_t capacity, NetGuestBye reason)
 bool net_guest_read_bye(const uint8_t* data, size_t size, NetGuestBye* reason)
 {
     if (size != 2 || data[0] != static_cast<uint8_t>(NetGuestMessage::bye) ||
-        data[1] < static_cast<uint8_t>(NetGuestBye::kicked) || data[1] > static_cast<uint8_t>(NetGuestBye::ended))
+        data[1] < static_cast<uint8_t>(NetGuestBye::kicked) ||
+        data[1] > static_cast<uint8_t>(NetGuestBye::netplay_build))
     {
         return false;
     }
@@ -478,6 +479,365 @@ bool net_guest_read_port(const uint8_t* data, size_t size, uint8_t* port)
     }
     *port = data[1];
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// Netplay rooms
+// ---------------------------------------------------------------------------
+
+static bool printable(const char* text, size_t size)
+{
+    for (size_t i = 0; i < size; i++)
+    {
+        uint8_t c = static_cast<uint8_t>(text[i]);
+        if (c < 0x20 || c > 0x7e)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool hex_digit(char c)
+{
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+static bool all_hex(const char* text, size_t size)
+{
+    for (size_t i = 0; i < size; i++)
+    {
+        if (!hex_digit(text[i]))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Copies `size` bytes of text into `out` (capacity `limit` + 1) if they are
+// what a core's field may hold.
+static bool core_text(const char* text, size_t size, size_t limit, bool hex, char* out)
+{
+    if (size > limit || !printable(text, size) || (hex && !all_hex(text, size)))
+    {
+        return false;
+    }
+    std::memcpy(out, text, size);
+    out[size] = '\0';
+    return true;
+}
+
+bool net_guest_core_set(NetGuestCore* core, const char* library_name, const char* version, const char* build)
+{
+    *core = {};
+    bool ok = core_text(library_name, std::strlen(library_name), NET_GUEST_MAX_CORE_NAME, false, core->library_name) &&
+              core_text(version, std::strlen(version), NET_GUEST_MAX_CORE_VERSION, false, core->version) &&
+              core_text(build, std::strlen(build), NET_GUEST_MAX_CORE_BUILD, true, core->build);
+    if (!ok)
+    {
+        *core = {};
+    }
+    return ok;
+}
+
+static char lower_hex(char c)
+{
+    return (c >= 'A' && c <= 'F') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+// Build ids in either case (a hex string from whoever made it).
+static bool same_build(const char* a, const char* b)
+{
+    size_t size = std::strlen(a);
+    if (size != std::strlen(b))
+    {
+        return false;
+    }
+    for (size_t i = 0; i < size; i++)
+    {
+        if (lower_hex(a[i]) != lower_hex(b[i]))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+NetGuestCoreCheck net_guest_core_check(const NetGuestCore* host, const NetGuestCore* guest)
+{
+    if (std::strcmp(host->library_name, guest->library_name) != 0)
+    {
+        return NetGuestCoreCheck::other_core;
+    }
+    if (host->build[0] != '\0' && guest->build[0] != '\0')
+    {
+        // Both known: the build decides (it names the version too).
+        return same_build(host->build, guest->build) ? NetGuestCoreCheck::same_build : NetGuestCoreCheck::other_build;
+    }
+    // A core installed by hand: the name and version are all there is.
+    return std::strcmp(host->version, guest->version) == 0 ? NetGuestCoreCheck::unverified
+                                                            : NetGuestCoreCheck::other_version;
+}
+
+bool net_guest_core_check_ok(NetGuestCoreCheck check)
+{
+    return check == NetGuestCoreCheck::same_build || check == NetGuestCoreCheck::unverified;
+}
+
+static void netplay_head(uint8_t* out, NetGuestNetplay kind)
+{
+    out[0] = static_cast<uint8_t>(NetGuestMessage::netplay);
+    out[1] = static_cast<uint8_t>(kind);
+}
+
+uint8_t net_guest_netplay_kind(const uint8_t* data, size_t size)
+{
+    if (size < 2 || data[0] != static_cast<uint8_t>(NetGuestMessage::netplay))
+    {
+        return 0;
+    }
+    return data[1];
+}
+
+static bool netplay_is(const uint8_t* data, size_t size, NetGuestNetplay kind)
+{
+    return net_guest_netplay_kind(data, size) == static_cast<uint8_t>(kind);
+}
+
+size_t net_guest_write_netplay_app(uint8_t* out, size_t capacity, NetAppKind kind)
+{
+    if (capacity < 3)
+    {
+        return 0;
+    }
+    netplay_head(out, NetGuestNetplay::app);
+    out[2] = static_cast<uint8_t>(kind);
+    return 3;
+}
+
+bool net_guest_read_netplay_app(const uint8_t* data, size_t size, NetAppKind* kind)
+{
+    if (size != 3 || !netplay_is(data, size, NetGuestNetplay::app) || data[2] >= NET_APP_KIND_COUNT)
+    {
+        return false;
+    }
+    *kind = static_cast<NetAppKind>(data[2]);
+    return true;
+}
+
+// [length][text] three times.
+static size_t core_size(const NetGuestCore* core)
+{
+    return 3 + std::strlen(core->library_name) + std::strlen(core->version) + std::strlen(core->build);
+}
+
+static size_t put_text(uint8_t* out, const char* text)
+{
+    size_t size = std::strlen(text);
+    out[0] = static_cast<uint8_t>(size);
+    std::memcpy(out + 1, text, size);
+    return 1 + size;
+}
+
+static void put_core(uint8_t* out, const NetGuestCore* core)
+{
+    size_t at = put_text(out, core->library_name);
+    at += put_text(out + at, core->version);
+    put_text(out + at, core->build);
+}
+
+// One [length][text] at `*at`, moving it on. False if it runs past `size`
+// or the text isn't one a core's field may hold.
+static bool get_text(const uint8_t* data, size_t size, size_t* at, size_t limit, bool hex, char* out)
+{
+    if (*at >= size)
+    {
+        return false;
+    }
+    size_t length = data[*at];
+    if (length > size - *at - 1)
+    {
+        return false;
+    }
+    bool ok = core_text(reinterpret_cast<const char*>(data + *at + 1), length, limit, hex, out);
+    *at += 1 + length;
+    return ok;
+}
+
+// The core from `at` to the very end of the message.
+static bool get_core(const uint8_t* data, size_t size, size_t at, NetGuestCore* core)
+{
+    *core = {};
+    bool ok = get_text(data, size, &at, NET_GUEST_MAX_CORE_NAME, false, core->library_name) &&
+              get_text(data, size, &at, NET_GUEST_MAX_CORE_VERSION, false, core->version) &&
+              get_text(data, size, &at, NET_GUEST_MAX_CORE_BUILD, true, core->build) && at == size;
+    if (!ok)
+    {
+        *core = {};
+    }
+    return ok;
+}
+
+// Writers trust the core: it came through net_guest_core_set (or a reader),
+// so its texts are within their limits.
+size_t net_guest_write_netplay_room(uint8_t* out, size_t capacity, const NetGuestNetplayRoom* room, uint8_t seat)
+{
+    size_t size = 5 + core_size(&room->core);
+    if (capacity < size)
+    {
+        return 0;
+    }
+    netplay_head(out, NetGuestNetplay::room);
+    out[2] = static_cast<uint8_t>(room->mode);
+    out[3] = seat;
+    out[4] = room->seats;
+    put_core(out + 5, &room->core);
+    return size;
+}
+
+bool net_guest_read_netplay_room(const uint8_t* data, size_t size, NetGuestNetplayRoom* room, uint8_t* seat)
+{
+    if (size < 5 || !netplay_is(data, size, NetGuestNetplay::room) ||
+        data[2] != static_cast<uint8_t>(NetGuestNetplayMode::link) || data[4] == 0 ||
+        data[4] > NET_GUEST_NETPLAY_MAX_SEATS || data[3] == 0 || data[3] > data[4])
+    {
+        return false;
+    }
+    NetGuestNetplayRoom read;
+    read.mode = NetGuestNetplayMode::link;
+    read.seats = data[4];
+    if (!get_core(data, size, 5, &read.core))
+    {
+        return false;
+    }
+    *room = read;
+    *seat = data[3];
+    return true;
+}
+
+size_t net_guest_write_netplay_core(uint8_t* out, size_t capacity, const NetGuestCore* core)
+{
+    size_t size = 2 + core_size(core);
+    if (capacity < size)
+    {
+        return 0;
+    }
+    netplay_head(out, NetGuestNetplay::core);
+    put_core(out + 2, core);
+    return size;
+}
+
+bool net_guest_read_netplay_core(const uint8_t* data, size_t size, NetGuestCore* core)
+{
+    return netplay_is(data, size, NetGuestNetplay::core) && get_core(data, size, 2, core);
+}
+
+size_t net_guest_write_netplay_stopped(uint8_t* out, size_t capacity)
+{
+    if (capacity < 2)
+    {
+        return 0;
+    }
+    netplay_head(out, NetGuestNetplay::stopped);
+    return 2;
+}
+
+bool net_guest_read_netplay_stopped(const uint8_t* data, size_t size)
+{
+    return size == 2 && netplay_is(data, size, NetGuestNetplay::stopped);
+}
+
+size_t net_guest_write_netplay_core_ok(uint8_t* out, size_t capacity, bool unverified)
+{
+    if (capacity < 3)
+    {
+        return 0;
+    }
+    netplay_head(out, NetGuestNetplay::core_ok);
+    out[2] = unverified ? 1 : 0;
+    return 3;
+}
+
+bool net_guest_read_netplay_core_ok(const uint8_t* data, size_t size, bool* unverified)
+{
+    if (size != 3 || !netplay_is(data, size, NetGuestNetplay::core_ok) || data[2] > 1)
+    {
+        return false;
+    }
+    *unverified = data[2] == 1;
+    return true;
+}
+
+size_t net_guest_write_netplay_frame(uint8_t* out, size_t capacity, uint16_t from, uint16_t to, const uint8_t* packet,
+                                     size_t packet_size)
+{
+    if (packet_size > NET_GUEST_NETPLAY_MAX_PACKET || capacity < NET_GUEST_NETPLAY_FRAME_HEADER + packet_size)
+    {
+        return 0;
+    }
+    net_wire_store_u16(out, from);
+    net_wire_store_u16(out + 2, to);
+    if (packet_size > 0)
+    {
+        std::memcpy(out + NET_GUEST_NETPLAY_FRAME_HEADER, packet, packet_size);
+    }
+    return NET_GUEST_NETPLAY_FRAME_HEADER + packet_size;
+}
+
+bool net_guest_read_netplay_frame(const uint8_t* data, size_t size, uint16_t* from, uint16_t* to,
+                                  const uint8_t** packet, size_t* packet_size)
+{
+    if (size < NET_GUEST_NETPLAY_FRAME_HEADER || size - NET_GUEST_NETPLAY_FRAME_HEADER > NET_GUEST_NETPLAY_MAX_PACKET)
+    {
+        return false;
+    }
+    *from = net_wire_load_u16(data);
+    *to = net_wire_load_u16(data + 2);
+    *packet = data + NET_GUEST_NETPLAY_FRAME_HEADER;
+    *packet_size = size - NET_GUEST_NETPLAY_FRAME_HEADER;
+    return true;
+}
+
+static bool seat_listed(const uint16_t* seated, uint32_t count, uint16_t seat)
+{
+    for (uint32_t i = 0; i < count; i++)
+    {
+        if (seated[i] == seat)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+void net_guest_netplay_route(uint16_t from, uint16_t to, const uint16_t* seated, uint32_t count,
+                             NetGuestNetplayRoute* route)
+{
+    *route = {};
+    if (to == NET_GUEST_NETPLAY_BROADCAST)
+    {
+        route->local = from != NET_GUEST_NETPLAY_HOST;
+        for (uint32_t i = 0; i < count && route->count < NET_GUEST_NETPLAY_MAX_SEATS; i++)
+        {
+            bool repeated = seat_listed(route->seats, route->count, seated[i]);
+            if (seated[i] != from && seated[i] != NET_GUEST_NETPLAY_HOST && !repeated)
+            {
+                route->seats[route->count++] = seated[i];
+            }
+        }
+        return;
+    }
+    if (to == NET_GUEST_NETPLAY_HOST)
+    {
+        route->local = from != NET_GUEST_NETPLAY_HOST;
+        return;
+    }
+    if (to != from && seat_listed(seated, count, to))
+    {
+        route->seats[0] = to;
+        route->count = 1;
+    }
 }
 
 // ---------------------------------------------------------------------------

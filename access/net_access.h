@@ -40,6 +40,23 @@
 // send its pad when it's a PLAYER; the host only sends it what runs and the
 // stream. A wrong or old token is closed without a word.
 //
+// Netplay rooms (net_guest.h, "Netplay rooms"; Andrés, 2026-12-28): with a
+// room set (net_access_guest_set_netplay) the guest session is a netplay
+// room instead of PLAYERS and SPECTATORS. A guest's hello is answered only
+// once it says its app (netplay app, right behind the hello): piccolo only;
+// any other app (or none within NET_ACCESS_GUEST_HELLO_SECONDS) is told bye
+// netplay_app and closed (`netplay_refused`). A piccolo gets the lowest free
+// seat 1..seats with the welcome and the room (`guest_joined` with
+// `netplay_seat`), or guest_full when every seat is taken. Its game says its
+// core: a match passes (`netplay_core_ok`), else bye netplay_core /
+// netplay_build and the close (`netplay_refused`). Only a seated guest whose
+// check passed sends and gets NetChannel::link (frames, its seat written into
+// `from`); its game stopping (`netplay_stopped`) ends that until it says a
+// core again. A kick, a ban, a refusal or the close frees the seat at once
+// (the seat in `closed` is the one it held: key by `peer`, the seat may
+// already be someone else's). Netplay guests are at WATCH (they run their
+// own console: no pad here). Paired devices never use link.
+//
 // Paired links (net_paired_links.h; Andrés, 2026-12-17: "light", they show
 // "connected" on the other side and nothing more, and take no place): a
 // paired device that says link_hello instead of hello is a link. It is
@@ -120,6 +137,12 @@ struct NetAccessPeer
     char     guest_name[NET_GUEST_MAX_NAME + 1] = {};   // a guest: what its app calls itself (unverified)
     bool     guest_leaving = false;   // kicked or the session ended: closing, no seat, nothing from it
     NetGuestLevel guest_level = NetGuestLevel::watch;   // a guest: the role it came in with (PLAYER or SPECTATOR)
+    bool     guest_app_wait = false;  // netplay room: its hello checked out, waiting for its app (still unpaired)
+    bool     has_guest_app = false;   // it said its app (netplay app)
+    NetAppKind guest_app = NetAppKind::piccolo;
+    uint8_t  netplay_seat = 0;        // netplay room: its seat (netpacket client id), 0 = none
+    bool     netplay_core_ok = false; // its game's core passed the check: link traffic flows
+    bool     netplay_unverified = false;   // passed with an empty build id (the app warns)
     bool     closing = false;         // closed by the waiting limits: it no longer counts as waiting, its slot is as good as free
     bool     link = false;            // a paired link (said link_hello): its `closed` isn't reported either
 };
@@ -143,6 +166,13 @@ enum class NetAccessEventType
     guest_full,       // a guest came with the link but every seat was taken: `info.name` (it's closed)
     request_expired,  // `peer`'s request (pairing_requested) waited NET_ACCESS_REQUEST_SECONDS: it's being
                       // closed (its `closed` follows), so the frontend says PAIRING TIMED OUT
+    // Netplay rooms (net_access_guest_set_netplay). A seated guest's
+    // guest_joined carries `netplay_seat`, its closed the seat it held.
+    netplay_core_ok,  // `peer`'s game runs our core: `netplay_seat`, `netplay_check` (same_build or unverified:
+                      // warn), `netplay_core` (what it said). Link traffic flows to and from it now.
+    netplay_stopped,  // `peer`'s game stopped (`netplay_seat`): no link traffic until its next core
+    netplay_refused,  // a guest refused: `guest_bye` (netplay_app: `info.name`, it never joined; netplay_core /
+                      // netplay_build: `peer`, `netplay_seat`, `netplay_check`, `netplay_core`; its closed follows)
 };
 
 struct NetAccessEvent
@@ -168,6 +198,12 @@ struct NetAccessEvent
                                                            // now (it came back before that one timed out; no
                                                            // `closed` follows for it): its pads and places go
                                                            // to this one
+    // Netplay rooms. A message on NetChannel::link: `data` is the frame
+    // with `from` already its sender's seat (`netplay_seat`).
+    uint8_t        netplay_seat = 0;
+    NetGuestCoreCheck netplay_check = NetGuestCoreCheck::same_build;
+    NetGuestCore   netplay_core;
+    NetGuestBye    guest_bye = NetGuestBye::none;          // netplay_refused
 };
 
 struct NetAccess
@@ -201,6 +237,10 @@ struct NetAccess
     std::vector<uint8_t> guest_banned;   // keys banned this session (NET_KEY_SIZE each): refused
     uint32_t      guest_failures = 0;    // connections that never got through while a link was open
     uint32_t      guest_full_count = 0;  // guests turned away: no seat
+    // Netplay rooms (net_access_guest_set_netplay).
+    bool          netplay = false;
+    NetGuestNetplayRoom netplay_room;
+    std::vector<uint8_t> netplay_in;     // a guest's link frame with its `from` rewritten (sized at creation)
 };
 
 // `info`: this device (its name is what discovery shows). `trust_path`: the
@@ -295,6 +335,21 @@ void net_access_ban_guest(NetAccess* access, uint32_t peer);
 // its rooms go, the banned list is forgotten.
 void net_access_guest_close(NetAccess* access);
 uint32_t net_access_guest_count(const NetAccess* access);
+// Makes the guest session a netplay room (`room`: mode, seats clamped to
+// 1..NET_GUEST_NETPLAY_MAX_SEATS, our core as net_guest_core_set makes it),
+// or not (nullptr). For the guests that come from then on: set it with the
+// link, before anyone joins (a new core is a new session). It ends with the
+// session (net_access_guest_close).
+void net_access_guest_set_netplay(NetAccess* access, const NetGuestNetplayRoom* room);
+// The seat of the guest at `peer` (0: none, or not a guest).
+uint8_t net_access_guest_netplay_seat(const NetAccess* access, uint32_t peer);
+// The guest at `peer` may send and get link traffic now (seated, check passed).
+bool net_access_guest_netplay_ready(const NetAccess* access, uint32_t peer);
+// The seats whose guests may take link traffic now (net_guest_netplay_route's
+// `seated`): written to `seats` (NET_GUEST_NETPLAY_MAX_SEATS of room), the count returned.
+uint32_t net_access_guest_netplay_seated(const NetAccess* access, uint16_t* seats);
+// The peer in `seat` (any seated guest, its check passed or not), or NET_NO_PEER.
+uint32_t net_access_guest_netplay_peer(const NetAccess* access, uint16_t seat);
 // Real sessions now (authorized and guests: what NET_MAX_SESSIONS counts) and
 // paired links.
 uint32_t net_access_session_count(const NetAccess* access);
@@ -308,7 +363,9 @@ bool net_access_guest_ready(const NetAccess* access);
 const NetAccessPeer* net_access_guest(const NetAccess* access, uint32_t peer);
 // What a guest at `level` may send on `channel` (the rule above): the rest is
 // dropped (dropped_by_access). Never a console start: that is the owner's.
-bool net_access_guest_may_send(NetGuestLevel level, NetChannel channel, const uint8_t* data, size_t size);
+// `netplay`: it is seated in a netplay room and its check passed (only then
+// link frames). The netplay messages on control are read before this.
+bool net_access_guest_may_send(NetGuestLevel level, bool netplay, NetChannel channel, const uint8_t* data, size_t size);
 
 // The two together, for a status line: can paired devices reach us from
 // outside? `registered` when the UDP registration holds or the signaling

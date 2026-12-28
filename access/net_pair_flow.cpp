@@ -162,6 +162,8 @@ NetPairTryNews net_pair_try_take(NetPairTry* t, const NetClientEvent* event, dou
     case NetClientEventType::caps:
     case NetClientEventType::message:
     case NetClientEventType::unpaired:
+    case NetClientEventType::netplay_room:
+    case NetClientEventType::netplay_core_ok:
         break;
     }
     return NetPairTryNews::none;
@@ -410,6 +412,9 @@ uint32_t net_pair_offer_take(NetPairOffer* o, const NetAccessEvent* event, doubl
     case NetAccessEventType::unpaired:
     case NetAccessEventType::guest_joined:
     case NetAccessEventType::guest_full:
+    case NetAccessEventType::netplay_core_ok:
+    case NetAccessEventType::netplay_stopped:
+    case NetAccessEventType::netplay_refused:
         break;
     }
     return 0;

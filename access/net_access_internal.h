@@ -51,5 +51,10 @@ void net_access_on_pair_confirm(NetAccess* access, uint32_t index, const uint8_t
 // net_access_guest.cpp: a guest's hello and messages
 void net_access_on_guest_hello(NetAccess* access, uint32_t index, const uint8_t* data, size_t size,
                                NetAccessEvent* event, bool* filled);
+// netplay app from a peer waiting in a netplay room (guest_app_wait).
+void net_access_on_guest_app(NetAccess* access, uint32_t index, const uint8_t* data, size_t size,
+                             NetAccessEvent* event, bool* filled);
+// That peer isn't piccolo (or never said): bye netplay_app, closed, `netplay_refused` in `event`.
+void net_access_netplay_refuse_app(NetAccess* access, uint32_t index, NetAccessEvent* event);
 bool net_access_on_guest_message(NetAccess* access, uint32_t index, const NetSessionEvent* session_event,
                                  NetAccessEvent* event);

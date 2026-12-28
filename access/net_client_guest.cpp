@@ -12,6 +12,15 @@
 
 // --- joining ----------------------------------------------------------------
 
+static void netplay_forget(NetClient* client)
+{
+    client->netplay = false;
+    client->netplay_room = {};
+    client->netplay_seat = 0;
+    client->netplay_core_ok = false;
+    client->netplay_unverified = false;
+}
+
 // A guest connection is over (or never started): our own key again.
 void net_client_guest_done(NetClient* client)
 {
@@ -23,6 +32,7 @@ void net_client_guest_done(NetClient* client)
     net_keypair_wipe(&client->home_identity);
     net_guest_link_wipe(&client->guest_link);
     client->guest = false;
+    netplay_forget(client);
 }
 
 bool net_client_join_guest(NetClient* client, const NetGuestLink* link, const NetAddress* servers, uint32_t count)
@@ -47,6 +57,7 @@ bool net_client_join_guest(NetClient* client, const NetGuestLink* link, const Ne
     client->guest_link = *link;
     client->guest_bye = NetGuestBye::none;
     client->guest_level = NetGuestLevel::watch;
+    netplay_forget(client);
     std::memset(client->meet_key, 0, NET_KEY_SIZE);
     client->meet_pairing = false;
     client->expect_key = false;
@@ -66,6 +77,59 @@ static bool guest_host_mac_ok(const NetClient* client, const uint8_t* mac)
     uint8_t expected[NET_GUEST_MAC_SIZE];
     net_guest_mac(&client->guest_link, true, client->handshake_hash, expected);
     return crypto_verify32(mac, expected) == 0;
+}
+
+// What a bye before the welcome means.
+static NetClientRefusal bye_refusal(NetGuestBye bye)
+{
+    switch (bye)
+    {
+    case NetGuestBye::kicked:
+        return NetClientRefusal::guest_kicked;
+    case NetGuestBye::netplay_app:
+        return NetClientRefusal::guest_netplay_app;
+    case NetGuestBye::netplay_core:
+        return NetClientRefusal::guest_netplay_core;
+    case NetGuestBye::netplay_build:
+        return NetClientRefusal::guest_netplay_build;
+    case NetGuestBye::none:
+    case NetGuestBye::ended:
+        break;
+    }
+    return NetClientRefusal::guest_link;
+}
+
+// The host's netplay messages once we're in (room, core_ok); anything else
+// of that type is ignored (a newer host's).
+static void on_guest_netplay(NetClient* client, const uint8_t* data, size_t size, NetClientEvent* event)
+{
+    NetGuestNetplayRoom room;
+    uint8_t seat = 0;
+    bool unverified = false;
+    if (net_guest_read_netplay_room(data, size, &room, &seat))
+    {
+        client->netplay = true;
+        client->netplay_room = room;
+        client->netplay_seat = seat;
+        client->netplay_core_ok = false;
+        event->type = NetClientEventType::netplay_room;
+        event->guest = true;
+        event->netplay_room = room;
+        event->netplay_seat = seat;
+        return;
+    }
+    if (client->netplay && net_guest_read_netplay_core_ok(data, size, &unverified))
+    {
+        client->netplay_core_ok = true;
+        client->netplay_unverified = unverified;
+        event->type = NetClientEventType::netplay_core_ok;
+        event->guest = true;
+        event->netplay_seat = client->netplay_seat;
+        event->netplay_unverified = unverified;
+        return;
+    }
+    host_log(LogLevel::info, "Network: a netplay message %u we don't know: ignored",
+             static_cast<unsigned>(net_guest_netplay_kind(data, size)));
 }
 
 // A guest's control messages: the host proves the token (welcome, full),
@@ -109,9 +173,7 @@ void net_client_on_guest_control(NetClient* client, const uint8_t* data, size_t 
         }
         if (net_guest_read_bye(data, size, &bye))
         {
-            net_client_refuse(client,
-                              bye == NetGuestBye::kicked ? NetClientRefusal::guest_kicked : NetClientRefusal::guest_link,
-                              false, event);
+            net_client_refuse(client, bye_refusal(bye), false, event);
             return;
         }
         // pairing_needed (it doesn't know our throwaway key): not for a guest.
@@ -124,6 +186,11 @@ void net_client_on_guest_control(NetClient* client, const uint8_t* data, size_t 
     if (net_guest_read_bye(data, size, &bye))
     {
         client->guest_bye = bye;   // `closed` follows when the host closes
+        return;
+    }
+    if (type == static_cast<uint8_t>(NetGuestMessage::netplay))
+    {
+        on_guest_netplay(client, data, size, event);
         return;
     }
     if (type >= NET_MESSAGE_FIRST_APP)
@@ -144,4 +211,39 @@ void net_client_send_guest_hello(NetClient* client)
     uint8_t hello[NET_GUEST_MAX_MESSAGE];
     size_t hello_size = net_guest_write_hello(hello, sizeof(hello), mac, client->name.c_str());
     net_session_send(&client->session, client->peer, NetChannel::control, hello, hello_size);
+    // Which app we are, right behind it: a netplay room waits for it (an
+    // older host drops it).
+    uint8_t app[3];
+    net_session_send(&client->session, client->peer, NetChannel::control, app,
+                     net_guest_write_netplay_app(app, sizeof(app), client->info.kind));
+}
+
+static bool netplay_guest(const NetClient* client)
+{
+    return client->guest && client->state == NetClientState::ready && client->netplay;
+}
+
+bool net_client_guest_send_core(NetClient* client, const NetGuestCore* core)
+{
+    if (!netplay_guest(client))
+    {
+        return false;
+    }
+    uint8_t message[NET_GUEST_NETPLAY_MAX_MESSAGE];
+    size_t size = net_guest_write_netplay_core(message, sizeof(message), core);
+    client->netplay_core_ok = false;   // until the host takes this one
+    return size > 0 && net_session_send(&client->session, client->peer, NetChannel::control, message, size);
+}
+
+bool net_client_guest_send_stopped(NetClient* client)
+{
+    if (!netplay_guest(client))
+    {
+        return false;
+    }
+    uint8_t message[2];
+    client->netplay_core_ok = false;
+    client->netplay_unverified = false;
+    return net_session_send(&client->session, client->peer, NetChannel::control, message,
+                            net_guest_write_netplay_stopped(message, sizeof(message)));
 }
