@@ -59,6 +59,8 @@ constexpr uint32_t SOCKET_RING_SIZE = 64u * 1024;         // signaling messages 
 // A ring is allocated the first time an instance is used.
 constexpr uint32_t MAX_INSTANCES = 8;
 constexpr uint32_t MAX_SOCKETS = 12;
+// Peers x channels: net_webrtc.js's CHANNELS is NET_CHANNEL_COUNT too (keep
+// them in step), and indexes the buffered / queued words the same way.
 constexpr uint32_t SLOTS = NET_RTC_MAX_PEERS * NET_CHANNEL_COUNT;
 
 static_assert(NET_RTC_MAX_PEERS <= 255, "a peer index is one byte in a record");

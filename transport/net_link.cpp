@@ -106,26 +106,75 @@ NetLinkReceive net_link_receive_control(NetLink* link, const uint8_t* data, size
 
 // --- payloads: opening and sealing ------------------------------------------
 
+// The nonce space of a channel with explicit nonces (net_link.h), and where
+// its next / last nonces are kept.
+static uint64_t nonce_space(NetChannel channel)
+{
+    switch (channel)
+    {
+    case NetChannel::stream:
+        return NET_LINK_INPUT_NONCE_BIT | NET_LINK_STREAM_NONCE_BIT;
+    case NetChannel::files:
+        return NET_LINK_INPUT_NONCE_BIT | NET_LINK_FILES_NONCE_BIT;
+    case NetChannel::link:
+        return NET_LINK_LINK_NONCE_BITS;
+    case NetChannel::input:
+    case NetChannel::control:
+        break;
+    }
+    return NET_LINK_INPUT_NONCE_BIT;
+}
+
+static uint64_t* nonce_next(NetLink* link, NetChannel channel)
+{
+    switch (channel)
+    {
+    case NetChannel::stream:
+        return &link->stream_next;
+    case NetChannel::files:
+        return &link->files_next;
+    case NetChannel::link:
+        return &link->link_channel_next;
+    case NetChannel::input:
+    case NetChannel::control:
+        break;
+    }
+    return &link->input_next;
+}
+
+static uint64_t* nonce_last(NetLink* link, NetChannel channel)
+{
+    switch (channel)
+    {
+    case NetChannel::stream:
+        return &link->stream_last;
+    case NetChannel::files:
+        return &link->files_last;
+    case NetChannel::link:
+        return &link->link_channel_last;
+    case NetChannel::input:
+    case NetChannel::control:
+        break;
+    }
+    return &link->input_last;
+}
+
 bool net_link_open_unreliable(NetLink* link, NetChannel channel, const uint8_t* data, size_t size, uint8_t* payload,
                               size_t capacity, size_t* payload_size)
 {
     *payload_size = 0;
-    if (link->state != NetLinkState::ready || channel == NetChannel::control || size < NET_LINK_OVERHEAD ||
+    if (link->state != NetLinkState::ready || channel == NetChannel::control ||
+        static_cast<uint32_t>(channel) >= NET_CHANNEL_COUNT || size < NET_LINK_OVERHEAD ||
         size - NET_LINK_OVERHEAD > capacity)
     {
         link->input_dropped++;
         return false;
     }
-    bool stream = channel == NetChannel::stream;
-    bool files = channel == NetChannel::files;
     uint64_t nonce = net_wire_load_u64(data);
-    uint64_t* last = stream ? &link->stream_last : (files ? &link->files_last : &link->input_last);
+    uint64_t* last = nonce_last(link, channel);
     // A nonce of this channel's space, newer than the last one accepted
-    // (files: reliable and in order, so strictly increasing holds too).
-    bool input_space = (nonce & NET_LINK_INPUT_NONCE_BIT) != 0;
-    bool stream_space = (nonce & NET_LINK_STREAM_NONCE_BIT) != 0;
-    bool files_space = (nonce & NET_LINK_FILES_NONCE_BIT) != 0;
-    if (!input_space || stream_space != stream || files_space != files || nonce <= *last)
+    // (files, link: reliable and in order, so strictly increasing holds too).
+    if ((nonce & NET_LINK_NONCE_SPACE_MASK) != nonce_space(channel) || nonce <= *last)
     {
         link->input_dropped++;
         return false;
@@ -158,9 +207,11 @@ bool net_link_seal(NetLink* link, NetChannel channel, const uint8_t* data, size_
         *out_size = size + NET_MAC_SIZE;
         return true;
     }
-    uint64_t* next = channel == NetChannel::stream ? &link->stream_next
-                     : channel == NetChannel::files ? &link->files_next
-                                                    : &link->input_next;
+    if (static_cast<uint32_t>(channel) >= NET_CHANNEL_COUNT)
+    {
+        return false;
+    }
+    uint64_t* next = nonce_next(link, channel);
     uint64_t nonce = *next;
     (*next)++;
     net_wire_store_u64(out, nonce);

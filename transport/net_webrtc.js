@@ -25,8 +25,9 @@ var LibraryNetWebRtc = {
     encoder: null,
     decoder: null,
 
-    LABELS: ['control', 'input', 'stream', 'files'],
-    CHANNELS: 4,
+    LABELS: ['control', 'input', 'stream', 'files', 'link'],   // net_channel_name
+    CHANNELS: 5,        // NET_CHANNEL_COUNT
+    LINK: 4,            // NetChannel::link
     LOST_SECONDS: 10,   // 'disconnected' this long = gone
 
     // Ring offsets (bytes) and record header.
@@ -225,11 +226,13 @@ var LibraryNetWebRtc = {
         NetWebRtc.log('connection ' + index + ': ' + error);
         NetWebRtc.closePeer(id, instance, index, true);
       };
-      // The four channels, negotiated out of band with fixed ids (the same on
-      // both sides, libdatachannel's too). control, files: reliable, ordered.
-      // input, stream: unordered, never sent again.
+      // The channels, negotiated out of band with fixed ids (the NetChannel's
+      // number, libdatachannel's too). Each side makes its own CHANNELS and
+      // counts its own opens, so an older peer with fewer still connects
+      // (net_rtc.h). control, files, link: reliable, ordered. input, stream:
+      // unordered, never sent again.
       for (var c = 0; c < NetWebRtc.CHANNELS; c++) {
-        var reliable = c === 0 || c === 3;
+        var reliable = c === 0 || c === 3 || c === NetWebRtc.LINK;
         var options = {negotiated: true, id: c, ordered: reliable};
         if (!reliable) options.maxRetransmits = 0;
         var channel = pc.createDataChannel(NetWebRtc.LABELS[c], options);
@@ -246,6 +249,13 @@ var LibraryNetWebRtc = {
             }
           };
           channel.onclose = function() {
+            // An older peer (no link channel) resets it if something arrives
+            // on it: sends there stop (sendPeer checks readyState), the rest
+            // goes on.
+            if (number === NetWebRtc.LINK) {
+              if (!peer.closed) NetWebRtc.log('connection ' + index + ': the link channel closed (an older build)');
+              return;
+            }
             fail('channel ' + NetWebRtc.LABELS[number] + ' closed');
           };
           channel.onmessage = function(event) {

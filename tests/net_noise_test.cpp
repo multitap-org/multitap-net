@@ -299,9 +299,9 @@ static bool link_send(LinkPair* pair, NetLink* from, NetLink* to, NetChannel cha
         *sealed_out = sealed;
     }
     size_t payload_size = 0;
-    if (channel == NetChannel::input)
+    if (channel != NetChannel::control)
     {
-        if (!net_link_open_unreliable(to, NetChannel::input, sealed.data(), sealed.size(), pair->payload.data(),
+        if (!net_link_open_unreliable(to, channel, sealed.data(), sealed.size(), pair->payload.data(),
                                       pair->payload.size(), &payload_size))
         {
             return false;
@@ -378,6 +378,39 @@ static void test_link()
     size_t sealed_size = 0;
     check(!net_link_seal(&fresh, NetChannel::control, lost_text, 1, lost, sizeof(lost), &sealed_size),
           "no sealing before the handshake");
+}
+
+// Every channel with explicit nonces has its own space (net_link.h): a packet
+// sealed for one never opens on another, and each keeps its own "last
+// accepted", so traffic on one never makes another's look old.
+static void test_nonce_spaces()
+{
+    LinkPair pair;
+    check(link_handshake(&pair), "spaces: handshake completes");
+    const NetChannel channels[4] = {NetChannel::input, NetChannel::stream, NetChannel::files, NetChannel::link};
+    for (uint32_t i = 0; i < 4; i++)
+    {
+        std::vector<uint8_t> sealed;
+        check(link_send(&pair, &pair.a, &pair.b, channels[i], "one", &sealed), "spaces: opens on its own channel");
+        for (uint32_t j = 0; j < 4; j++)
+        {
+            if (j == i)
+            {
+                continue;
+            }
+            size_t payload_size = 0;
+            check(!net_link_open_unreliable(&pair.b, channels[j], sealed.data(), sealed.size(), pair.payload.data(),
+                                            pair.payload.size(), &payload_size),
+                  "spaces: never on another");
+        }
+    }
+    check(pair.a.link_channel_next == (NET_LINK_LINK_NONCE_BITS | 1) &&
+              pair.b.link_channel_last == NET_LINK_LINK_NONCE_BITS,
+          "spaces: link counts from its own bits");
+    check(link_send(&pair, &pair.a, &pair.b, NetChannel::link, "two", nullptr) &&
+              link_send(&pair, &pair.b, &pair.a, NetChannel::link, "back", nullptr),
+          "spaces: link both ways after the others");
+    check(pair.b.state == NetLinkState::ready, "spaces: the link is still ready");
 }
 
 static bool equal_hex(const uint8_t* bytes, size_t size, const char* hex)
@@ -492,6 +525,7 @@ int main()
     test_vector();
     test_failures();
     test_link();
+    test_nonce_spaces();
     test_cpace();
     return test_result("noise");
 }

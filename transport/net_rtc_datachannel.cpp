@@ -142,6 +142,7 @@ enum class Queued : uint8_t
     signal,
     channel_open,
     failed,
+    link_closed,   // only the `link` channel closed (net_rtc.h): the peer stays
 };
 
 struct QueuedEvent
@@ -355,6 +356,13 @@ static void RTC_API on_closed(int dc, void* user)
     push(static_cast<NetRtcPeer*>(user), Queued::failed, nullptr, 0, nullptr);
 }
 
+// Its own callback, so it needs no look at peer->dc from this thread.
+static void RTC_API on_link_closed(int dc, void* user)
+{
+    (void)dc;
+    push(static_cast<NetRtcPeer*>(user), Queued::link_closed, nullptr, 0, nullptr);
+}
+
 bool net_rtc_only()
 {
     return false;
@@ -429,8 +437,10 @@ void net_rtc_destroy(NetRtc* rtc)
     library_release();
 }
 
-// The three channels, negotiated out of band with fixed stream ids (both
-// sides make the same ones; nothing is announced in band).
+// The channels, negotiated out of band with fixed stream ids (the stream id
+// is the NetChannel's number; nothing is announced in band). Each side makes
+// its own NET_CHANNEL_COUNT and counts its own opens, so an older peer with
+// fewer still connects (net_rtc.h).
 static bool open_peer(NetRtc* rtc, bool answering, uint32_t* index)
 {
     NetRtcPeer* peer = nullptr;
@@ -471,7 +481,6 @@ static bool open_peer(NetRtc* rtc, bool answering, uint32_t* index)
     rtcSetLocalDescriptionCallback(peer->pc, on_description);
     rtcSetLocalCandidateCallback(peer->pc, on_candidate);
     rtcSetStateChangeCallback(peer->pc, on_state);
-    static const char* LABELS[NET_CHANNEL_COUNT] = {"control", "input", "stream", "files"};
     for (uint32_t c = 0; c < NET_CHANNEL_COUNT; c++)
     {
         peer->dc[c] = -1;
@@ -479,16 +488,17 @@ static bool open_peer(NetRtc* rtc, bool answering, uint32_t* index)
     for (uint32_t c = 0; c < NET_CHANNEL_COUNT; c++)
     {
         rtcDataChannelInit init = {};
-        // control, files: reliable, ordered. input, stream: unordered, never
-        // sent again (net_link drops anything older than what it already took).
-        bool reliable = c == static_cast<uint32_t>(NetChannel::control) || c == static_cast<uint32_t>(NetChannel::files);
+        // control, files, link: reliable, ordered. input, stream: unordered,
+        // never sent again (net_link drops anything older than what it already took).
+        NetChannel channel = static_cast<NetChannel>(c);
+        bool reliable = net_channel_reliable(channel);
         init.reliability.unordered = !reliable;
         init.reliability.unreliable = !reliable;
         init.reliability.maxRetransmits = 0;
         init.negotiated = true;
         init.manualStream = true;
         init.stream = static_cast<uint16_t>(c);
-        peer->dc[c] = rtcCreateDataChannelEx(peer->pc, LABELS[c], &init);
+        peer->dc[c] = rtcCreateDataChannelEx(peer->pc, net_channel_name(channel), &init);
         if (peer->dc[c] < 0)
         {
             peer->dc[c] = -1;
@@ -497,7 +507,7 @@ static bool open_peer(NetRtc* rtc, bool answering, uint32_t* index)
         }
         rtcSetUserPointer(peer->dc[c], peer);
         rtcSetOpenCallback(peer->dc[c], on_open);
-        rtcSetClosedCallback(peer->dc[c], on_closed);
+        rtcSetClosedCallback(peer->dc[c], channel == NetChannel::link ? on_link_closed : on_closed);
     }
     *index = peer->index;
     return true;
@@ -620,6 +630,20 @@ bool net_rtc_poll(NetRtc* rtc, NetRtcEvent* event, double now)
             teardown(rtc, peer);
             event->type = NetRtcEventType::disconnected;
             return true;
+        case Queued::link_closed:
+            // An older peer (no `link`) that got a message on it resets the
+            // stream: from now on sends to `link` fail, the rest goes on.
+            // When the whole connection closes, `link` closes with the others
+            // (their `failed` follows): control is no longer open then.
+            if (peer->dc[static_cast<uint32_t>(NetChannel::link)] >= 0 &&
+                rtcIsOpen(peer->dc[static_cast<uint32_t>(NetChannel::control)]))
+            {
+                rtcDeleteDataChannel(peer->dc[static_cast<uint32_t>(NetChannel::link)]);
+                peer->dc[static_cast<uint32_t>(NetChannel::link)] = -1;
+                host_log(LogLevel::warning, "Network: WebRTC peer %u closed the link channel (an older build)",
+                         static_cast<unsigned>(peer->index));
+            }
+            break;
         }
     }
     // Connections that never came up.

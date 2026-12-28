@@ -797,6 +797,29 @@ bool net_host_connect(NetHost* host, NetAddress address, uint32_t* peer)
     return true;
 }
 
+bool net_channel_reliable(NetChannel channel)
+{
+    return channel == NetChannel::control || channel == NetChannel::files || channel == NetChannel::link;
+}
+
+const char* net_channel_name(NetChannel channel)
+{
+    switch (channel)
+    {
+    case NetChannel::control:
+        return "control";
+    case NetChannel::input:
+        return "input";
+    case NetChannel::stream:
+        return "stream";
+    case NetChannel::files:
+        return "files";
+    case NetChannel::link:
+        return "link";
+    }
+    return "unknown";
+}
+
 // The ENet peer behind a slot, or nullptr (no such peer, or it's WebRTC).
 static ENetPeer* enet_peer_of(const NetHost* host, uint32_t peer)
 {
@@ -820,18 +843,26 @@ bool net_host_send(NetHost* host, uint32_t peer, NetChannel channel, const uint8
     {
         return false;
     }
-    if (static_cast<size_t>(channel) >= enet_peer->channelCount)
+    uint32_t number = static_cast<uint32_t>(channel);
+    if (number >= NET_CHANNEL_COUNT)
     {
-        // A peer from before that channel (`files`: 3 channels).
-        if (!host->files_refused_logged)
+        return false;
+    }
+    if (number >= enet_peer->channelCount)
+    {
+        // A peer from before that channel (net_host.h: 3 channels before
+        // `files`, 4 before `link`).
+        uint32_t bit = 1u << number;
+        if ((host->channels_refused_logged & bit) == 0)
         {
-            host_log(LogLevel::warning, "Network: a peer without the files channel (older build)");
-            host->files_refused_logged = true;
+            host_log(LogLevel::warning, "Network: a peer without channel %u (%s), an older build",
+                     static_cast<unsigned>(number), net_channel_name(channel));
+            host->channels_refused_logged |= bit;
         }
         return false;
     }
     // No flag = unreliable but sequenced, which is what `input` and `stream` want.
-    bool reliable = channel == NetChannel::control || channel == NetChannel::files;
+    bool reliable = net_channel_reliable(channel);
     enet_uint32 flags = reliable ? ENET_PACKET_FLAG_RELIABLE : 0;
     ENetPacket* packet = enet_packet_create(data, size, flags);
     if (packet == nullptr)

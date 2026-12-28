@@ -6,7 +6,7 @@
 // command really crosses to the page's main thread.
 //
 // 1. Two NetRtc in the same page: one offers, one answers, the signal blobs
-//    are handed over directly; all four channels carry a message; closing
+//    are handed over directly; all five channels carry a message; closing
 //    one side reports `disconnected` on both.
 // 2. With a beacon (argv[1] = its signaling URL, ws://127.0.0.1:<port>/signal;
 //    the real server, run natively): the whole flow as in net_signal_test,
@@ -159,10 +159,14 @@ static void test_rtc()
         double now = net_seconds();
         pump_rtc(client, host, now);
         pump_rtc(host, client, now);
-        all = host->received[0] && host->received[1] && host->received[2] && host->received[3];
+        all = true;
+        for (uint32_t c = 0; c < NET_CHANNEL_COUNT; c++)
+        {
+            all = all && host->received[c];
+        }
         sleep_ms(5);
     }
-    check(all, "all four channels arrived");
+    check(all, "all five channels arrived");
     check(host->received_size[0] == sizeof(hello), "same size");
 
     // A large reliable message (a control message's worth), and the other way.

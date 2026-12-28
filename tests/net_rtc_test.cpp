@@ -1,7 +1,7 @@
 // WebRTC data channels (net_rtc_datachannel.cpp) under NetSession, in one
 // process: a host and a client hand each other their signal blobs directly
 // (the beacon's job in real use), the data channels open, the Noise handshake
-// runs on them as it does over ENet, and messages pass on all four channels.
+// runs on them as it does over ENet, and messages pass on all five channels.
 // Then the client closes and the host sees it. Host candidates only (no
 // STUN): loopback.
 
@@ -107,7 +107,8 @@ int main()
 
     const uint8_t abc[] = {'a', 'b', 'c'};
     // Unreliable channels may drop on a busy machine: a few tries each.
-    for (int attempt = 0; attempt < 20 && !(loop->got[0] && loop->got[1] && loop->got[2] && loop->got[3]); attempt++)
+    bool all = false;
+    for (int attempt = 0; attempt < 20 && !all; attempt++)
     {
         for (uint32_t c = 0; c < NET_CHANNEL_COUNT; c++)
         {
@@ -121,11 +122,17 @@ int main()
             pump(loop);
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
+        all = true;
+        for (uint32_t c = 0; c < NET_CHANNEL_COUNT; c++)
+        {
+            all = all && loop->got[c];
+        }
     }
     check(loop->got[0], "control message arrived");
     check(loop->got[1], "input message arrived");
     check(loop->got[2], "stream message arrived");
     check(loop->got[3], "files message arrived");
+    check(loop->got[4], "link message arrived");
 
     // NetHost's pings give WebRTC peers a round trip (ENet's own on UDP).
     for (int i = 0; i < 300 && loop->client.host.slots[loop->client_peer].pongs == 0; i++)

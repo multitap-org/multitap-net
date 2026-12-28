@@ -25,6 +25,8 @@
 //            input (piccoletto) and later rollback netplay.
 //   stream   unreliable, sequenced: remote play's frames and audio
 //   files    reliable, in order: file transfers (SHARE), apart from control
+//   link     reliable, in order: netplay LINK mode's packets (libretro
+//            netpacket) between piccolos, apart from control
 // (NetChannel below.)
 //
 // Nothing here authenticates or encrypts: net_session.h does, on top.
@@ -101,10 +103,21 @@ enum class NetChannel : uint8_t
     stream = 2,   // unreliable, sequenced: remote play's frames and audio (net_stream.h)
     files = 3,    // reliable, in order: file transfers (piccolo-share), apart from control so a
                   // lost chunk never holds control's sequence up
+    link = 4,     // reliable, in order: netplay LINK mode, the core's netpacket packets (apart from
+                  // control for the same reason)
 };
-// A peer built before `files` asks for 3 channels: ENet clamps both ways, so
-// it still connects; net_host_send refuses `files` to it.
-constexpr uint8_t NET_CHANNEL_COUNT = 4;
+// A peer built before a channel asks for fewer (3 before `files`, 4 before
+// `link`): ENet clamps both ways, so it still connects, and net_host_send
+// refuses the channels it lacks. WebRTC can't tell (net_rtc.h): there, the
+// layers above send `link` only to a peer that said it has it.
+constexpr uint8_t NET_CHANNEL_COUNT = 5;
+
+// control, files and link: reliable and in order. input and stream:
+// unreliable, sequenced. The one place that says it (ENet's flags, WebRTC's
+// data channels).
+bool net_channel_reliable(NetChannel channel);
+// "control", "input"...: logs, and the WebRTC data channels' labels.
+const char* net_channel_name(NetChannel channel);
 
 enum class NetEventType
 {
@@ -200,7 +213,7 @@ struct NetHost
     uint32_t    enet_slot[NET_MAX_PEERS];   // ENet peer -> slot (NET_NO_PEER)
     uint32_t    rtc_slot[NET_MAX_PEERS];    // WebRTC peer -> slot (NET_NO_PEER)
     NetRtc*     rtc = nullptr;              // WebRTC, once net_host_enable_rtc
-    bool        files_refused_logged = false;   // a peer without the `files` channel (logged once)
+    uint32_t    channels_refused_logged = 0;    // bit per NetChannel: a peer without it (logged once each)
     uint32_t    rtc_byes_received = 0;      // WebRTC peers that said goodbye (counted for the tests)
 };
 

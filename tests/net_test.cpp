@@ -6,8 +6,11 @@
 //     discovery request with its name (a long UTF-8 name cut cleanly) and port, ignores garbage on the same
 //     socket, answers a burst from one address only up to the limit, accepts an ENet connection and gets a message on each channel;
 //   - IPv6 (and IPv4 peers on the dual-stack socket);
-//   - NetSession: handshakes, sending, pending bytes, ENet's reused memory,
-//     peers that never finish a handshake.
+//   - NetSession: handshakes, sending (the link channel both ways, in
+//     order), pending bytes, ENet's reused memory, peers that never finish a
+//     handshake;
+//   - older peers with fewer channels (4, before `link`), either side: they
+//     connect, and `link` is refused to them while the others go through.
 // Broadcast isn't checked here (whether 255.255.255.255 reaches loopback
 // depends on the machine); tools/net_probe/ checks it on a real LAN.
 // Codes, capabilities, trust files and pairing are in net_access_test.cpp.
@@ -457,6 +460,9 @@ struct SessionLoop
     bool listener_got_control = false;
     bool listener_got_input = false;
     uint32_t listener_files_bytes = 0;   // file chunks received (all 0xF1)
+    uint32_t listener_link_next = 0;     // link packets {0x4C, n} received in order, each echoed
+    uint32_t client_link_next = 0;       // their echoes, back in order
+    bool link_out_of_order = false;
     bool client_got_control = false;
     bool client_closed = false;
     bool listener_closed_unsecured = false;
@@ -490,6 +496,16 @@ static void session_pump(SessionLoop* loop)
             {
                 loop->listener_files_bytes += static_cast<uint32_t>(event.size);
             }
+            else if (event.channel == NetChannel::link && event.size == 2 && event.data[0] == 0x4C)
+            {
+                if (event.data[1] != loop->listener_link_next)
+                {
+                    loop->link_out_of_order = true;
+                }
+                loop->listener_link_next++;
+                uint8_t echo[2] = {0x4C, event.data[1]};
+                net_session_send(&loop->listener, event.peer, NetChannel::link, echo, sizeof(echo));
+            }
         }
         else if (event.type == NetSessionEventType::closed && !event.was_secured)
         {
@@ -508,6 +524,15 @@ static void session_pump(SessionLoop* loop)
                  event.size == 4 && std::memcmp(event.data, "pong", 4) == 0)
         {
             loop->client_got_control = true;
+        }
+        else if (event.type == NetSessionEventType::message && event.channel == NetChannel::link && event.size == 2 &&
+                 event.data[0] == 0x4C)
+        {
+            if (event.data[1] != loop->client_link_next)
+            {
+                loop->link_out_of_order = true;
+            }
+            loop->client_link_next++;
         }
         else if (event.type == NetSessionEventType::closed)
         {
@@ -576,6 +601,23 @@ static void test_session()
     }
     check(loop->listener_files_bytes == 8 * sizeof(chunk), "every chunk arrived (decrypted, in order)");
     check(net_host_peer_pending(&loop->client.host, peer) == 0, "pending back to 0 once acknowledged");
+
+    // The link channel (netplay LINK mode): reliable, in order, its own
+    // nonces. 32 packets, each echoed by the listener.
+    bool link_sent = true;
+    for (uint32_t i = 0; i < 32; i++)
+    {
+        uint8_t packet[2] = {0x4C, static_cast<uint8_t>(i)};
+        link_sent = link_sent && net_session_send(&loop->client, peer, NetChannel::link, packet, sizeof(packet));
+    }
+    check(link_sent, "packets sent on link");
+    for (int i = 0; i < 300 && loop->client_link_next < 32; i++)
+    {
+        session_pump(loop);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    check(loop->listener_link_next == 32 && loop->client_link_next == 32, "every link packet arrived and came back");
+    check(!loop->link_out_of_order, "link packets kept their order");
 
     // The frame loop must not allocate: like a game sending input every frame,
     // both ways. Warmed up, a round of 1000 packets each way takes nothing from
@@ -668,6 +710,114 @@ static void test_session()
     net_session_destroy(&loop->client);
     net_session_destroy(&loop->listener);
     delete loop;
+}
+
+// Older peers: a plain ENet host with 4 channels (a build from before
+// `link`), as the client and as the listener. Both connect; `link` is refused
+// to them, `files` (the last channel they have) still goes through.
+static bool old_peer_got_files(ENetHost* old_host)
+{
+    ENetEvent event;
+    bool got = false;
+    while (enet_host_service(old_host, &event, 0) > 0)
+    {
+        if (event.type == ENET_EVENT_TYPE_RECEIVE)
+        {
+            got = got || (event.channelID == static_cast<uint8_t>(NetChannel::files) && event.packet->dataLength == 3);
+            enet_packet_destroy(event.packet);
+        }
+    }
+    return got;
+}
+
+static void test_older_peers()
+{
+    constexpr uint8_t OLD_CHANNELS = 4;
+    const uint8_t abc[] = {'a', 'b', 'c'};
+    check(NET_CHANNEL_COUNT == 5 && static_cast<uint32_t>(NetChannel::link) == 4, "5 channels, link the last");
+
+    // The old one connects to us.
+    NetHost listener;
+    check(net_host_create_listener(&listener, 0, "older peers"), "older: listener");
+    ENetHost* old_client = enet_host_create(nullptr, 1, OLD_CHANNELS, 0, 0);
+    check(old_client != nullptr, "older: a 4-channel ENet client");
+    ENetAddress to = {};
+    NetAddress address;
+    net_address_from_text("127.0.0.1", net_host_port(&listener), &address);
+    std::memcpy(&to.host, address.ip, sizeof(address.ip));
+    to.port = address.port;
+    enet_host_connect(old_client, &to, OLD_CHANNELS, 0);
+    uint32_t peer = NET_NO_PEER;
+    for (int i = 0; i < 200 && peer == NET_NO_PEER; i++)
+    {
+        old_peer_got_files(old_client);
+        NetEvent event;
+        while (net_host_poll(&listener, &event))
+        {
+            if (event.type == NetEventType::connected)
+            {
+                peer = event.peer;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    check(peer != NET_NO_PEER, "older: a 4-channel client connects");
+    check(!net_host_send(&listener, peer, NetChannel::link, abc, sizeof(abc)), "older: link refused to it");
+    check(net_host_send(&listener, peer, NetChannel::files, abc, sizeof(abc)), "older: files still sent");
+    bool got = false;
+    for (int i = 0; i < 200 && !got; i++)
+    {
+        NetEvent event;
+        while (net_host_poll(&listener, &event))
+        {
+        }
+        got = old_peer_got_files(old_client);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    check(got, "older: and it arrives");
+    check((listener.channels_refused_logged & (1u << static_cast<uint32_t>(NetChannel::link))) != 0,
+          "older: the refusal is logged (once)");
+    enet_host_destroy(old_client);
+    net_host_destroy(&listener);
+
+    // We connect to the old one: ENet clamps our 5 to its 4.
+    ENetAddress any = {};
+    any.host = ENET_HOST_ANY;
+    any.port = 0;
+    ENetHost* old_listener = enet_host_create(&any, 1, OLD_CHANNELS, 0, 0);
+    check(old_listener != nullptr, "older: a 4-channel ENet listener");
+    NetHost client;
+    check(net_host_create_client(&client), "older: client");
+    net_address_from_text("127.0.0.1", old_listener->address.port, &address);
+    peer = NET_NO_PEER;
+    check(net_host_connect(&client, address, &peer), "older: connect started");
+    bool connected = false;
+    for (int i = 0; i < 200 && !connected; i++)
+    {
+        old_peer_got_files(old_listener);
+        NetEvent event;
+        while (net_host_poll(&client, &event))
+        {
+            connected = connected || event.type == NetEventType::connected;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    check(connected, "older: we connect to a 4-channel listener");
+    check(!net_host_send(&client, peer, NetChannel::link, abc, sizeof(abc)), "older: link refused to it");
+    check(net_host_send(&client, peer, NetChannel::files, abc, sizeof(abc)), "older: files still sent");
+    got = false;
+    for (int i = 0; i < 200 && !got; i++)
+    {
+        NetEvent event;
+        while (net_host_poll(&client, &event))
+        {
+        }
+        got = old_peer_got_files(old_listener);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    check(got, "older: and it arrives there");
+    net_host_destroy(&client);
+    enet_host_destroy(old_listener);
 }
 
 // Pumps `listener` and `raw` for `milliseconds`; counts raw's connected and
@@ -856,6 +1006,7 @@ int main()
     test_discovery_port();
     test_ipv6();
     test_session();
+    test_older_peers();
     test_address_limits();
     net_shutdown();
     return test_result("net");

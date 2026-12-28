@@ -3,10 +3,21 @@
 // The WebRTC transport: NetHost's peers (net_host.cpp drives them) and the
 // beacon's signaling socket (net_signal).
 // Peers connected through WebRTC data channels instead of ENet: the same
-// four channels (control and files reliable and ordered; input and stream
+// channels (control, files and link reliable and ordered; input and stream
 // unordered, no retransmits, which net_link turns into "sequenced" like
 // ENet's), the same bytes on them, so net_session / net_link / everything
 // above can't tell the difference.
+//
+// Older peers with fewer channels (piccoletto's web build from before `link`
+// opens 4): the data channels are negotiated out of band, stream id = the
+// NetChannel's number, and a negotiated channel opens on each side as soon
+// as the connection is up, whatever the other side made. So each side counts
+// only its own channels and the two still connect. Unlike ENet there is no
+// channel count to read, so net_rtc_send can't refuse `link` to such a peer:
+// the layers above send on `link` only to a peer that said it has it (LINK
+// mode's own messages on control). If something reaches an older peer on it
+// anyway, it drops it or resets that stream; a reset closes only our `link`
+// channel to it (later sends there fail), never the connection.
 //
 // One implementation per platform, chosen by CMake (never both in one build):
 //   net_rtc_datachannel.cpp  libdatachannel (desktop, Android)
