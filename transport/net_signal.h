@@ -20,6 +20,11 @@
 // with an index the beacon gives; the host keeps one WebRTC peer per index.
 // Its blobs are sealed with the link's signal key (from the token).
 //
+// Public rooms (the beacon's PROTOCOL.md): a second guest room beside the
+// link's, which the beacon lists. The host opens and refreshes it with PUBLISH
+// (its owner key and the room info) instead of a JOIN; from then on it is a
+// guest room like the other. One host has at most one of each.
+//
 // Polled from the owner's loop with the NetSession whose WebRTC peers it
 // starts (NetAccess for the host, NetClient for the client). Nothing
 // allocates while polling (the rooms only when the paired devices change).
@@ -46,6 +51,14 @@ constexpr size_t NET_SIGNAL_OVERHEAD = 24 + 16;      // nonce + MAC on every blo
 // peer that hasn't come up yet instead of taking one more (one waiting WebRTC
 // peer per room, or per guest).
 constexpr uint32_t NET_SIGNAL_SEEN_OFFERS = 256;
+// PUBLISHes at least this far apart: the server takes 30 a minute per socket
+// (24 this way, whatever changes in the room).
+constexpr double NET_SIGNAL_PUBLISH_GAP_SECONDS = 2.5;
+// A server from before public rooms closes the socket at a PUBLISH, and every
+// other room goes with it. After this many sockets that closed with a PUBLISH
+// unanswered, the next one waits this long.
+constexpr uint32_t NET_SIGNAL_PUBLISH_TRIES = 2;
+constexpr double NET_SIGNAL_PUBLISH_WAIT_SECONDS = 120.0;
 
 // The default signaling URL for a beacon name ("beacon.get-piccolo.app" ->
 // "wss://beacon.get-piccolo.app/signal"); a text with "://" is taken as it is.
@@ -59,10 +72,35 @@ struct NetSignalRoom
     uint8_t  key[NET_SIGNAL_KEY_SIZE] = {};
     uint32_t peer = NET_NO_PEER;   // the WebRTC peer this room's signals belong to
     bool     joined = false;       // the beacon answered our JOIN (JOINED) on the socket open now
-    bool     guest = false;        // a guest link's room
+    bool     guest = false;        // a guest link's room (the private link's or the public room's)
+    bool     listed = false;       // that guest room is the public one: PUBLISH opens it, not JOIN
     // Host, guest room: the WebRTC peer of each guest index.
     uint32_t guest_peers[BEACON_SIGNALING_MAX_GUESTS] = {NET_NO_PEER, NET_NO_PEER, NET_NO_PEER, NET_NO_PEER,
                                                          NET_NO_PEER, NET_NO_PEER, NET_NO_PEER, NET_NO_PEER};
+};
+
+// The host's public room on the beacon's list.
+enum class NetSignalPublicStatus
+{
+    off,           // no public room, or no signaling to publish it with
+    waiting,       // no answer from the beacon yet (or the socket is being opened again)
+    listed,        // on the list, as `name`
+    refused,       // the beacon doesn't list it: `refusal` (asked again every NET_SIGNAL_JOIN_SECONDS)
+    unsupported,   // the beacon seems to be from before public rooms (tried again now and then)
+};
+
+// What PUBLISH says and what the beacon answered.
+struct NetSignalPublic
+{
+    uint8_t  owner_key[BEACON_OWNER_KEY_SIZE] = {};
+    uint8_t  info[BEACON_ROOM_INFO_SIZE] = {};
+    bool     wanted = false;         // a PUBLISH is due (sent once the gap allows)
+    double   next = 0.0;             // no PUBLISH before this
+    bool     unanswered = false;     // the last PUBLISH on this socket got no answer yet
+    uint32_t dropped = 0;            // sockets in a row that closed like that
+    char     name[BEACON_ROOM_MAX_NAME + 1] = {};   // the last one it gave the room ("Lively Lynx")
+    bool     refused = false;        // its last answer was REFUSED (a room listed before stays listed)
+    BeaconRefusal refusal = BeaconRefusal::PUBLIC_FULL;
 };
 
 enum class NetSignalRole
@@ -100,6 +138,7 @@ struct NetSignal
     double        retry_at = 0.0;
     bool          failed_once = false; // the last socket closed without ever opening
     std::vector<NetSignalRoom> rooms;
+    NetSignalPublic listing;           // the host's public room (the room marked `listed`)
     NetSignalFailure failure = NetSignalFailure::none;
     uint8_t       out[BEACON_SIGNALING_MAX_SIZE] = {};
     uint8_t       plain[BEACON_SIGNALING_MAX_BLOB] = {};
@@ -119,6 +158,15 @@ void net_signal_host_set_rooms(NetSignal* signal, const NetKeypair* own, const u
 // The host's guest link room (`room` nullptr: none). Kept by
 // net_signal_host_set_rooms; a new one replaces the old (its guests' peers go).
 void net_signal_host_set_guest_room(NetSignal* signal, const BeaconId* room, const uint8_t* key);
+// The host's public room, beside the other (`room` nullptr: none, the beacon
+// takes it off the list at once). `owner_key` and `info` (BEACON_ROOM_INFO_SIZE
+// bytes, beacon_room_info_encode) go in its PUBLISHes. Kept and replaced as
+// the guest link's room is.
+void net_signal_host_set_public_room(NetSignal* signal, const BeaconId* room, const uint8_t* key,
+                                     const uint8_t* owner_key, const uint8_t* info);
+// What the public room shows now: published at the next update when it
+// changed (NET_SIGNAL_PUBLISH_GAP_SECONDS apart), nothing when it's the same.
+void net_signal_host_set_public_info(NetSignal* signal, const uint8_t* info);
 // The client: meets the host whose key is `host_key`. False if the keys
 // can't be used or there's no WebRTC in this build.
 bool net_signal_client_start(NetSignal* signal, const char* url, const NetKeypair* own, const uint8_t* host_key,
@@ -147,10 +195,12 @@ void net_signal_peer_gone(NetSignal* signal, uint32_t peer);
 NetSignalStatus net_signal_status(const NetSignal* signal, double now);
 // Open, and the beacon has answered the JOIN of every room (a room added
 // a moment ago may not be there yet: a client arriving before it would be
-// told its host is offline).
+// told its host is offline). Not the public room: it may be refused, and the
+// others work all the same (net_signal_public_status).
 bool net_signal_rooms_joined(const NetSignal* signal);
 // Host: the beacon has answered the JOIN of the guest link's room on the
 // socket open now (a card can be uploaded for it from then on).
 bool net_signal_guest_room_joined(const NetSignal* signal);
+NetSignalPublicStatus net_signal_public_status(const NetSignal* signal);
 // The client's WebRTC peer, once it offered (NET_NO_PEER before).
 uint32_t net_signal_client_peer(const NetSignal* signal);
