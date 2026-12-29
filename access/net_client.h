@@ -79,7 +79,9 @@ enum class NetClientRefusal
     guest_netplay_app,     // guest: it's a netplay room, and those take piccolo only
     guest_netplay_core,    // guest: a netplay room, and our game runs another core (or version) than the host's
     guest_netplay_build,   // guest: a netplay room, our game runs another build of the host's core
-    guest_refused,         // guest: a LAN ask (net_client_ask_room) the host refused, or let wait too long
+    guest_refused,         // guest: a LAN ask (net_client_ask_room) or a public room's guest the host refused,
+                           // or let wait too long
+    guest_other_host,      // guest: a public room, and the device that answered isn't the listed host
 };
 
 // A stable key per refusal ("net_refused_not_paired"; "" for none): the key
@@ -213,6 +215,8 @@ struct NetClient
     // Guest links.
     bool           guest = false;        // this connection is a guest link's
     NetGuestLink   guest_link;
+    bool           has_host_check = false;   // a public room's guest (net_client_join_public)
+    uint8_t        host_check[NET_GUEST_HOST_CHECK_SIZE] = {};
     NetKeypair     guest_identity;       // throwaway, made at the first guest join of this run
     bool           has_guest_identity = false;
     NetKeypair     home_identity;        // ours, put back when the guest connection ends
@@ -241,6 +245,8 @@ struct NetClient
     bool           named_gone = false;   // connect: that host was forgotten meanwhile
     char           named_code[NET_PAIR_CODE_DIGITS + 1] = {};
     NetGuestLink   named_guest;
+    bool           named_has_check = false;
+    uint8_t        named_check[NET_GUEST_HOST_CHECK_SIZE] = {};
     // How this connection reached the host, for its record (net_trust.h:
     // address, beacon): net_client_connect's address, or a *_named call's beacon.
     NetAddress     direct_address;
@@ -317,6 +323,16 @@ bool net_client_pair_beacon(NetClient* client, const NetAddress* servers, uint32
 // net_client_connect_beacon. `ready` (guest) or `refused` follows.
 bool net_client_join_guest(NetClient* client, const NetGuestLink* link, const NetAddress* servers, uint32_t count);
 
+// Joins a public room (net_public_list.h): as net_client_join_guest, but its
+// token proves nothing, so the device met must be the one of `host_check`
+// (net_guest_host_check; the list says it). Another one answering over UDP
+// (anybody can register the room's meeting id) is hung up on and the join
+// goes on through WebRTC; there it is `refused` guest_other_host. The host
+// asks its user about every guest of a public room: `ready` may take
+// NET_ACCESS_ASK_SECONDS, or `refused` guest_refused comes.
+bool net_client_join_public(NetClient* client, const NetGuestLink* link, const uint8_t* host_check,
+                            const NetAddress* servers, uint32_t count);
+
 // Asks to join the netplay room a ROOM reply named (net_room_list.h): a
 // direct connection to `address` (where its host listens) as a guest, with
 // our throwaway key; the host's key must start with `key_id` (else `refused`
@@ -325,7 +341,7 @@ bool net_client_join_guest(NetClient* client, const NetGuestLink* link, const Ne
 // client isn't idle.
 bool net_client_ask_room(NetClient* client, NetAddress address, const uint8_t* key_id);
 
-// The same three by the beacon's name ("name" or "name:port", the frontend's
+// The beacon's calls above by the beacon's name ("name" or "name:port", the frontend's
 // setting or the one a host was paired through), looked up on the client's
 // own thread so the caller never waits for DNS (both apps had their own lookup
 // thread). The signaling is set from the name too (net_client_set_signal with
@@ -338,6 +354,8 @@ bool net_client_ask_room(NetClient* client, NetAddress address, const uint8_t* k
 bool net_client_connect_beacon_named(NetClient* client, const char* beacon, uint32_t device);
 bool net_client_pair_beacon_named(NetClient* client, const char* beacon, const char* code);
 bool net_client_join_guest_named(NetClient* client, const char* beacon, const NetGuestLink* link);
+bool net_client_join_public_named(NetClient* client, const char* beacon, const NetGuestLink* link,
+                                  const uint8_t* host_check);
 
 // Asks the beacon which of our paired hosts are registered now (online
 // across the internet): `online` follows as the answers come in (polled with

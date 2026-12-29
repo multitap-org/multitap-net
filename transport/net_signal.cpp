@@ -86,6 +86,11 @@ static void join_all(NetSignal* signal)
 {
     for (size_t i = 0; i < signal->rooms.size(); i++)
     {
+        if (signal->rooms[i].listed)
+        {
+            signal->listing.wanted = true;   // the public room: PUBLISH instead (publish_step)
+            continue;
+        }
         BeaconSignalingMessage join;
         join.type = BeaconSignalingType::JOIN;
         join.room = signal->rooms[i].room;
@@ -114,6 +119,84 @@ static NetSignalRoom* room_of(NetSignal* signal, const BeaconId* id)
     return nullptr;
 }
 
+// The host's public room, or nullptr.
+static const NetSignalRoom* listed_room(const NetSignal* signal)
+{
+    for (size_t i = 0; i < signal->rooms.size(); i++)
+    {
+        if (signal->rooms[i].listed)
+        {
+            return &signal->rooms[i];
+        }
+    }
+    return nullptr;
+}
+
+// The PUBLISH that is due, if any.
+static void publish_step(NetSignal* signal, double now)
+{
+    NetSignalPublic* listing = &signal->listing;
+    const NetSignalRoom* room = listed_room(signal);
+    if (room == nullptr || !signal->open || !listing->wanted || now < listing->next)
+    {
+        return;
+    }
+    BeaconSignalingMessage publish;
+    publish.type = BeaconSignalingType::PUBLISH;
+    publish.room = room->room;
+    publish.owner_key = listing->owner_key;
+    publish.room_info = listing->info;
+    listing->wanted = false;
+    listing->next = now + NET_SIGNAL_PUBLISH_GAP_SECONDS;
+    if (send_message(signal, &publish))
+    {
+        listing->unanswered = true;
+    }
+}
+
+// A socket opened: its PUBLISHes are counted from zero there, unless the last
+// ones closed theirs (NET_SIGNAL_PUBLISH_TRIES).
+static void publish_socket_opened(NetSignal* signal)
+{
+    if (signal->listing.dropped < NET_SIGNAL_PUBLISH_TRIES)
+    {
+        signal->listing.next = 0.0;
+    }
+}
+
+static void publish_socket_closed(NetSignal* signal, double now)
+{
+    NetSignalPublic* listing = &signal->listing;
+    if (!listing->unanswered)
+    {
+        return;
+    }
+    listing->unanswered = false;
+    listing->dropped++;
+    if (listing->dropped >= NET_SIGNAL_PUBLISH_TRIES)
+    {
+        host_log(LogLevel::warning, "Network: the beacon closes at the public room (one from before them?): waiting");
+        listing->next = now + NET_SIGNAL_PUBLISH_WAIT_SECONDS;
+    }
+}
+
+// The beacon answered a PUBLISH, with the room's name or a refusal.
+static void publish_answered(NetSignal* signal, const BeaconSignalingMessage* message)
+{
+    NetSignalPublic* listing = &signal->listing;
+    listing->unanswered = false;
+    listing->dropped = 0;
+    listing->refused = message->type == BeaconSignalingType::REFUSED;
+    if (listing->refused)
+    {
+        listing->refusal = message->reason;
+    }
+    else
+    {
+        std::memcpy(listing->name, message->name, sizeof(listing->name));
+    }
+}
+
 // --- host rooms -------------------------------------------------------------
 
 void net_signal_host_start(NetSignal* signal, const char* url)
@@ -127,6 +210,13 @@ void net_signal_host_start(NetSignal* signal, const char* url)
     signal->url = url != nullptr ? url : "";
     signal->retry_at = 0.0;
     signal->failed_once = false;
+    // What the last beacon said of the public room, or did at its PUBLISHes.
+    signal->listing.next = 0.0;
+    signal->listing.unanswered = false;
+    signal->listing.dropped = 0;
+    signal->listing.refused = false;
+    signal->listing.name[0] = '\0';
+    net_ping_host_clear(&signal->pings);
 }
 
 static void keep_peer(const NetSignal* signal, NetSignalRoom* room)
@@ -142,14 +232,16 @@ static void keep_peer(const NetSignal* signal, NetSignalRoom* room)
     }
 }
 
-void net_signal_host_set_guest_room(NetSignal* signal, const BeaconId* room, const uint8_t* key)
+// One of the two guest rooms: the link's, or the public one (`listed`). The
+// other one stays as it is.
+static void set_guest_room(NetSignal* signal, bool listed, const BeaconId* room, const uint8_t* key)
 {
     // The old guest room is left on the beacon at once (its card goes with it,
     // and guests of an old link find nobody there).
     for (size_t j = 0; j < signal->rooms.size(); j++)
     {
         bool same = room != nullptr && beacon_id_equal(&signal->rooms[j].room, room);
-        if (signal->rooms[j].guest && !same && signal->open)
+        if (signal->rooms[j].guest && signal->rooms[j].listed == listed && !same && signal->open)
         {
             BeaconSignalingMessage leave;
             leave.type = BeaconSignalingType::LEAVE;
@@ -163,13 +255,14 @@ void net_signal_host_set_guest_room(NetSignal* signal, const BeaconId* room, con
         NetSignalRoom guest;
         guest.room = *room;
         guest.guest = true;
+        guest.listed = listed;
         std::memcpy(guest.key, key, NET_SIGNAL_KEY_SIZE);
         keep_peer(signal, &guest);
         rooms.push_back(guest);
     }
     for (size_t j = 0; j < signal->rooms.size(); j++)
     {
-        if (signal->rooms[j].guest)
+        if (signal->rooms[j].guest && signal->rooms[j].listed == listed)
         {
             crypto_wipe(signal->rooms[j].key, sizeof(signal->rooms[j].key));
         }
@@ -182,6 +275,52 @@ void net_signal_host_set_guest_room(NetSignal* signal, const BeaconId* room, con
     signal->next_join = 0.0;   // the new room joins at the next update
 }
 
+void net_signal_host_set_guest_room(NetSignal* signal, const BeaconId* room, const uint8_t* key)
+{
+    set_guest_room(signal, false, room, key);
+}
+
+static void listing_forget(NetSignal* signal)
+{
+    crypto_wipe(signal->listing.owner_key, sizeof(signal->listing.owner_key));
+    signal->listing = {};
+    net_ping_host_clear(&signal->pings);   // pings are for that room only
+}
+
+void net_signal_host_set_public_room(NetSignal* signal, const BeaconId* room, const uint8_t* key,
+                                     const uint8_t* owner_key, const uint8_t* info)
+{
+    const NetSignalRoom* before = listed_room(signal);
+    bool same = room != nullptr && before != nullptr && beacon_id_equal(&before->room, room);
+    if (!same)
+    {
+        // The gap is the socket's, not the room's.
+        double next = signal->listing.next;
+        listing_forget(signal);
+        signal->listing.next = next;
+    }
+    if (room != nullptr)
+    {
+        std::memcpy(signal->listing.owner_key, owner_key, sizeof(signal->listing.owner_key));
+        net_signal_host_set_public_info(signal, info);
+    }
+    set_guest_room(signal, true, room, key);
+}
+
+void net_signal_host_answer_pings(NetSignal* signal, const char* stun)
+{
+    net_ping_host_start(&signal->pings, stun);
+}
+
+void net_signal_host_set_public_info(NetSignal* signal, const uint8_t* info)
+{
+    if (std::memcmp(signal->listing.info, info, sizeof(signal->listing.info)) != 0)
+    {
+        std::memcpy(signal->listing.info, info, sizeof(signal->listing.info));
+        signal->listing.wanted = true;
+    }
+}
+
 void net_signal_host_set_rooms(NetSignal* signal, const NetKeypair* own, const uint8_t (*device_keys)[NET_KEY_SIZE],
                                uint32_t count, const char* pair_slot)
 {
@@ -190,7 +329,7 @@ void net_signal_host_set_rooms(NetSignal* signal, const NetKeypair* own, const u
     {
         if (signal->rooms[j].guest)
         {
-            rooms.push_back(signal->rooms[j]);   // the guest link's room stays (net_signal_host_set_guest_room)
+            rooms.push_back(signal->rooms[j]);   // the guest rooms stay (set_guest_room)
         }
     }
     if (pair_slot != nullptr)
@@ -229,7 +368,12 @@ void net_signal_stop(NetSignal* signal)
 {
     close_socket(signal);
     signal->url.clear();
+    for (size_t j = 0; j < signal->rooms.size(); j++)
+    {
+        crypto_wipe(signal->rooms[j].key, sizeof(signal->rooms[j].key));
+    }
     signal->rooms.clear();
+    listing_forget(signal);
     signal->failure = NetSignalFailure::none;
     signal->patient = false;
 }
@@ -336,6 +480,21 @@ void net_signal_outgoing(NetSignal* signal, uint32_t peer, const uint8_t* blob, 
             }
         }
     }
+}
+
+bool net_signal_host_pairing_peer(const NetSignal* signal, const char* slot, uint32_t peer)
+{
+    BeaconId id;
+    net_beacon_pair_id(slot, &id);
+    for (size_t i = 0; i < signal->rooms.size(); i++)
+    {
+        const NetSignalRoom* room = &signal->rooms[i];
+        if (!room->guest && room->peer == peer && beacon_id_equal(&room->room, &id))
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 void net_signal_peer_gone(NetSignal* signal, uint32_t peer)
@@ -533,31 +692,88 @@ void net_signal_receive(NetSignal* signal, NetSession* session, const uint8_t* d
             on_guest_signal(signal, session, room, message.guest, message.blob, message.blob_size);
         }
         break;
+    case BeaconSignalingType::PING_SIGNAL:
+        if (!client && room->listed)
+        {
+            net_ping_host_signal(&signal->pings, message.ping, message.blob, message.blob_size);
+        }
+        break;
     case BeaconSignalingType::GUEST_LEFT:
         // The guest's socket to the beacon went: its peer, if it got through,
         // lives on (the connection is direct); its index can be taken again.
+        // From the public room anybody comes: there, one that goes before it
+        // got through gives its place back at once, or a few strangers coming
+        // and going would hold every place of the transport.
         if (!client && room->guest && message.guest < BEACON_SIGNALING_MAX_GUESTS)
         {
+            if (room->listed)
+            {
+                replace_waiting_peer(session, room->guest_peers[message.guest]);
+            }
             room->guest_peers[message.guest] = NET_NO_PEER;
         }
         break;
     case BeaconSignalingType::REFUSED:
         host_log(LogLevel::warning, "Network: the beacon refused a signaling room (reason %u)",
                  static_cast<unsigned>(message.reason));
+        if (room->listed)
+        {
+            publish_answered(signal, &message);   // (a room listed before stays: `joined` doesn't change)
+        }
         if (client && net_signal_client_peer(signal) == NET_NO_PEER && signal->failure == NetSignalFailure::none)
         {
             signal->failure = NetSignalFailure::refused;
         }
         break;
-    case BeaconSignalingType::GUEST_JOINED:
+    case BeaconSignalingType::PUBLISHED:
+        if (room->listed)
+        {
+            room->joined = true;
+            publish_answered(signal, &message);
+        }
+        break;
     case BeaconSignalingType::LEFT:
+        if (room->listed)
+        {
+            // The beacon ended the public room (nothing published in time, a
+            // device that slept): opened again.
+            room->joined = false;
+            signal->listing.wanted = true;
+        }
+        break;
+    case BeaconSignalingType::GUEST_JOINED:
     case BeaconSignalingType::JOIN:
     case BeaconSignalingType::LEAVE:
+    case BeaconSignalingType::PUBLISH:
         break;
     }
 }
 
 // --- update and status ------------------------------------------------------
+
+// Echoes the pings of the public room's visitors and sends them our side of
+// the connection. Not sealed: the room's token is on the list anyway.
+static void pings_step(NetSignal* signal, double now)
+{
+    uint32_t place = 0;
+    const uint8_t* blob = nullptr;
+    size_t size = 0;
+    while (net_ping_host_poll(&signal->pings, now, &place, &blob, &size))
+    {
+        const NetSignalRoom* room = listed_room(signal);
+        if (room == nullptr || !signal->open)
+        {
+            continue;
+        }
+        BeaconSignalingMessage message;
+        message.type = BeaconSignalingType::PING_SIGNAL;
+        message.room = room->room;
+        message.ping = static_cast<uint8_t>(place);
+        message.blob = blob;
+        message.blob_size = static_cast<uint32_t>(size);
+        send_message(signal, &message);
+    }
+}
 
 void net_signal_update(NetSignal* signal, NetSession* session, double now)
 {
@@ -565,6 +781,7 @@ void net_signal_update(NetSignal* signal, NetSession* session, double now)
     {
         return;
     }
+    pings_step(signal, now);
     // The host keeps a socket open, opening a new one after a failure.
     if (signal->socket == nullptr)
     {
@@ -594,6 +811,7 @@ void net_signal_update(NetSignal* signal, NetSession* session, double now)
         {
             signal->open = true;
             signal->failed_once = false;
+            publish_socket_opened(signal);
             join_all(signal);
             signal->next_join = now + NET_SIGNAL_JOIN_SECONDS;
         }
@@ -605,6 +823,7 @@ void net_signal_update(NetSignal* signal, NetSession* session, double now)
         {
             bool was_open = signal->open;
             close_socket(signal);
+            publish_socket_closed(signal, now);
             signal->failed_once = !was_open;
             signal->retry_at = now + NET_SIGNAL_RETRY_SECONDS;
             if (signal->role == NetSignalRole::client && net_signal_client_peer(signal) == NET_NO_PEER &&
@@ -620,6 +839,7 @@ void net_signal_update(NetSignal* signal, NetSession* session, double now)
         join_all(signal);
         signal->next_join = now + NET_SIGNAL_JOIN_SECONDS;
     }
+    publish_step(signal, now);
     if (signal->role == NetSignalRole::client && !signal->joined && signal->failure == NetSignalFailure::none &&
         now - signal->started > NET_SIGNAL_CLIENT_SECONDS)
     {
@@ -649,7 +869,7 @@ bool net_signal_rooms_joined(const NetSignal* signal)
     }
     for (size_t i = 0; i < signal->rooms.size(); i++)
     {
-        if (!signal->rooms[i].joined)
+        if (!signal->rooms[i].joined && !signal->rooms[i].listed)
         {
             return false;
         }
@@ -665,10 +885,28 @@ bool net_signal_guest_room_joined(const NetSignal* signal)
     }
     for (size_t i = 0; i < signal->rooms.size(); i++)
     {
-        if (signal->rooms[i].guest)
+        if (signal->rooms[i].guest && !signal->rooms[i].listed)
         {
             return signal->rooms[i].joined;
         }
     }
     return false;
+}
+
+NetSignalPublicStatus net_signal_public_status(const NetSignal* signal)
+{
+    const NetSignalRoom* room = listed_room(signal);
+    if (room == nullptr || signal->url.empty())
+    {
+        return NetSignalPublicStatus::off;
+    }
+    if (room->joined)
+    {
+        return NetSignalPublicStatus::listed;
+    }
+    if (signal->listing.dropped >= NET_SIGNAL_PUBLISH_TRIES)
+    {
+        return NetSignalPublicStatus::unsupported;
+    }
+    return signal->listing.refused ? NetSignalPublicStatus::refused : NetSignalPublicStatus::waiting;
 }

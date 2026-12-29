@@ -54,17 +54,6 @@ static void peer_fail(NetSession* session, uint32_t index, const char* why)
     net_host_disconnect(&session->host, index);
 }
 
-static bool is_loopback(const NetAddress* address)
-{
-    static const uint8_t V4_MAPPED[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
-    static const uint8_t V6_LOOPBACK[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
-    if (std::memcmp(address->ip, V4_MAPPED, sizeof(V4_MAPPED)) == 0)
-    {
-        return address->ip[12] == 127;
-    }
-    return std::memcmp(address->ip, V6_LOOPBACK, sizeof(V6_LOOPBACK)) == 0;
-}
-
 static bool is_unset(const NetAddress* address)
 {
     static const uint8_t ZERO[16] = {};
@@ -114,7 +103,7 @@ static bool count_attempt(NetSession* session, const NetAddress* address, double
 static bool within_address_limits(NetSession* session, uint32_t index, const NetAddress* address, double now,
                                   const char** why)
 {
-    if (is_unset(address) || (is_loopback(address) && !session->limit_loopback))
+    if (is_unset(address) || (net_address_is_loopback(*address) && !session->limit_loopback))
     {
         return true;
     }

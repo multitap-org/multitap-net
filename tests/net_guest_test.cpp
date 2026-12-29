@@ -10,6 +10,7 @@
 
 #include "net_access.h"
 #include "net_guest.h"
+#include "net_public_list.h"
 #include "test_check.h"
 
 static std::string hex(const uint8_t* data, size_t size)
@@ -47,6 +48,159 @@ static void test_derivations()
     check(std::strcmp(a.token, b.token) != 0 && std::strcmp(a.room, b.room) != 0, "two links differ");
     NetGuestLink again;
     check(net_guest_link_from_token(a.token, &again) && std::strcmp(again.room, a.room) == 0, "a link's token gives its room");
+}
+
+// A public room's link and its host check (the beacon's PROTOCOL.md, "Public
+// rooms"; vectors as above, the same as deps/beacon tests/http_test.cpp's).
+static void test_public_link()
+{
+    uint8_t owner[NET_GUEST_OWNER_KEY_SIZE];
+    uint8_t host_key[NET_KEY_SIZE];
+    for (size_t i = 0; i < sizeof(owner); i++)
+    {
+        owner[i] = static_cast<uint8_t>(i);
+        host_key[i] = static_cast<uint8_t>(i + 32);
+    }
+    NetGuestLink link;
+    net_guest_public_link_from_owner(owner, &link);
+    check(std::strcmp(link.token, "ahi72vccru7tqnl2245as7u6h2") == 0, "a public link's token (vector)");
+    check(std::strcmp(link.room, "sofljfzk2jd3q") == 0, "its room (vector)");
+    check(hex(link.meeting.bytes, 16) == "9b307e22c7c454c6cb0979d377152aeb", "its meeting id (vector)");
+    NetGuestLink same;
+    check(net_guest_link_from_token(link.token, &same) && std::memcmp(&same, &link, sizeof(link)) == 0,
+          "from the token on it's a guest link like any other");
+
+    uint8_t host[NET_GUEST_HOST_CHECK_SIZE];
+    net_guest_host_check(&link.meeting, host_key, host);
+    check(hex(host, sizeof(host)) == "05cf4c42cb5123113054b15f4e3efa80613be4d72d15fbb78a227950ddc73470",
+          "host check (vector)");
+    uint8_t other[NET_GUEST_HOST_CHECK_SIZE];
+    BeaconId meeting = link.meeting;
+    meeting.bytes[15] ^= 1;
+    net_guest_host_check(&meeting, host_key, other);
+    check(std::memcmp(host, other, sizeof(host)) != 0, "another room's host check isn't this one's");
+    host_key[0] ^= 1;
+    net_guest_host_check(&link.meeting, host_key, other);
+    check(std::memcmp(host, other, sizeof(host)) != 0, "another device's neither");
+
+    uint8_t owner_a[NET_GUEST_OWNER_KEY_SIZE];
+    uint8_t owner_b[NET_GUEST_OWNER_KEY_SIZE];
+    NetGuestLink a;
+    NetGuestLink b;
+    check(net_guest_public_link_make(owner_a, &a) && net_guest_public_link_make(owner_b, &b), "new public links");
+    check(std::memcmp(owner_a, owner_b, sizeof(owner_a)) != 0 && std::strcmp(a.token, b.token) != 0, "they differ");
+    net_guest_public_link_from_owner(owner_a, &same);
+    check(std::strcmp(same.token, a.token) == 0, "the owner key gives its link again");
+}
+
+// A listed room as a beacon would say it: its link from `owner_byte`.
+static BeaconRoomRecord public_record(uint8_t owner_byte, const char* name)
+{
+    uint8_t owner[NET_GUEST_OWNER_KEY_SIZE];
+    std::memset(owner, owner_byte, sizeof(owner));
+    NetGuestLink link;
+    net_guest_public_link_from_owner(owner, &link);
+    BeaconRoomRecord record;
+    std::memcpy(record.room, link.room, sizeof(record.room));
+    std::memcpy(record.token, link.token, sizeof(record.token));
+    record.meeting = link.meeting;
+    std::snprintf(record.name, sizeof(record.name), "%s", name);
+    record.info.player_seats = 2;
+    std::snprintf(record.info.title, sizeof(record.info.title), "%s", "Lotus Racer");
+    std::snprintf(record.info.core_name, sizeof(record.info.core_name), "%s", "lotus");
+    return record;
+}
+
+// The answer to GET /netplay/rooms with these records, each `record_size` bytes.
+static std::vector<uint8_t> public_answer(const BeaconRoomRecord* records, uint32_t count, uint32_t record_size)
+{
+    std::vector<uint8_t> bytes(BEACON_ROOM_LIST_HEAD_SIZE + static_cast<size_t>(count) * record_size, 0xee);
+    beacon_room_list_encode_head(count, bytes.data());
+    bytes[6] = static_cast<uint8_t>(record_size);
+    bytes[7] = static_cast<uint8_t>(record_size >> 8);
+    for (uint32_t i = 0; i < count; i++)
+    {
+        check(beacon_room_list_encode_record(&records[i], &bytes[BEACON_ROOM_LIST_HEAD_SIZE + static_cast<size_t>(i) * record_size]),
+              "list: a record");
+    }
+    return bytes;
+}
+
+static void test_public_list()
+{
+    check(net_public_list_url("beacon.get-piccolo.app") == "https://beacon.get-piccolo.app/netplay/rooms" &&
+              net_public_list_url("beacon.example.org:55430") == "https://beacon.example.org/netplay/rooms" &&
+              net_public_list_url("ws://127.0.0.1:8080/signal") == "http://127.0.0.1:8080/netplay/rooms",
+          "list: where a beacon has it");
+
+    NetPublicList* list = new NetPublicList();
+    BeaconRoomRecord records[4] = {public_record(1, "Merry Moth"), public_record(2, "Lively Lynx"),
+                                   public_record(3, "Amber Ant"), public_record(4, "Zesty Zebra")};
+    std::vector<uint8_t> answer = public_answer(records, 4, BEACON_ROOM_RECORD_SIZE);
+    check(net_public_list_refresh(list, answer.data(), answer.size()) && list->count == 4 && list->loaded && !list->failed,
+          "list: four rooms");
+    check(std::strcmp(list->rooms[0].name, "Amber Ant") == 0 && std::strcmp(list->rooms[1].name, "Lively Lynx") == 0 &&
+              std::strcmp(list->rooms[2].name, "Merry Moth") == 0 && std::strcmp(list->rooms[3].name, "Zesty Zebra") == 0,
+          "list: by name");
+    // Another order, one gone, and a later beacon's longer records: the same places.
+    BeaconRoomRecord fewer[3] = {records[3], records[0], records[2]};
+    answer = public_answer(fewer, 3, BEACON_ROOM_RECORD_SIZE + 8);
+    check(net_public_list_refresh(list, answer.data(), answer.size()) && list->count == 3 &&
+              std::strcmp(list->rooms[0].name, "Amber Ant") == 0 && std::strcmp(list->rooms[1].name, "Merry Moth") == 0 &&
+              std::strcmp(list->rooms[2].name, "Zesty Zebra") == 0,
+          "list: the order doesn't depend on the answer's");
+    check(net_public_list_find(list, &records[0].meeting) == &list->rooms[1] &&
+              net_public_list_find(list, &records[1].meeting) == nullptr,
+          "list: a room found again by its meeting id, one that closed isn't");
+
+    // Broken answers: the rooms stay.
+    uint32_t revision = list->revision;
+    check(!net_public_list_refresh(list, nullptr, 0) && list->failed && list->count == 3, "list: a request that failed");
+    bool all_refused = true;
+    for (size_t size = 0; size < answer.size(); size++)
+    {
+        all_refused = all_refused && !net_public_list_refresh(list, answer.data(), size);
+    }
+    check(all_refused, "list: an answer cut anywhere");
+    answer[9] ^= 0xff;
+    check(!net_public_list_refresh(list, answer.data(), answer.size()), "list: a count that isn't true");
+    const char page[] = "<html>502 Bad Gateway</html>";
+    check(!net_public_list_refresh(list, reinterpret_cast<const uint8_t*>(page), sizeof(page)), "list: a page instead");
+    check(list->count == 3 && list->revision == revision && std::strcmp(list->rooms[0].name, "Amber Ant") == 0,
+          "list: the rooms survive all of it");
+
+    // Bad records are skipped, the others stay: a token of another room, a
+    // name with an address, a room twice.
+    BeaconRoomRecord mixed[4] = {records[0], records[1], records[2], records[2]};
+    std::memcpy(mixed[0].token, records[3].token, sizeof(mixed[0].token));
+    std::snprintf(mixed[1].name, sizeof(mixed[1].name), "%s", "www.example.com");
+    answer = public_answer(mixed, 4, BEACON_ROOM_RECORD_SIZE);
+    check(net_public_list_refresh(list, answer.data(), answer.size()) && list->count == 1 && !list->failed &&
+              std::strcmp(list->rooms[0].name, "Amber Ant") == 0,
+          "list: bad records skipped");
+
+    // More rooms than it holds, and none.
+    std::vector<BeaconRoomRecord> many;
+    for (uint32_t i = 0; i < NET_PUBLIC_LIST_MAX + 6; i++)
+    {
+        many.push_back(public_record(static_cast<uint8_t>(i + 10), "Busy Bee"));
+    }
+    answer = public_answer(many.data(), static_cast<uint32_t>(many.size()), BEACON_ROOM_RECORD_SIZE);
+    check(net_public_list_refresh(list, answer.data(), answer.size()) && list->count == NET_PUBLIC_LIST_MAX,
+          "list: no more than it holds");
+    answer = public_answer(nullptr, 0, BEACON_ROOM_RECORD_SIZE);
+    check(net_public_list_refresh(list, answer.data(), answer.size()) && list->count == 0 && list->loaded,
+          "list: a list with no rooms empties it");
+
+    // This device's own room isn't listed.
+    uint8_t own_key[NET_KEY_SIZE] = {7, 7, 7};
+    net_public_list_set_own_key(list, own_key);
+    net_guest_host_check(&records[0].meeting, own_key, records[0].info.host_check);
+    answer = public_answer(records, 2, BEACON_ROOM_RECORD_SIZE);
+    check(net_public_list_refresh(list, answer.data(), answer.size()) && list->count == 1 &&
+              std::strcmp(list->rooms[0].name, "Lively Lynx") == 0,
+          "list: this device's own room isn't in it");
+    delete list;
 }
 
 static void test_links()
@@ -490,6 +644,8 @@ static void test_netplay_route()
 int main()
 {
     test_derivations();
+    test_public_link();
+    test_public_list();
     test_links();
     test_messages();
     test_titles();

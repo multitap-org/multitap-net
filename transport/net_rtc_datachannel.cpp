@@ -33,7 +33,9 @@
 #include "beacon_wire.h"
 #include "host_log.h"
 
-constexpr uint32_t QUEUE_SIZE = 64;
+constexpr uint32_t QUEUE_SIZE = 80;
+constexpr uint32_t QUEUE_KEPT = 16;   // of them, not for signals: a lost candidate is one path less, a lost close a peer that never goes
+constexpr int PING_MAX_MESSAGE = 1024;   // a ping's message is 8 bytes (net_ping.h)
 
 // libdatachannel's start and cleanup are the whole process's (see "Library
 // lifetime" above), so how many hold it is kept here, under one lock.
@@ -177,6 +179,7 @@ struct NetRtcPeer
 struct NetRtc
 {
     std::string stun;
+    bool        ping = false;          // net_rtc_create_ping: one channel per peer
     NetRtcPeer  peers[NET_RTC_MAX_PEERS];
     std::mutex  lock;                  // guards the queue
     QueuedEvent queue[QUEUE_SIZE];
@@ -191,8 +194,9 @@ static void push(NetRtcPeer* peer, Queued kind, const uint8_t* first, size_t fir
 {
     NetRtc* rtc = peer->owner;
     size_t second_size = second != nullptr ? std::strlen(second) : 0;
+    uint32_t room = kind == Queued::signal ? QUEUE_SIZE - QUEUE_KEPT : QUEUE_SIZE;
     rtc->lock.lock();
-    if (rtc->count == QUEUE_SIZE || first_size + second_size > NET_RTC_MAX_SIGNAL)
+    if (rtc->count >= room || first_size + second_size > NET_RTC_MAX_SIGNAL)
     {
         rtc->lock.unlock();
         return;
@@ -373,10 +377,11 @@ bool net_rtc_available()
     return true;
 }
 
-NetRtc* net_rtc_create(const char* stun)
+static NetRtc* create(const char* stun, bool ping)
 {
     library_hold();
     NetRtc* rtc = new NetRtc();
+    rtc->ping = ping;
     rtc->stun = stun != nullptr ? stun : "";
     rtc->receive.resize(NET_RTC_MAX_MESSAGE);
     for (uint32_t i = 0; i < NET_RTC_MAX_PEERS; i++)
@@ -389,6 +394,16 @@ NetRtc* net_rtc_create(const char* stun)
         }
     }
     return rtc;
+}
+
+NetRtc* net_rtc_create(const char* stun)
+{
+    return create(stun, false);
+}
+
+NetRtc* net_rtc_create_ping(const char* stun)
+{
+    return create(stun, true);
 }
 
 // Deleting a peer connection waits for its callbacks to finish, and none
@@ -463,7 +478,8 @@ static bool open_peer(NetRtc* rtc, bool answering, uint32_t* index)
         config.iceServersCount = 1;
     }
     config.disableAutoNegotiation = true;   // the offer / answer go out when we say
-    config.maxMessageSize = 256 * 1024;     // what browsers take; our largest is ~64 KiB
+    // What browsers take; our largest is ~64 KiB.
+    config.maxMessageSize = rtc->ping ? PING_MAX_MESSAGE : 256 * 1024;
     peer->pc = rtcCreatePeerConnection(&config);
     if (peer->pc < 0)
     {
@@ -477,6 +493,7 @@ static bool open_peer(NetRtc* rtc, bool answering, uint32_t* index)
     peer->open_reported = false;
     peer->channels_open = 0;
     peer->started = -1.0;
+    peer->told = rtc->ping;   // a ping isn't worth the line, and strangers decide how many there are
     rtcSetUserPointer(peer->pc, peer);
     rtcSetLocalDescriptionCallback(peer->pc, on_description);
     rtcSetLocalCandidateCallback(peer->pc, on_candidate);
@@ -491,6 +508,10 @@ static bool open_peer(NetRtc* rtc, bool answering, uint32_t* index)
         // control, files, link: reliable, ordered. input, stream: unordered,
         // never sent again (net_link drops anything older than what it already took).
         NetChannel channel = static_cast<NetChannel>(c);
+        if (rtc->ping && channel != NetChannel::input)
+        {
+            continue;
+        }
         bool reliable = net_channel_reliable(channel);
         init.reliability.unordered = !reliable;
         init.reliability.unreliable = !reliable;
@@ -619,7 +640,7 @@ bool net_rtc_poll(NetRtc* rtc, NetRtcEvent* event, double now)
             return true;
         case Queued::channel_open:
             peer->channels_open++;
-            if (peer->channels_open == NET_CHANNEL_COUNT && !peer->open_reported)
+            if (peer->channels_open == (rtc->ping ? 1u : NET_CHANNEL_COUNT) && !peer->open_reported)
             {
                 peer->open_reported = true;
                 event->type = NetRtcEventType::connected;

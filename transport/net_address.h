@@ -26,6 +26,13 @@ bool net_address_is_literal(const char* text);
 void net_address_to_text(NetAddress address, char* out, size_t capacity);
 // An IPv4 address (IPv4-mapped).
 bool net_address_is_ipv4(NetAddress address);
+// This device itself (127.0.0.0/8, ::1).
+bool net_address_is_loopback(NetAddress address);
+// Only a device on a network of ours can come from it: loopback, the private
+// ranges (10/8, 172.16/12, 192.168/16, fc00::/7) and link-local (169.254/16,
+// fe80::/10). Not 100.64/10: providers' NATs and VPNs use it, and other
+// customers or users are in there.
+bool net_address_is_local(NetAddress address);
 // Same ip, port and scope.
 bool net_address_equal(NetAddress a, NetAddress b);
 

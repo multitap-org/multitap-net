@@ -142,7 +142,9 @@ static bool named_start(NetClient* client, const NetAddress* servers, uint32_t c
         started = net_client_pair_beacon(client, servers, count, client->named_code);
         break;
     case NetClientNamedGoal::guest:
-        started = net_client_join_guest(client, &client->named_guest, servers, count);
+        started = client->named_has_check
+                      ? net_client_join_public(client, &client->named_guest, client->named_check, servers, count)
+                      : net_client_join_guest(client, &client->named_guest, servers, count);
         break;
     }
     crypto_wipe(client->named_code, sizeof(client->named_code));
@@ -226,7 +228,8 @@ bool net_client_pair_beacon_named(NetClient* client, const char* beacon, const c
     return named_begin(client, beacon);
 }
 
-bool net_client_join_guest_named(NetClient* client, const char* beacon, const NetGuestLink* link)
+// `host_check`: a public room's, nullptr for a link's guest.
+static bool join_named(NetClient* client, const char* beacon, const NetGuestLink* link, const uint8_t* host_check)
 {
     if (client->state != NetClientState::idle || beacon == nullptr || beacon[0] == '\0' || link == nullptr)
     {
@@ -234,7 +237,23 @@ bool net_client_join_guest_named(NetClient* client, const char* beacon, const Ne
     }
     client->named_goal = NetClientNamedGoal::guest;
     client->named_guest = *link;
+    client->named_has_check = host_check != nullptr;
+    if (host_check != nullptr)
+    {
+        std::memcpy(client->named_check, host_check, sizeof(client->named_check));
+    }
     return named_begin(client, beacon);
+}
+
+bool net_client_join_guest_named(NetClient* client, const char* beacon, const NetGuestLink* link)
+{
+    return join_named(client, beacon, link, nullptr);
+}
+
+bool net_client_join_public_named(NetClient* client, const char* beacon, const NetGuestLink* link,
+                                  const uint8_t* host_check)
+{
+    return host_check != nullptr && join_named(client, beacon, link, host_check);
 }
 
 // --- the meeting's steps ----------------------------------------------------

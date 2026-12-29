@@ -77,7 +77,7 @@ bool net_access_key_listed(const std::vector<uint8_t>* keys, const uint8_t* key)
 void net_access_beacon_refresh_ids(NetAccess* access)
 {
     std::vector<BeaconId> ids;
-    ids.reserve(access->paired.trust.devices.size() + 2);
+    ids.reserve(access->paired.trust.devices.size() + 3);
     for (size_t i = 0; i < access->paired.trust.devices.size(); i++)
     {
         BeaconId id;
@@ -96,6 +96,10 @@ void net_access_beacon_refresh_ids(NetAccess* access)
     if (access->guest_open)
     {
         ids.push_back(access->guest_link.meeting);   // the guest link's guests meet us there
+    }
+    if (access->public_open)
+    {
+        ids.push_back(access->public_link.meeting);
     }
     bool same = ids.size() == access->beacon.ids.size();
     for (size_t i = 0; same && i < ids.size(); i++)
@@ -141,6 +145,7 @@ bool net_access_set_signal(NetAccess* access, const char* url, const char* stun)
         return false;   // no WebRTC in this build
     }
     net_signal_host_start(&access->signal, url);
+    net_signal_host_answer_pings(&access->signal, stun);
     access->beacon.ids.clear();   // computed again: the rooms come with them
     net_access_beacon_refresh_ids(access);
     return true;
@@ -216,6 +221,7 @@ void net_access_destroy(NetAccess* access)
     }
     net_access_end_code(access);
     net_guest_link_wipe(&access->guest_link);
+    net_guest_link_wipe(&access->public_link);
     net_signal_stop(&access->signal);
     net_session_destroy(&access->session);
 }
@@ -230,12 +236,63 @@ static bool peer_waiting(const NetAccessPeer* peer)
                               peer->state == NetAccessPeerState::pairing);
 }
 
-static uint32_t waiting_count(const NetAccess* access)
+// A public room is open and this unpaired peer may have come from its list: it
+// learns nothing about this device and can't pair (net_access.h, "Public
+// rooms"). Asked again at each step: the room may open, or the code end, while
+// the peer waits.
+static bool peer_stranger(const NetAccess* access, const NetAccessPeer* peer)
 {
+    return access->public_open && peer->remote && !(access->showing && peer->code_meeting);
+}
+
+// Where a peer that was just secured came from.
+static void note_origin(NetAccess* access, uint32_t index, NetAddress address)
+{
+    NetAccessPeer* peer = &access->peers[index];
+    bool rtc = net_host_peer_transport(&access->session.host, index) == NetTransport::rtc;
+    peer->remote = rtc || !net_host_is_local(&access->session.host, address);
+    if (!peer->remote || !access->showing)
+    {
+        return;
+    }
+    if (rtc)
+    {
+        peer->code_meeting = net_signal_host_pairing_peer(&access->signal, access->invite_slot, index);
+        return;
+    }
+    BeaconId meeting;
+    net_beacon_pair_id(access->invite_slot, &meeting);
+    peer->code_meeting = net_beacon_host_introduced(&access->beacon, &meeting, address, net_seconds());
+}
+
+// pairing_needed: who we are, for a device that may pair. A stranger gets the
+// public room's name (none until the beacon gave it one) and our kind.
+static void send_pairing_needed(NetAccess* access, uint32_t index, bool open)
+{
+    NetDeviceInfo info;
+    if (peer_stranger(access, &access->peers[index]))
+    {
+        info.kind = access->info.kind;
+        net_device_info_set_name(&info, access->signal.listing.name);
+    }
+    else
+    {
+        info = access->info;
+    }
+    net_access_send_control(access, index,
+                            net_message_write_pairing_needed(access->out.data(), access->out.size(), open, &info));
+}
+
+// The waiting peers, `peer` too. While a public room is open strangers are
+// counted apart, so they can't keep the local network's devices from pairing.
+static uint32_t waiting_count(const NetAccess* access, const NetAccessPeer* peer)
+{
+    bool stranger = peer_stranger(access, peer);
     uint32_t count = 0;
     for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
     {
-        count += peer_waiting(&access->peers[i]) ? 1u : 0u;
+        const NetAccessPeer* other = &access->peers[i];
+        count += peer_waiting(other) && peer_stranger(access, other) == stranger ? 1u : 0u;
     }
     return count;
 }
@@ -304,8 +361,9 @@ static void on_secured(NetAccess* access, const NetSessionEvent* session_event)
         return;
     }
     peer->state = NetAccessPeerState::unpaired;
-    uint32_t waiting = waiting_count(access);
-    uint32_t places = access->guest_open ? NET_MAX_WAITING_GUESTS : NET_MAX_WAITING_PEERS;
+    note_origin(access, index, session_event->address);
+    uint32_t waiting = waiting_count(access, peer);
+    uint32_t places = net_access_guest_way_open(access) ? NET_MAX_WAITING_GUESTS : NET_MAX_WAITING_PEERS;
     if (waiting > places)
     {
         // One unpaired device too many (or a guest that has not proved itself
@@ -314,17 +372,14 @@ static void on_secured(NetAccess* access, const NetSessionEvent* session_event)
         host_log(LogLevel::info, "Network: %u devices are already waiting: a new unpaired one is refused",
                  static_cast<unsigned>(places));
         peer->closing = true;
-        net_access_send_control(access, index,
-                                net_message_write_pairing_needed(access->out.data(), access->out.size(), false,
-                                                                 &access->info));
+        send_pairing_needed(access, index, false);
         net_session_close(&access->session, index);   // sent first: ENet delivers queued messages before disconnecting
         return;
     }
-    bool open = access->accept_pairing && waiting <= NET_MAX_WAITING_PEERS &&
+    bool open = access->accept_pairing && waiting <= NET_MAX_WAITING_PEERS && !peer_stranger(access, peer) &&
                 !net_access_key_listed(&access->refused_keys, peer->key);
-    net_access_send_control(access, index,
-                            net_message_write_pairing_needed(access->out.data(), access->out.size(), open, &access->info));
-    if (!open && access->guest_open)
+    send_pairing_needed(access, index, open);
+    if (!open && net_access_guest_way_open(access))
     {
         // It may be a guest (guest_hello follows at once); a pairing client
         // closes on its own.
@@ -412,6 +467,12 @@ static bool on_message(NetAccess* access, const NetSessionEvent* session_event, 
         return false;
     }
     NetAccessPeer* peer = &access->peers[index];
+    if (peer->state == NetAccessPeerState::none)
+    {
+        // Closed already, and this was on its way (a guest's app, sent right
+        // behind the hello we refused): an answer would be a second refusal.
+        return false;
+    }
     bool filled = false;
     if (peer->state == NetAccessPeerState::authorized)
     {
@@ -427,7 +488,11 @@ static bool on_message(NetAccess* access, const NetSessionEvent* session_event, 
     }
     if (peer->state == NetAccessPeerState::asking)
     {
-        // Nothing is due from it before the answer: a protocol error ends the ask.
+        if (net_access_on_asking_message(access, index, session_event))
+        {
+            return false;
+        }
+        // Nothing else is due from it before the answer: a protocol error ends the ask.
         host_log(LogLevel::warning, "Network: \"%s\" sent something while it asked: closed", peer->guest_name);
         net_access_ask_end(access, index, NetGuestBye::none, event);
         return true;
@@ -485,6 +550,12 @@ static bool on_message(NetAccess* access, const NetSessionEvent* session_event, 
         net_session_close(&access->session, index);
         peer->state = NetAccessPeerState::none;
     }
+    else if (peer_stranger(access, peer))
+    {
+        // It came before the public room opened, or for a code that ended
+        // since: its pairing goes no further, and no dialog comes up for it.
+        net_access_send_refusal(access, index);
+    }
     else if ((peer->state == NetAccessPeerState::unpaired || peer->state == NetAccessPeerState::requested ||
               peer->state == NetAccessPeerState::pairing) &&
              net_message_read_pair_ask(session_event->data, session_event->size))
@@ -539,7 +610,7 @@ static bool check_timers(NetAccess* access, NetAccessEvent* event)
         }
         if (peer->state == NetAccessPeerState::asking && now - peer->since > NET_ACCESS_ASK_SECONDS)
         {
-            // A LAN ask nobody answered (the bar on the host's card ran out): refused.
+            // An ask nobody answered (the bar on the host's card ran out): refused.
             host_log(LogLevel::info, "Network: \"%s\"'s ask waited too long: refused", peer->guest_name);
             net_access_ask_end(access, i, NetGuestBye::ask_refused, event);
             return true;
@@ -588,6 +659,7 @@ static bool check_timers(NetAccess* access, NetAccessEvent* event)
 bool net_access_poll(NetAccess* access, NetAccessEvent* event)
 {
     *event = {};
+    net_access_public_refresh(access);   // before the signaling, which publishes it
     net_beacon_host_update(&access->beacon, &access->session.host, net_seconds());
     net_signal_update(&access->signal, &access->session, net_seconds());
     net_access_refresh_trust(access);
@@ -626,7 +698,7 @@ bool net_access_poll(NetAccess* access, NetAccessEvent* event)
                 break;
             }
             net_signal_peer_gone(&access->signal, session_event.peer);
-            if (!session_event.was_secured && access->guest_open)
+            if (!session_event.was_secured && net_access_guest_way_open(access))
             {
                 // A connection that never got through while a link was open:
                 // most likely a guest whose network and ours can't reach each
@@ -641,6 +713,7 @@ bool net_access_poll(NetAccess* access, NetAccessEvent* event)
             bool forgotten = peer->forgotten;
             bool shown = peer->shown_code;
             bool link = peer->link;
+            bool guest_public = peer->guest_public;
             uint8_t netplay_seat = peer->netplay_seat;
             char asker[NET_GUEST_MAX_NAME + 1] = {};
             std::memcpy(asker, peer->guest_name, sizeof(asker));
@@ -669,6 +742,7 @@ bool net_access_poll(NetAccess* access, NetAccessEvent* event)
                 event->type = NetAccessEventType::guest_ask_ended;
                 event->peer = session_event.peer;
                 event->guest = true;
+                event->guest_public = guest_public;
                 net_device_info_set_name(&event->info, asker);
                 filled = true;
             }
@@ -678,6 +752,7 @@ bool net_access_poll(NetAccess* access, NetAccessEvent* event)
                 event->peer = session_event.peer;
                 event->device = -1;
                 event->guest = true;
+                event->guest_public = guest_public;
                 event->netplay_seat = netplay_seat;   // the seat it held (it may be someone else's already)
                 event->address = session_event.address;
                 filled = true;

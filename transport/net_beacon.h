@@ -60,6 +60,7 @@ constexpr double NET_BEACON_PATIENT_SECONDS = 1800.0; // and at most this long (
 constexpr double NET_BEACON_PUNCH_INTERVAL = 0.1;
 constexpr double NET_BEACON_PUNCH_SECONDS = 5.0;
 constexpr double NET_BEACON_CONNECT_AFTER = 1.0;      // no PUNCH from the host by then: connect to the INTRO address
+constexpr double NET_BEACON_INTRODUCED_SECONDS = 30.0;  // a connection this long after the INTRO is still that meeting's
 constexpr uint32_t NET_BEACON_MAX_PUNCHES = 8;        // places punched at once (host: clients x families)
 
 // The id a host registers for one paired device (`client_public_key`), and
@@ -145,6 +146,10 @@ void net_beacon_host_set_servers(NetBeaconHost* beacon, const NetAddress* server
 void net_beacon_host_set_ids(NetBeaconHost* beacon, const BeaconId* ids, uint32_t count);
 // Timers: REGISTER rounds, BINDs, punches. Call every poll.
 void net_beacon_host_update(NetBeaconHost* beacon, NetHost* host, double now);
+// `from` was introduced to us in the meeting `id` a moment ago
+// (NET_BEACON_INTRODUCED_SECONDS), or its PUNCH for it came from there. False
+// too once newer meetings took its place (NET_BEACON_MAX_PUNCHES).
+bool net_beacon_host_introduced(const NetBeaconHost* beacon, const BeaconId* id, NetAddress from, double now);
 // A beacon message that arrived; false if it wasn't for us (dropped).
 bool net_beacon_host_receive(NetBeaconHost* beacon, NetHost* host, const BeaconMessage* message, NetAddress from,
                              double now);

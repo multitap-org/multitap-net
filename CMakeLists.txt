@@ -183,6 +183,7 @@ add_library(multitap_net STATIC
     transport/net_beacon.cpp
     transport/net_beacon_lookup.cpp
     transport/net_signal.cpp
+    transport/net_ping.cpp
     # Crypto: Noise XX, CPace.
     crypto/net_noise.cpp
     crypto/net_cpace.cpp
@@ -202,6 +203,7 @@ add_library(multitap_net STATIC
     access/net_client_guest.cpp
     access/net_discovery_list.cpp
     access/net_room_list.cpp
+    access/net_public_list.cpp
     access/net_pair_flow.cpp
     # Messages: fields, the speed test, browsing and loading games.
     messages/net_wire.cpp

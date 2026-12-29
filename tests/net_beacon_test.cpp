@@ -321,6 +321,16 @@ static void test_end_to_end(const std::string& dir)
     check(!world.client_refused && world.client->state == NetClientState::meeting,
           "nobody shows that code: still waiting (no host_offline)");
     net_client_close(world.client);
+    // With a public room open, and from the internet: the code's own meeting is
+    // what lets the tablet pair.
+    uint8_t owner[NET_GUEST_OWNER_KEY_SIZE];
+    NetGuestLink listed;
+    BeaconRoomInfo room;
+    std::snprintf(room.title, sizeof(room.title), "%s", "Lotus Racer");
+    std::snprintf(room.core_name, sizeof(room.core_name), "%s", "lotus");
+    check(net_guest_public_link_make(owner, &listed) && net_access_public_open(world.host, owner, &room, 2, 0),
+          "a public room open meanwhile");
+    world.host->session.host.loopback_is_remote = true;
     check(net_access_show_code(world.host, NET_CAPS_ALL, code), "the host shows a code");
     world.invite_code = code;
     check(net_client_pair_beacon(world.client, &world.beacon_address, 1, code), "the tablet's user types it");
@@ -331,6 +341,8 @@ static void test_end_to_end(const std::string& dir)
               std::memcmp(world.client->paired.trust.devices[0].key, host_key.public_key, NET_KEY_SIZE) == 0,
           "the client keeps the host's key");
     check(!world.host->showing, "the shown code ended once it paired a device");
+    net_access_public_close(world.host);
+    world.host->session.host.loopback_is_remote = false;
     world.invite_code.clear();
 
     // Presence: the host registers the tablet's meeting id now, so the

@@ -184,6 +184,8 @@ const char* net_client_refusal_key(NetClientRefusal refusal)
         return "net_refused_guest_netplay_build";
     case NetClientRefusal::guest_refused:
         return "net_refused_guest_refused";
+    case NetClientRefusal::guest_other_host:
+        return "net_refused_guest_other_host";
     }
     return "net_refused_connection";
 }
@@ -229,6 +231,8 @@ const char* net_client_refusal_english(NetClientRefusal refusal)
         return "THE HOST PLAYS WITH ANOTHER BUILD OF THIS CORE.";
     case NetClientRefusal::guest_refused:
         return "THE HOST DIDN'T LET THIS DEVICE IN.";
+    case NetClientRefusal::guest_other_host:
+        return "ANOTHER DEVICE ANSWERED INSTEAD OF THE HOST.";
     }
     return "COULDN'T CONNECT.";
 }
@@ -769,6 +773,14 @@ static bool poll_event(NetClient* client, NetClientEvent* event)
                 net_client_refuse(client, NetClientRefusal::unknown_host, true, event);
                 return true;
             }
+            if (net_client_other_public_host(client, session_event.remote_key))
+            {
+                if (net_client_leave_other_host(client, event))
+                {
+                    return true;
+                }
+                break;   // going on through WebRTC
+            }
             std::memcpy(client->host_key, session_event.remote_key, NET_KEY_SIZE);
             std::memcpy(client->handshake_hash, session_event.handshake_hash, NET_HASH_SIZE);
             client->state = NetClientState::waiting;
@@ -792,6 +804,10 @@ static bool poll_event(NetClient* client, NetClientEvent* event)
             }
             break;
         case NetSessionEventType::message:
+            if (client->state == NetClientState::idle)
+            {
+                break;   // refused and told so: what the host had sent before the close means nothing now
+            }
             if (session_event.channel != NetChannel::control)
             {
                 if (client->state == NetClientState::ready)

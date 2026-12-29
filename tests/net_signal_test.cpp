@@ -27,7 +27,9 @@
 #include "net_access.h"
 #include "net_client.h"
 #include "net_paired_links.h"
+#include "net_public_list.h"
 #include "net_session.h"
+#include "net_ping.h"
 #include "net_signal.h"
 #include "test_check.h"
 
@@ -167,6 +169,458 @@ static uint32_t sealed_offer(const NetSignalRoom* room, const uint8_t* nonce, ui
     message.blob = sealed;
     message.blob_size = static_cast<uint32_t>(NET_SIGNAL_OVERHEAD + plain_size);
     return beacon_signaling_encode(&message, out, capacity);
+}
+
+// The beacon's `message` as `signal` gets it.
+static void feed(NetSignal* signal, NetSession* session, const BeaconSignalingMessage* message)
+{
+    uint8_t bytes[BEACON_SIGNALING_MAX_SIZE];
+    uint32_t size = beacon_signaling_encode(message, bytes, sizeof(bytes));
+    check(size > 0, "a message of the beacon's");
+    net_signal_receive(signal, session, bytes, size);
+}
+
+// A host's guest offers, in either guest room: which peer the room gave it.
+static uint32_t feed_guest_offer(NetSignal* signal, NetSession* session, size_t room, uint8_t guest, uint8_t nonce_byte)
+{
+    uint8_t bytes[BEACON_SIGNALING_MAX_SIZE];
+    uint8_t nonce[24] = {nonce_byte, 1};
+    uint32_t size = sealed_offer(&signal->rooms[room], nonce, bytes, sizeof(bytes));
+    BeaconSignalingMessage message;
+    check(beacon_signaling_decode(bytes, size, &message), "guests: an offer");
+    message.type = BeaconSignalingType::GUEST_SIGNAL;
+    message.guest = guest;
+    feed(signal, session, &message);
+    return signal->rooms[room].guest_peers[guest];
+}
+
+// The two guest rooms of a host, the link's and the public one, side by side:
+// each keeps its guests, whatever happens to the other. Messages fed by hand.
+static void test_two_guest_rooms()
+{
+    NetKeypair host_key;
+    net_keypair_generate(&host_key);
+    NetSession* session = new NetSession();
+    NetSignal* signal = new NetSignal();
+    check(net_session_create_listener(session, 0, "TWO ROOMS", &host_key) && net_session_enable_rtc(session, nullptr),
+          "guests: host session with WebRTC");
+    NetGuestLink link;
+    NetGuestLink listed;
+    uint8_t owner[NET_GUEST_OWNER_KEY_SIZE];
+    check(net_guest_link_make(&link) && net_guest_public_link_make(owner, &listed), "guests: two links");
+    uint8_t info[BEACON_ROOM_INFO_SIZE] = {1};
+    net_signal_host_start(signal, "ws://127.0.0.1:9/signal");   // never opened
+    check(net_signal_public_status(signal) == NetSignalPublicStatus::off, "guests: no public room yet");
+    net_signal_host_set_guest_room(signal, &link.meeting, link.signal_key);
+    net_signal_host_set_public_room(signal, &listed.meeting, listed.signal_key, owner, info);
+    net_signal_host_set_rooms(signal, &host_key, nullptr, 0, nullptr);
+    check(signal->rooms.size() == 2, "guests: both rooms, kept when the paired devices change");
+    size_t public_at = signal->rooms[0].listed ? 0 : 1;
+    size_t link_at = 1 - public_at;
+    check(signal->rooms[public_at].listed && !signal->rooms[link_at].listed &&
+              beacon_id_equal(&signal->rooms[public_at].room, &listed.meeting),
+          "guests: only one of them is the public room");
+
+    // The same guest index in both rooms is two guests.
+    uint32_t by_link = feed_guest_offer(signal, session, link_at, 0, 1);
+    uint32_t by_list = feed_guest_offer(signal, session, public_at, 0, 2);
+    check(by_link != NET_NO_PEER && by_list != NET_NO_PEER && by_link != by_list, "guests: one in each room");
+
+    // The beacon's answers to PUBLISH. The guest link's room knows nothing of them.
+    check(net_signal_public_status(signal) == NetSignalPublicStatus::waiting, "guests: not listed yet");
+    BeaconSignalingMessage answer;
+    answer.type = BeaconSignalingType::REFUSED;
+    answer.room = listed.meeting;
+    answer.reason = BeaconRefusal::PUBLIC_FULL;
+    feed(signal, session, &answer);
+    check(net_signal_public_status(signal) == NetSignalPublicStatus::refused &&
+              signal->listing.refusal == BeaconRefusal::PUBLIC_FULL,
+          "guests: the refusal's reason is kept");
+    answer.type = BeaconSignalingType::PUBLISHED;
+    std::snprintf(answer.name, sizeof(answer.name), "%s", "Lively Lynx");
+    feed(signal, session, &answer);
+    check(net_signal_public_status(signal) == NetSignalPublicStatus::listed && !signal->listing.refused &&
+              std::strcmp(signal->listing.name, "Lively Lynx") == 0 && !signal->rooms[link_at].joined,
+          "guests: listed, with the name it was given");
+    answer.type = BeaconSignalingType::REFUSED;
+    answer.reason = BeaconRefusal::PUBLIC_TEXT;
+    feed(signal, session, &answer);
+    check(net_signal_public_status(signal) == NetSignalPublicStatus::listed && signal->listing.refused &&
+              signal->listing.refusal == BeaconRefusal::PUBLIC_TEXT,
+          "guests: a refused refresh leaves the room listed");
+    answer.type = BeaconSignalingType::LEFT;
+    signal->listing.wanted = false;
+    feed(signal, session, &answer);
+    check(net_signal_public_status(signal) != NetSignalPublicStatus::listed && signal->listing.wanted,
+          "guests: ended by the beacon, it's opened again");
+
+    // A stranger that goes before its connection came up gives its place back.
+    uint32_t free_before = net_host_free_slots(&session->host);
+    BeaconSignalingMessage left;
+    left.type = BeaconSignalingType::GUEST_LEFT;
+    left.room = listed.meeting;
+    left.guest = 0;
+    feed(signal, session, &left);
+    for (int i = 0; i < 100 && net_host_free_slots(&session->host) == free_before; i++)
+    {
+        NetSessionEvent event;
+        while (net_session_poll(session, &event))
+        {
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    check(net_host_free_slots(&session->host) == free_before + 1, "guests: a public guest that left holds no place");
+
+    // Replacing or closing one leaves the other as it was.
+    check(net_guest_public_link_make(owner, &listed), "guests: a new public link");
+    net_signal_host_set_public_room(signal, &listed.meeting, listed.signal_key, owner, info);
+    check(signal->rooms.size() == 2 && signal->listing.name[0] == '\0' && !signal->listing.refused,
+          "guests: a new public room replaces the old one");
+    net_signal_host_set_public_room(signal, nullptr, nullptr, nullptr, nullptr);
+    check(signal->rooms.size() == 1 && !signal->rooms[0].listed && signal->rooms[0].guest_peers[0] == by_link,
+          "guests: closed, the link's room keeps its guest");
+    uint8_t zero[BEACON_OWNER_KEY_SIZE] = {};
+    check(std::memcmp(signal->listing.owner_key, zero, sizeof(zero)) == 0, "guests: and the owner key is wiped");
+    net_signal_stop(signal);
+    net_session_destroy(session);
+    delete signal;
+    delete session;
+}
+
+// A server from before public rooms closes the socket at a PUBLISH: after
+// NET_SIGNAL_PUBLISH_TRIES the public room waits, so the other rooms stay.
+static void test_publish_unsupported()
+{
+    NetSignal* signal = new NetSignal();
+    BeaconId room;
+    room.bytes[0] = 1;
+    uint8_t key[NET_SIGNAL_KEY_SIZE] = {};
+    uint8_t owner[BEACON_OWNER_KEY_SIZE] = {};
+    uint8_t info[BEACON_ROOM_INFO_SIZE] = {1};
+    net_signal_host_start(signal, "ws://127.0.0.1:9/signal");
+    net_signal_host_set_public_room(signal, &room, key, owner, info);
+    NetSession* session = new NetSession();
+    NetKeypair host_key;
+    net_keypair_generate(&host_key);
+    net_session_create_client(session, &host_key);
+    double now = 1000.0;
+    for (uint32_t i = 0; i < NET_SIGNAL_PUBLISH_TRIES; i++)
+    {
+        check(net_signal_public_status(signal) == NetSignalPublicStatus::waiting, "old beacon: still trying");
+        // A socket nobody answers on, taken for one that was open: its close is what counts.
+        now += NET_SIGNAL_RETRY_SECONDS + 1.0;
+        net_signal_update(signal, session, now);
+        signal->listing.unanswered = true;
+        for (int k = 0; k < 400 && signal->socket != nullptr; k++)
+        {
+            net_signal_update(signal, session, now);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    check(net_signal_public_status(signal) == NetSignalPublicStatus::unsupported &&
+              signal->listing.next >= now + NET_SIGNAL_PUBLISH_WAIT_SECONDS,
+          "old beacon: the public room waits before it tries again");
+    net_signal_stop(signal);
+    net_session_destroy(session);
+    delete session;
+    delete signal;
+}
+
+// --- a public room through the real beacon ----------------------------------
+
+// GET `path` from the beacon's HTTP side: the answer's body.
+static std::string http_body(uint16_t port, const char* path)
+{
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in address = {};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(port);
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    std::string answer;
+    if (fd >= 0 && connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0)
+    {
+        std::string request = std::string("GET ") + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+        char piece[4096];
+        ssize_t got = write(fd, request.data(), request.size());
+        while (got > 0)
+        {
+            got = read(fd, piece, sizeof(piece));
+            answer.append(piece, got > 0 ? static_cast<size_t>(got) : 0);
+        }
+    }
+    if (fd >= 0)
+    {
+        close(fd);
+    }
+    size_t head = answer.find("\r\n\r\n");
+    return head != std::string::npos ? answer.substr(head + 4) : "";
+}
+
+// The hosts and the guest of the public room's checks, and what they said.
+struct PublicWorld
+{
+    NetAccess* host = nullptr;
+    NetAccess* impostor = nullptr;   // another host on the same meeting id, over UDP (nullptr: none)
+    NetClient* guest = nullptr;
+    uint16_t   http_port = 0;
+    bool       accept = true;        // the host's user, about every ask
+    uint32_t   asked = 0;
+    uint32_t   asked_public = 0;
+    uint32_t   impostor_events = 0;
+    bool       ready = false;
+    bool       refused = false;
+    NetClientRefusal refusal = NetClientRefusal::none;
+};
+
+static void public_pump(PublicWorld* world)
+{
+    NetAccessEvent event;
+    while (net_access_poll(world->host, &event))
+    {
+        if (event.type == NetAccessEventType::guest_asking)
+        {
+            world->asked++;
+            world->asked_public += event.guest_public ? 1u : 0u;
+            net_access_guest_answer(world->host, event.peer, event.key, world->accept);
+        }
+    }
+    while (world->impostor != nullptr && net_access_poll(world->impostor, &event))
+    {
+        world->impostor_events++;
+    }
+    NetClientEvent client_event;
+    while (net_client_poll(world->guest, &client_event))
+    {
+        world->ready = world->ready || client_event.type == NetClientEventType::ready;
+        if (client_event.type == NetClientEventType::refused)
+        {
+            world->refused = true;
+            world->refusal = client_event.refusal;
+        }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+}
+
+// Pumps until the guest is in or refused (its last join's end).
+static void public_join_pump(PublicWorld* world, int milliseconds)
+{
+    world->ready = false;
+    world->refused = false;
+    world->asked = 0;
+    world->asked_public = 0;
+    for (int i = 0; i < milliseconds / 5 && !world->ready && !world->refused; i++)
+    {
+        public_pump(world);
+    }
+}
+
+// Pumps until the beacon lists `rooms` rooms with `players` in the first.
+static bool public_listed(PublicWorld* world, NetPublicList* list, uint32_t rooms, uint32_t players, int milliseconds)
+{
+    for (int i = 0; i < milliseconds / 100; i++)
+    {
+        for (int k = 0; k < 20; k++)
+        {
+            public_pump(world);
+        }
+        std::string body = http_body(world->http_port, "/netplay/rooms");
+        if (net_public_list_refresh(list, reinterpret_cast<const uint8_t*>(body.data()), body.size()) &&
+            list->count == rooms && (rooms == 0 || list->rooms[0].info.players_in == players))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void guest_leave(PublicWorld* world)
+{
+    net_client_close(world->guest);
+    for (int i = 0; i < 600 && (world->guest->state != NetClientState::idle || net_access_guest_count(world->host) > 0); i++)
+    {
+        public_pump(world);
+    }
+}
+
+// A visitor measures the public room while a guest plays in it, and a room
+// that isn't there.
+static void public_ping_checks(PublicWorld* world, const char* url, const BeaconId* room)
+{
+    BeaconId rooms[3] = {*room, {}, *room};
+    rooms[1].bytes[0] = 7;
+    NetPings* pings = net_pings_create(url, nullptr);
+    uint32_t milliseconds = 0;
+    check(net_pings_result(pings, room, &milliseconds) == NetPingResult::unknown, "ping: nothing asked yet");
+    net_pings_set_rooms(pings, rooms, 3);
+    check(pings->count == 2, "ping: a room given twice is one");
+    uint32_t guests = net_access_guest_count(world->host);
+    for (int i = 0; i < 2000 && (net_pings_result(pings, &rooms[0], &milliseconds) == NetPingResult::measuring ||
+                                 net_pings_result(pings, &rooms[1], &milliseconds) == NetPingResult::measuring);
+         i++)
+    {
+        net_pings_poll(pings, net_seconds());
+        public_pump(world);
+    }
+    check(net_pings_result(pings, &rooms[0], &milliseconds) == NetPingResult::measured && milliseconds >= 1 &&
+              milliseconds < 1000,
+          "ping: the public room is measured");
+    check(net_pings_result(pings, &rooms[1], &milliseconds) == NetPingResult::no_answer, "ping: a closed room has no answer");
+    check(world->asked == 0 && net_access_guest_count(world->host) == guests && world->ready && !world->refused,
+          "ping: nobody is asked, no seat is taken, the guest plays on");
+    for (int i = 0; i < 200 && pings->socket != nullptr; i++)
+    {
+        net_pings_poll(pings, net_seconds());
+        public_pump(world);
+    }
+    check(pings->socket == nullptr, "ping: all measured, the socket closes");
+    net_pings_set_rooms(pings, &rooms[0], 1);
+    check(net_pings_result(pings, &rooms[0], &milliseconds) == NetPingResult::measured &&
+              net_pings_result(pings, &rooms[1], &milliseconds) == NetPingResult::unknown,
+          "ping: a refreshed list keeps the result of a room that stays");
+    net_pings_destroy(pings);
+
+    // No beacon there: an answer all the same.
+    pings = net_pings_create("ws://127.0.0.1:9/signal", nullptr);
+    net_pings_set_rooms(pings, room, 1);
+    double now = 1.0;
+    for (int i = 0; i < 400 && net_pings_result(pings, room, &milliseconds) == NetPingResult::measuring; i++)
+    {
+        now += 0.1;
+        net_pings_poll(pings, now);
+        public_pump(world);
+    }
+    check(net_pings_result(pings, room, &milliseconds) == NetPingResult::no_answer, "ping: no beacon, no answer");
+    net_pings_destroy(pings);
+}
+
+static void public_room_checks(const std::string& dir, const char* url, uint16_t udp_port, uint16_t http_port)
+{
+    std::string nobody = dir + "/public_devices.cfg";
+    PublicWorld world;
+    world.http_port = http_port;
+    world.host = new NetAccess();
+    world.guest = new NetClient();
+    NetKeypair host_key;
+    NetKeypair guest_key;
+    net_keypair_generate(&host_key);
+    net_keypair_generate(&guest_key);
+    NetDeviceInfo host_info = test_device("LIVING ROOM", false);
+    NetDeviceInfo guest_info = test_device("VISITOR", false);
+    check(net_access_create(world.host, 0, &host_info, &host_key, nobody.c_str()) &&
+              net_access_set_signal(world.host, url, nullptr) &&
+              net_client_create(world.guest, &guest_key, &guest_info, nobody.c_str()),
+          "public: host and visitor");
+    net_client_set_signal(world.guest, url, nullptr);
+
+    // Both guest rooms, on one socket.
+    NetGuestLink link;
+    NetGuestLink listed;
+    uint8_t owner[NET_GUEST_OWNER_KEY_SIZE];
+    check(net_guest_link_make(&link) && net_guest_public_link_make(owner, &listed), "public: links");
+    BeaconRoomInfo info;
+    std::snprintf(info.title, sizeof(info.title), "%s", "Lotus Racer");
+    std::snprintf(info.core_name, sizeof(info.core_name), "%s", "lotus");
+    net_access_guest_open(world.host, &link, 2, 0);
+    check(net_access_public_open(world.host, owner, &info, 2, 0), "public: open");
+    NetPublicList* list = new NetPublicList();
+    check(public_listed(&world, list, 1, 0, 10000), "public: the beacon lists it");
+    NetAccessPublicState state;
+    net_access_public_state(world.host, &state);
+    check(state.status == NetSignalPublicStatus::listed && state.name[0] != '\0' && list->count == 1 &&
+              std::strcmp(state.name, list->rooms[0].name) == 0,
+          "public: under the name it told the host");
+    check(net_access_guest_ready(world.host), "public: the private link's room is there too");
+    BeaconRoomRecord room = list->count == 1 ? list->rooms[0] : BeaconRoomRecord{};
+    check(std::strcmp(room.token, listed.token) == 0 && std::strcmp(room.info.title, "Lotus Racer") == 0,
+          "public: with its token and game");
+
+    // The visitor joins from the list: asked about, let in; the list says so.
+    NetGuestLink from_list;
+    net_guest_link_from_token(room.token, &from_list);
+    check(net_client_join_public(world.guest, &from_list, room.info.host_check, nullptr, 0), "public: the visitor joins");
+    public_join_pump(&world, 15000);
+    check(world.ready && world.asked == 1 && world.asked_public == 1, "public: the host was asked, and let it in");
+    uint32_t strangers = 0;
+    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+    {
+        const NetAccessPeer* peer = &world.host->peers[i];
+        strangers += peer->state == NetAccessPeerState::guest && peer->remote && !peer->code_meeting ? 1u : 0u;
+    }
+    check(strangers == 1, "public: over WebRTC it is a stranger, on this same machine too");
+    check(public_listed(&world, list, 1, 1, 8000), "public: published again at once, with its seat taken");
+    guest_leave(&world);
+
+    // The private link, meanwhile: in at once.
+    check(net_client_join_guest(world.guest, &link, nullptr, 0), "public: a friend joins by the private link");
+    public_join_pump(&world, 15000);
+    check(world.ready && world.asked == 0, "public: nobody is asked about the link's guest");
+    public_ping_checks(&world, url, &room.meeting);
+    guest_leave(&world);
+
+    // Refused by the host's user.
+    world.accept = false;
+    check(net_client_join_public(world.guest, &from_list, room.info.host_check, nullptr, 0), "public: joins again");
+    public_join_pump(&world, 15000);
+    check(world.refused && world.refusal == NetClientRefusal::guest_refused, "public: refused by the host");
+    world.accept = true;
+    world.host->guest_refused.clear();   // the wait, without waiting it
+
+    // Another device than the listed host: hung up on.
+    uint8_t other_check[NET_GUEST_HOST_CHECK_SIZE];
+    net_guest_host_check(&listed.meeting, guest_key.public_key, other_check);
+    check(net_client_join_public(world.guest, &from_list, other_check, nullptr, 0), "public: joins with another host check");
+    public_join_pump(&world, 15000);
+    check(world.refused && world.refusal == NetClientRefusal::guest_other_host && world.asked == 0 &&
+              world.guest->state == NetClientState::idle && !world.guest->has_host_check,
+          "public: a host that isn't the listed one is refused");
+
+    // Over UDP somebody else holds the room's meeting id (its token is on the
+    // list): met first, hung up on, and the join goes on to the host's own
+    // signaling room.
+    NetKeypair impostor_key;
+    net_keypair_generate(&impostor_key);
+    world.impostor = new NetAccess();
+    NetAddress udp;
+    net_address_from_text("127.0.0.1", udp_port, &udp);
+    check(net_access_create(world.impostor, 0, &host_info, &impostor_key, nobody.c_str()), "public: an impostor");
+    net_access_guest_open(world.impostor, &from_list, 2, 0);
+    net_access_set_beacon(world.impostor, &udp, 1);
+    for (int i = 0; i < 1000 && net_access_beacon_status(world.impostor) != NetBeaconStatus::registered; i++)
+    {
+        public_pump(&world);
+    }
+    check(net_access_beacon_status(world.impostor) == NetBeaconStatus::registered, "public: it holds the meeting id over UDP");
+    check(net_client_join_guest(world.guest, &from_list, &udp, 1), "public: without the check ...");
+    public_join_pump(&world, 15000);
+    check(world.ready && !world.guest->via_signal && world.impostor_events > 0, "public: ... it is the one that answers");
+    net_client_close(world.guest);
+    for (int i = 0; i < 600 && world.guest->state != NetClientState::idle; i++)
+    {
+        public_pump(&world);
+    }
+    uint32_t heard = world.impostor_events;
+    check(net_client_join_public(world.guest, &from_list, room.info.host_check, &udp, 1), "public: with it");
+    public_join_pump(&world, 20000);
+    check(world.ready && world.guest->via_signal && world.asked == 1 &&
+              std::memcmp(world.guest->host_key, host_key.public_key, NET_KEY_SIZE) == 0,
+          "public: it goes on through WebRTC and finds the listed host");
+    check(net_access_guest_count(world.impostor) == 0 && world.impostor_events >= heard,
+          "public: the impostor never had the guest");
+    guest_leave(&world);
+
+    // Closed: off the list at once, the private link still there.
+    net_access_public_close(world.host);
+    check(public_listed(&world, list, 0, 0, 3000), "public: closed, it leaves the list");
+    net_access_public_state(world.host, &state);
+    check(state.status == NetSignalPublicStatus::off && net_access_guest_ready(world.host), "public: the link stays");
+
+    delete list;
+    net_client_destroy(world.guest);
+    net_access_destroy(world.impostor);
+    net_access_destroy(world.host);
+    delete world.guest;
+    delete world.impostor;
+    delete world.host;
 }
 
 // Replayed offers: the same sealed offer again is dropped, and a new offer
@@ -444,6 +898,8 @@ int main(int argc, char** argv)
 
     net_init();
     test_offer_replay();
+    test_two_guest_rooms();
+    test_publish_unsupported();
     Side* host = new Side();
     Side* client = new Side();
     NetKeypair host_key;
@@ -603,6 +1059,15 @@ int main(int argc, char** argv)
     check(net_client_create(tablet, &tablet_key, &tablet_info, tablet_hosts.c_str()), "tablet created");
     net_client_set_signal(tablet, url.c_str(), nullptr);
     char code[NET_PAIR_CODE_DIGITS + 1];
+    // A public room is open meanwhile: WebRTC counts as the internet, so the
+    // pairing room is what tells the tablet from a stranger.
+    uint8_t owner[NET_GUEST_OWNER_KEY_SIZE];
+    NetGuestLink listed;
+    BeaconRoomInfo room;
+    std::snprintf(room.title, sizeof(room.title), "%s", "Lotus Racer");
+    std::snprintf(room.core_name, sizeof(room.core_name), "%s", "lotus");
+    check(net_guest_public_link_make(owner, &listed) && net_access_public_open(access, owner, &room, 2, 0),
+          "a public room open meanwhile");
     check(net_access_show_code(access, NET_CAPS_ALL, code), "host shows a code (GENERATE PAIRING CODE)");
     check(access_rooms_joined(access, 10000), "the pairing room joined");
     check(net_client_pair_beacon(tablet, nullptr, 0, code), "tablet pairs by signaling");
@@ -633,11 +1098,13 @@ int main(int argc, char** argv)
     }
     check(tablet_ready && tablet_new, "tablet paired over WebRTC");
     check(host_paired, "host saw it pair");
+    net_access_public_close(access);
     net_client_destroy(tablet);
     delete tablet;
 
     light_link_checks(access, phone, &client_key, &phone_info, client_hosts.c_str(), url.c_str());
     web_retry_checks(url.c_str(), &client_key, &phone_info, dir);
+    public_room_checks(dir, url.c_str(), port, signal_port);
 
     net_client_destroy(phone);
     net_access_destroy(access);

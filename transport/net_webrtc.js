@@ -19,7 +19,7 @@
 
 var LibraryNetWebRtc = {
   $NetWebRtc: {
-    instances: [],   // NetRtc id -> {ring, buffered, queued, stun, peers: [], pending: []}
+    instances: [],   // NetRtc id -> {ring, buffered, queued, stun, ping, peers: [], pending: []}
     sockets: [],     // socket id -> {ring, ws, pending: [], closed}
     timer: 0,
     encoder: null,
@@ -27,6 +27,7 @@ var LibraryNetWebRtc = {
 
     LABELS: ['control', 'input', 'stream', 'files', 'link'],   // net_channel_name
     CHANNELS: 5,        // NET_CHANNEL_COUNT
+    INPUT: 1,           // NetChannel::input, a ping's only channel
     LINK: 4,            // NetChannel::link
     LOST_SECONDS: 10,   // 'disconnected' this long = gone
 
@@ -219,7 +220,8 @@ var LibraryNetWebRtc = {
         return;
       }
       var peer = {pc: pc, channels: [], open: 0, connected: false, closed: false, offers: offers,
-                  chain: Promise.resolve(), lost: 0, ours: {}, theirs: {}, told: false};
+                  chain: Promise.resolve(), lost: 0, ours: {}, theirs: {},
+                  told: instance.ping};   // a ping isn't worth the line
       instance.peers[index] = peer;
       var fail = function(error) {
         if (peer.closed) return;
@@ -231,19 +233,21 @@ var LibraryNetWebRtc = {
       // counts its own opens, so an older peer with fewer still connects
       // (net_rtc.h). control, files, link: reliable, ordered. input, stream:
       // unordered, never sent again.
+      var wanted = instance.ping ? 1 : NetWebRtc.CHANNELS;
       for (var c = 0; c < NetWebRtc.CHANNELS; c++) {
+        if (instance.ping && c !== NetWebRtc.INPUT) continue;
         var reliable = c === 0 || c === 3 || c === NetWebRtc.LINK;
         var options = {negotiated: true, id: c, ordered: reliable};
         if (!reliable) options.maxRetransmits = 0;
         var channel = pc.createDataChannel(NetWebRtc.LABELS[c], options);
         channel.binaryType = 'arraybuffer';
         channel.bufferedAmountLowThreshold = 64 * 1024;
-        peer.channels.push(channel);
+        peer.channels[c] = channel;
         (function(number, droppable) {
           channel.onopen = function() {
             if (peer.closed) return;
             peer.open++;
-            if (peer.open === NetWebRtc.CHANNELS && !peer.connected) {
+            if (peer.open === wanted && !peer.connected) {
               peer.connected = true;
               NetWebRtc.emit(id, instance, NetWebRtc.EV_CONNECTED, 0, index, null, false);
             }
@@ -359,7 +363,7 @@ var LibraryNetWebRtc = {
       var peer = instance.peers[index];
       if (!peer || !peer.connected || channel >= NetWebRtc.CHANNELS) return;
       var dc = peer.channels[channel];
-      if (dc.readyState !== 'open') return;
+      if (!dc || dc.readyState !== 'open') return;
       try {
         dc.send(HEAPU8.slice(at, at + size));
       } catch (e) {
@@ -420,6 +424,7 @@ var LibraryNetWebRtc = {
           buffered: HEAPU32[(at + 4) >>> 2],
           queued: HEAPU32[(at + 8) >>> 2],
           stun: NetWebRtc.text(HEAPU8.slice(at + 12, at + size)),
+          ping: channel === 1,
           peers: [],
           pending: [],
         };

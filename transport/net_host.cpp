@@ -67,6 +67,11 @@ static bool send_raw(ENetHost* enet, const ENetAddress* to, uint8_t* data, size_
 
 // --- discovery requests answered ---------------------------------------------
 
+static bool answers_to(const NetHost* host, const ENetAddress* from)
+{
+    return !host->discovery_local_only || net_host_is_local(host, net_address_from_enet(from));
+}
+
 // A listener answers a discovery request from `from` (whichever of its sockets
 // it came in on) from its game port, which the reply carries: the asker
 // connects there.
@@ -75,6 +80,10 @@ static void answer_request(NetHost* host, const ENetAddress* from, uint32_t nonc
     if (!host->listener || host->enet == nullptr)
     {
         return;   // a client ignores other clients' requests
+    }
+    if (!answers_to(host, from))
+    {
+        return;
     }
     if (!net_discovery_rate_allow(&host->discovery_rate, net_address_from_enet(from), net_seconds()))
     {
@@ -108,6 +117,10 @@ static void answer_rooms_request(NetHost* host, const ENetAddress* from, uint32_
     if (!host->listener || host->enet == nullptr || !host->room_open)
     {
         return;   // no room to tell (a client, or a host without one)
+    }
+    if (!answers_to(host, from))
+    {
+        return;
     }
     if (!net_discovery_rate_allow(&host->discovery_rate, net_address_from_enet(from), net_seconds()))
     {
@@ -1294,6 +1307,11 @@ void net_host_disconnect(NetHost* host, uint32_t peer)
         enet_peer_timeout(enet_peer, 0, NET_HOST_CLOSE_GRACE_MS, NET_HOST_CLOSE_GRACE_MS);
         enet_peer_disconnect_later(enet_peer, 0);
     }
+}
+
+bool net_host_is_local(const NetHost* host, NetAddress address)
+{
+    return net_address_is_local(address) && !(host->loopback_is_remote && net_address_is_loopback(address));
 }
 
 NetTransport net_host_peer_transport(const NetHost* host, uint32_t peer)

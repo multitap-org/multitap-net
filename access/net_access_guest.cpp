@@ -81,10 +81,16 @@ static void send_guest_bye(NetAccess* access, uint32_t index, NetGuestBye reason
     net_session_send(&access->session, index, NetChannel::control, bye, net_guest_write_bye(bye, sizeof(bye), reason));
 }
 
+// The link a guest came with: the one it checks our proofs with.
+static const NetGuestLink* guest_link_of(const NetAccess* access, const NetAccessPeer* peer)
+{
+    return peer->guest_public ? &access->public_link : &access->guest_link;
+}
+
 static void send_guest_welcome(NetAccess* access, uint32_t index)
 {
     uint8_t mac[NET_GUEST_MAC_SIZE];
-    net_guest_mac(&access->guest_link, true, access->peers[index].handshake_hash, mac);
+    net_guest_mac(guest_link_of(access, &access->peers[index]), true, access->peers[index].handshake_hash, mac);
     net_access_send_control(access, index,
                             net_guest_write_welcome(access->out.data(), access->out.size(), mac,
                                                     access->peers[index].guest_level));
@@ -133,6 +139,27 @@ static void guest_protocol_error(NetAccess* access, uint32_t index, const char* 
 // --- a guest's hello and messages -------------------------------------------
 
 static void guest_admit(NetAccess* access, uint32_t index, NetAccessEvent* event, bool* filled);
+static void ask_begin(NetAccess* access, uint32_t index, NetAccessEvent* event, bool* filled);
+
+// Whether `mac` is a guest's proof that it has `link`, on its connection.
+static bool guest_proved(const NetGuestLink* link, const NetAccessPeer* peer, const uint8_t* mac)
+{
+    uint8_t expected[NET_GUEST_MAC_SIZE];
+    net_guest_mac(link, false, peer->handshake_hash, expected);
+    return crypto_verify32(mac, expected) == 0;
+}
+
+// A guest that is through the checks of its hello: in at once with the private
+// link; from the public room, the host's user says.
+static void guest_enter(NetAccess* access, uint32_t index, NetAccessEvent* event, bool* filled)
+{
+    if (access->peers[index].guest_public)
+    {
+        ask_begin(access, index, event, filled);
+        return;
+    }
+    guest_admit(access, index, event, filled);
+}
 
 // guest_hello from a device we don't know: the link's token, for this very
 // connection. Anything wrong is closed without a word (no dialog, no reply).
@@ -142,12 +169,13 @@ void net_access_on_guest_hello(NetAccess* access, uint32_t index, const uint8_t*
     NetAccessPeer* peer = &access->peers[index];
     uint8_t mac[NET_GUEST_MAC_SIZE];
     char name[NET_GUEST_MAX_NAME + 1];
-    uint8_t expected[NET_GUEST_MAC_SIZE];
-    bool ok = access->guest_open && net_guest_read_hello(data, size, mac, name);
+    bool ok = net_guest_read_hello(data, size, mac, name);
     if (ok)
     {
-        net_guest_mac(&access->guest_link, false, peer->handshake_hash, expected);
-        ok = crypto_verify32(mac, expected) == 0;
+        // Which token it proves says which way it came, whatever the transport.
+        bool by_link = access->guest_open && guest_proved(&access->guest_link, peer, mac);
+        peer->guest_public = !by_link && access->public_open && guest_proved(&access->public_link, peer, mac);
+        ok = by_link || peer->guest_public;
     }
     if (!ok)
     {
@@ -173,7 +201,7 @@ void net_access_on_guest_hello(NetAccess* access, uint32_t index, const uint8_t*
         peer->since = net_seconds();
         return;
     }
-    guest_admit(access, index, event, filled);
+    guest_enter(access, index, event, filled);
 }
 
 // A guest whose hello checked out (and, in a netplay room, its app): a seat,
@@ -188,13 +216,14 @@ static void guest_admit(NetAccess* access, uint32_t index, NetAccessEvent* event
         // No seat, or no place: every real session (paired devices and
         // guests together) is taken (NET_MAX_SESSIONS).
         uint8_t host_mac[NET_GUEST_MAC_SIZE];
-        net_guest_mac(&access->guest_link, true, peer->handshake_hash, host_mac);
+        net_guest_mac(guest_link_of(access, peer), true, peer->handshake_hash, host_mac);
         net_access_send_control(access, index, net_guest_write_full(access->out.data(), access->out.size(), host_mac));
         net_session_close(&access->session, index);
         peer->state = NetAccessPeerState::none;
         access->guest_full_count++;
         host_log(LogLevel::info, "Network: guest \"%s\" came with the link, but every seat is taken", name);
         event->type = NetAccessEventType::guest_full;
+        event->guest_public = peer->guest_public;
         net_device_info_set_name(&event->info, name);
         *filled = true;
         return;
@@ -226,6 +255,7 @@ static void guest_admit(NetAccess* access, uint32_t index, NetAccessEvent* event
              static_cast<unsigned>(seats.spectator_seats));
     event->type = NetAccessEventType::guest_joined;
     event->guest = true;
+    event->guest_public = peer->guest_public;
     event->guest_level = peer->guest_level;
     event->caps = NET_CAP_STREAM;
     event->netplay_seat = peer->netplay_seat;
@@ -254,7 +284,7 @@ void net_access_on_guest_app(NetAccess* access, uint32_t index, const uint8_t* d
         *filled = true;
         return;
     }
-    guest_admit(access, index, event, filled);
+    guest_enter(access, index, event, filled);
 }
 
 // A peer waiting in a netplay room is told it isn't piccolo (bye netplay_app)
@@ -266,6 +296,7 @@ void net_access_netplay_refuse_app(NetAccess* access, uint32_t index, NetAccessE
     net_session_close(&access->session, index);
     event->type = NetAccessEventType::netplay_refused;
     event->guest = true;
+    event->guest_public = peer->guest_public;
     event->guest_bye = NetGuestBye::netplay_app;
     net_device_info_set_name(&event->info, peer->guest_name);
     peer->state = NetAccessPeerState::none;
@@ -477,6 +508,134 @@ void net_access_guest_open(NetAccess* access, const NetGuestLink* link, uint32_t
     net_access_beacon_refresh_ids(access);
 }
 
+// --- the public room --------------------------------------------------------
+
+bool net_access_guest_way_open(const NetAccess* access)
+{
+    return access->guest_open || access->public_open;
+}
+
+// Fills in what isn't the app's to say, and lays the info out as it is
+// published. False if the beacon wouldn't take it.
+static bool public_info_encode(const NetAccess* access, const BeaconId* meeting, const NetGuestSeats* seats,
+                               BeaconRoomInfo* info, uint8_t* out)
+{
+    // More may be in than there are seats now (net_access_guest_set_seats
+    // drops nobody): full, for the list.
+    info->players_in = seats->players < seats->player_seats ? seats->players : seats->player_seats;
+    info->player_seats = seats->player_seats;
+    info->spectators_in = seats->spectators < seats->spectator_seats ? seats->spectators : seats->spectator_seats;
+    info->spectator_seats = seats->spectator_seats;
+    net_guest_host_check(meeting, access->host_key, info->host_check);
+    return beacon_room_info_encode(info, out) && beacon_room_info_allowed(info);
+}
+
+bool net_access_public_open(NetAccess* access, const uint8_t* owner_key, const BeaconRoomInfo* info, uint32_t players,
+                            uint32_t spectators)
+{
+    NetGuestLink link;
+    net_guest_public_link_from_owner(owner_key, &link);
+    BeaconRoomInfo checked = *info;
+    uint8_t encoded[BEACON_ROOM_INFO_SIZE];
+    NetGuestSeats seats;
+    seats.player_seats = 1;   // (any that stand: the real ones are filled in below)
+    if (!public_info_encode(access, &link.meeting, &seats, &checked, encoded))
+    {
+        return false;
+    }
+    net_access_guest_set_seats(access, players, spectators);
+    access->public_link = link;
+    access->public_info = checked;
+    access->public_stale = true;
+    access->public_open = true;
+    access->session.host.discovery_local_only = true;   // strangers are sent to our port now
+    net_signal_host_set_public_room(&access->signal, &link.meeting, link.signal_key, owner_key, encoded);
+    net_access_public_refresh(access);
+    net_access_beacon_refresh_ids(access);
+    return true;
+}
+
+bool net_access_public_set_info(NetAccess* access, const BeaconRoomInfo* info)
+{
+    BeaconRoomInfo checked = *info;
+    uint8_t encoded[BEACON_ROOM_INFO_SIZE];
+    NetGuestSeats seats = net_access_guest_seats(access);
+    if (!access->public_open || !public_info_encode(access, &access->public_link.meeting, &seats, &checked, encoded))
+    {
+        return false;
+    }
+    access->public_info = checked;
+    access->public_stale = true;
+    return true;
+}
+
+void net_access_public_refresh(NetAccess* access)
+{
+    if (!access->public_open)
+    {
+        return;
+    }
+    const BeaconRoomInfo* shown = &access->public_info;
+    NetGuestSeats seats = net_access_guest_seats(access);
+    if (!access->public_stale && shown->players_in == seats.players && shown->player_seats == seats.player_seats &&
+        shown->spectators_in == seats.spectators && shown->spectator_seats == seats.spectator_seats)
+    {
+        return;
+    }
+    uint8_t encoded[BEACON_ROOM_INFO_SIZE];
+    if (public_info_encode(access, &access->public_link.meeting, &seats, &access->public_info, encoded))
+    {
+        net_signal_host_set_public_info(&access->signal, encoded);
+    }
+    access->public_stale = false;
+}
+
+void net_access_public_close(NetAccess* access)
+{
+    if (!access->public_open)
+    {
+        return;
+    }
+    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+    {
+        NetAccessPeer* peer = &access->peers[i];
+        if (!peer->guest_public)
+        {
+            continue;
+        }
+        if (peer->state == NetAccessPeerState::asking)
+        {
+            peer->ask_answer = NetAccessAnswer::ended;   // told at the next poll, which reports it
+        }
+        else if (peer->guest_app_wait)
+        {
+            net_session_close(&access->session, i);
+        }
+    }
+    access->public_open = false;
+    access->session.host.discovery_local_only = false;
+    access->public_info = {};
+    net_guest_link_wipe(&access->public_link);
+    net_signal_host_set_public_room(&access->signal, nullptr, nullptr, nullptr, nullptr);
+    net_access_beacon_refresh_ids(access);
+}
+
+void net_access_public_state(const NetAccess* access, NetAccessPublicState* state)
+{
+    *state = {};
+    state->status = net_signal_public_status(&access->signal);
+    if (state->status == NetSignalPublicStatus::off)
+    {
+        return;
+    }
+    const NetSignalPublic* listing = &access->signal.listing;
+    std::snprintf(state->name, sizeof(state->name), "%s", net_name_clean(listing->name).c_str());
+    state->refused = listing->refused;
+    state->refusal = listing->refusal;
+}
+
+// --- kick, ban, close -------------------------------------------------------
+
 // With a guest at `peer`: tells it it was kicked and closes it.
 static void guest_kick(NetAccess* access, uint32_t peer)
 {
@@ -529,6 +688,7 @@ void net_access_guest_drop_stalled(NetAccess* access, uint32_t peer)
 
 void net_access_guest_close(NetAccess* access)
 {
+    net_access_public_close(access);
     for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
     {
         NetAccessPeer* peer = &access->peers[i];
@@ -544,6 +704,7 @@ void net_access_guest_close(NetAccess* access)
             send_guest_bye(access, i, NetGuestBye::ended);
             net_session_close(&access->session, i);
             peer->state = NetAccessPeerState::none;
+            peer->ask_answer = NetAccessAnswer::none;
         }
         else if (peer->guest_only || peer->guest_app_wait)
         {
@@ -666,18 +827,20 @@ uint32_t net_access_guest_netplay_peer(const NetAccess* access, uint16_t seat)
     return NET_NO_PEER;
 }
 
-// --- LAN asks ---------------------------------------------------------------
+// --- asks: from the LAN, and from the public room ---------------------------
 
 static_assert(NET_GUEST_MAX_CORE_NAME == NET_DISCOVERY_ROOM_MAX_CORE && NET_GUEST_MAX_CORE_VERSION == NET_DISCOVERY_ROOM_MAX_CORE,
               "a room's core fits its ROOM reply");
 static_assert(NET_GUEST_MAX_TITLE == NET_DISCOVERY_ROOM_MAX_GAME, "a room's title fits its ROOM reply");
 
-static uint32_t asking_count(const NetAccess* access)
+// Asks waiting that came the same way (each has NET_ACCESS_MAX_ASKING).
+static uint32_t asking_count(const NetAccess* access, bool guest_public)
 {
     uint32_t count = 0;
     for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
     {
-        count += access->peers[i].state == NetAccessPeerState::asking ? 1u : 0u;
+        const NetAccessPeer* peer = &access->peers[i];
+        count += peer->state == NetAccessPeerState::asking && peer->guest_public == guest_public ? 1u : 0u;
     }
     return count;
 }
@@ -685,7 +848,7 @@ static uint32_t asking_count(const NetAccess* access)
 // A room is listed while a netplay room is open with its LAN listing set.
 static bool lan_listed(const NetAccess* access)
 {
-    return access->lan_room && access->guest_open && access->netplay;
+    return access->lan_room && net_access_guest_way_open(access) && access->netplay;
 }
 
 void net_access_guest_set_lan_room(NetAccess* access, const char* host_name, const char* game)
@@ -777,9 +940,11 @@ void net_access_on_guest_ask(NetAccess* access, uint32_t index, const uint8_t* d
         return;
     }
     std::snprintf(peer->guest_name, sizeof(peer->guest_name), "%s", name);
-    if (!lan_listed(access))
+    if (!lan_listed(access) || (access->public_open && peer->remote))
     {
-        host_log(LogLevel::info, "Network: \"%s\" asks to join, but no room is listed on the LAN", name);
+        // With a public room open, only the local network asks this way: the
+        // host's user must not take a stranger for a device at home.
+        host_log(LogLevel::info, "Network: \"%s\" asks to join, but no room is listed on the LAN for it", name);
         refuse_at_once(access, index, NetGuestBye::ended);
         return;
     }
@@ -796,13 +961,25 @@ void net_access_on_guest_ask(NetAccess* access, uint32_t index, const uint8_t* d
         refuse_at_once(access, index, NetGuestBye::ask_refused);
         return;
     }
+    peer->guest_public = false;
+    peer->has_guest_app = true;
+    peer->guest_app = kind;
+    ask_begin(access, index, event, filled);
+}
+
+// An ask that may be shown: `asking` from here, unless it was refused a moment
+// ago or too many wait already.
+static void ask_begin(NetAccess* access, uint32_t index, NetAccessEvent* event, bool* filled)
+{
+    NetAccessPeer* peer = &access->peers[index];
+    const char* name = peer->guest_name;
     if (refused_lately(access, peer->key))
     {
         host_log(LogLevel::info, "Network: \"%s\" was refused a moment ago: its ask isn't shown again yet", name);
         refuse_at_once(access, index, NetGuestBye::ask_refused);
         return;
     }
-    if (asking_count(access) >= NET_ACCESS_MAX_ASKING)
+    if (asking_count(access, peer->guest_public) >= NET_ACCESS_MAX_ASKING)
     {
         host_log(LogLevel::info, "Network: \"%s\" asks to join, but %u asks already wait: refused", name,
                  static_cast<unsigned>(NET_ACCESS_MAX_ASKING));
@@ -811,16 +988,33 @@ void net_access_on_guest_ask(NetAccess* access, uint32_t index, const uint8_t* d
     }
     peer->state = NetAccessPeerState::asking;
     peer->guest_only = false;
-    peer->has_guest_app = true;
-    peer->guest_app = kind;
+    peer->guest_app_wait = false;
     peer->ask_answer = NetAccessAnswer::none;
     peer->since = net_seconds();
-    host_log(LogLevel::info, "Network: \"%s\" found the room on the LAN and asks to join", name);
+    host_log(LogLevel::info, "Network: \"%s\" found the room on %s and asks to join", name,
+             peer->guest_public ? "the public list" : "the LAN");
     event->type = NetAccessEventType::guest_asking;
     event->guest = true;
+    event->guest_public = peer->guest_public;
     std::memcpy(event->key, peer->key, NET_KEY_SIZE);
     net_device_info_set_name(&event->info, name);
     *filled = true;
+}
+
+bool net_access_on_asking_message(NetAccess* access, uint32_t index, const NetSessionEvent* session_event)
+{
+    // A link's guest says its app right behind its hello, so the public
+    // room's may be asking already when it comes (a netplay room waited for it).
+    NetAccessPeer* peer = &access->peers[index];
+    NetAppKind kind = NetAppKind::piccolo;
+    if (!peer->guest_public || peer->has_guest_app || session_event->channel != NetChannel::control ||
+        !net_guest_read_netplay_app(session_event->data, session_event->size, &kind))
+    {
+        return false;
+    }
+    peer->has_guest_app = true;
+    peer->guest_app = kind;
+    return true;
 }
 
 void net_access_ask_end(NetAccess* access, uint32_t index, NetGuestBye bye, NetAccessEvent* event)
@@ -836,6 +1030,7 @@ void net_access_ask_end(NetAccess* access, uint32_t index, NetGuestBye bye, NetA
     event->type = NetAccessEventType::guest_ask_ended;
     event->peer = index;
     event->guest = true;
+    event->guest_public = peer->guest_public;
     event->guest_bye = bye;
     net_device_info_set_name(&event->info, peer->guest_name);
 }
@@ -843,7 +1038,7 @@ void net_access_ask_end(NetAccess* access, uint32_t index, NetGuestBye bye, NetA
 bool net_access_guest_answer(NetAccess* access, uint32_t peer, const uint8_t* key, bool accept)
 {
     const NetAccessPeer* asking = net_access_guest_asking(access, peer);
-    if (asking == nullptr || crypto_verify32(asking->key, key) != 0)
+    if (asking == nullptr || asking->ask_answer == NetAccessAnswer::ended || crypto_verify32(asking->key, key) != 0)
     {
         return false;
     }
@@ -859,6 +1054,11 @@ bool net_access_take_answers(NetAccess* access, NetAccessEvent* event)
         if (peer->state != NetAccessPeerState::asking || peer->ask_answer == NetAccessAnswer::none)
         {
             continue;
+        }
+        if (peer->ask_answer == NetAccessAnswer::ended)
+        {
+            net_access_ask_end(access, i, NetGuestBye::ended, event);
+            return true;
         }
         if (peer->ask_answer == NetAccessAnswer::refuse)
         {

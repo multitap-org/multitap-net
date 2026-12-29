@@ -430,6 +430,22 @@ bool net_beacon_host_receive(NetBeaconHost* beacon, NetHost* host, const BeaconM
     return false;
 }
 
+bool net_beacon_host_introduced(const NetBeaconHost* beacon, const BeaconId* id, NetAddress from, double now)
+{
+    for (uint32_t i = 0; i < NET_BEACON_MAX_PUNCHES; i++)
+    {
+        // An ended punch keeps its meeting until another takes the place.
+        const NetBeaconPunch* punch = &beacon->punches[i];
+        double introduced = punch->until - NET_BEACON_PUNCH_SECONDS;
+        if (punch->until > 0.0 && now - introduced < NET_BEACON_INTRODUCED_SECONDS && beacon_id_equal(&punch->id, id) &&
+            net_address_equal(punch->to, from))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 NetBeaconStatus net_beacon_host_status(const NetBeaconHost* beacon, double now)
 {
     if (beacon->server_count == 0)

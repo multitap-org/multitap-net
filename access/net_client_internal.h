@@ -30,6 +30,10 @@ void net_client_on_presence(NetClient* client, const NetSessionEvent* session_ev
 
 // net_client_guest.cpp: joining
 void net_client_guest_done(NetClient* client);
+// A public room's guest met `remote_key`, and it isn't the listed host's.
+bool net_client_other_public_host(const NetClient* client, const uint8_t* remote_key);
+// Hangs up on it: WebRTC next if this was UDP (false), else a refusal in `event` (true).
+bool net_client_leave_other_host(NetClient* client, NetClientEvent* event);
 
 // net_client_guest.cpp: the host's guest messages, our hello
 void net_client_on_guest_control(NetClient* client, const uint8_t* data, size_t size, NetClientEvent* event);

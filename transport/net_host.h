@@ -214,6 +214,10 @@ struct NetHost
     bool        room_open = false;
     NetDiscoveryRoom room;
     uint32_t    rooms_requests_answered = 0;
+    // A listener that strangers from the internet are sent to (a public room):
+    // only the local network's requests get an answer, which says our name.
+    bool        discovery_local_only = false;
+    bool        loopback_is_remote = false;   // tests set it: loopback counts as the internet (net_host_is_local)
     uint32_t    rooms_nonce = 0;           // of our last ROOMS request (client)
     double      rooms_asked_at = 0.0;      // net_seconds() when it went (the PING)
     NetDiscoveryRoom rooms_found[NET_MAX_DISCOVERED];
@@ -355,6 +359,9 @@ uint32_t net_host_peer_silent_ms(const NetHost* host, uint32_t peer);
 // Polite: queued data is sent first, then `disconnected` follows.
 void net_host_disconnect(NetHost* host, uint32_t peer);
 NetTransport net_host_peer_transport(const NetHost* host, uint32_t peer);
+// `address` is on the local network (net_address_is_local). Only for what came
+// over UDP: a WebRTC peer has no address here.
+bool net_host_is_local(const NetHost* host, NetAddress address);
 
 // --- WebRTC (net_rtc.h): the same peers, through data channels -----------
 // Signaling is the caller's: `signal` events carry blobs for the other side,
