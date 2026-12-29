@@ -111,6 +111,27 @@ bool net_guest_link_make(NetGuestLink* link);
 bool net_guest_link_from_token(const char* token, NetGuestLink* link);
 void net_guest_link_wipe(NetGuestLink* link);
 
+// A public room's link (the beacon's PROTOCOL.md, "Public rooms"): its token is
+// on the beacon's list for anybody, so nothing derived from it proves who the
+// host is. It starts one step earlier, at the owner key, which the host makes
+// for this room and gives to the beacon only (PUBLISH):
+//   owner key  = 32 random bytes
+//   token      = 26 base32 characters of BLAKE2b-256("multitap public room v1" || owner key)
+// and from the token on it is a guest link like any other. Never the private
+// link's token: that one stays between the host and its guests.
+constexpr size_t NET_GUEST_OWNER_KEY_SIZE = BEACON_OWNER_KEY_SIZE;
+// A new owner key (to `owner_key`, the caller wipes it) and its link. False if
+// there's no randomness.
+bool net_guest_public_link_make(uint8_t* owner_key, NetGuestLink* link);
+void net_guest_public_link_from_owner(const uint8_t* owner_key, NetGuestLink* link);
+
+// Which device a public room's host is, in its room info:
+//   host check = BLAKE2b-256("multitap public host v1" || meeting id || host's static public key)
+// A guest compares it with the key it met in the handshake
+// (net_client_join_public): anybody with the token can answer as the host.
+constexpr size_t NET_GUEST_HOST_CHECK_SIZE = 32;
+void net_guest_host_check(const BeaconId* meeting, const uint8_t* host_public_key, uint8_t* check);
+
 // "https://<beacon>/join/<room>#<token>". Returns the length, 0 if it doesn't fit.
 size_t net_guest_link_url(const NetGuestLink* link, const char* beacon, char* out, size_t capacity);
 

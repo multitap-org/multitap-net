@@ -553,6 +553,9 @@ void net_signal_receive(NetSignal* signal, NetSession* session, const uint8_t* d
     case BeaconSignalingType::LEFT:
     case BeaconSignalingType::JOIN:
     case BeaconSignalingType::LEAVE:
+    case BeaconSignalingType::PUBLISH:
+    case BeaconSignalingType::PUBLISHED:
+    case BeaconSignalingType::PING_SIGNAL:
         break;
     }
 }

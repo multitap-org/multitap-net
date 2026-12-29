@@ -93,6 +93,35 @@ void net_guest_link_wipe(NetGuestLink* link)
     *link = {};
 }
 
+void net_guest_public_link_from_owner(const uint8_t* owner_key, NetGuestLink* link)
+{
+    uint8_t hash[32];
+    labeled_hash(hash, sizeof(hash), "multitap public room v1", owner_key, NET_GUEST_OWNER_KEY_SIZE);
+    char token[NET_GUEST_TOKEN_SIZE + 1];
+    base32_chars(hash, NET_GUEST_TOKEN_SIZE, token);
+    net_guest_link_from_token(token, link);   // (always a valid token)
+    crypto_wipe(hash, sizeof(hash));
+}
+
+bool net_guest_public_link_make(uint8_t* owner_key, NetGuestLink* link)
+{
+    if (!net_random_bytes(owner_key, NET_GUEST_OWNER_KEY_SIZE))
+    {
+        *link = {};
+        return false;
+    }
+    net_guest_public_link_from_owner(owner_key, link);
+    return true;
+}
+
+void net_guest_host_check(const BeaconId* meeting, const uint8_t* host_public_key, uint8_t* check)
+{
+    uint8_t bytes[BEACON_ID_SIZE + NET_KEY_SIZE];
+    std::memcpy(bytes, meeting->bytes, BEACON_ID_SIZE);
+    std::memcpy(bytes + BEACON_ID_SIZE, host_public_key, NET_KEY_SIZE);
+    labeled_hash(check, NET_GUEST_HOST_CHECK_SIZE, "multitap public host v1", bytes, sizeof(bytes));
+}
+
 size_t net_guest_link_url(const NetGuestLink* link, const char* beacon, char* out, size_t capacity)
 {
     int written = std::snprintf(out, capacity, "https://%s/join/%s#%s", beacon, link->room, link->token);

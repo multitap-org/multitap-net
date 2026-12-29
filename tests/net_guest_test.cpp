@@ -49,6 +49,49 @@ static void test_derivations()
     check(net_guest_link_from_token(a.token, &again) && std::strcmp(again.room, a.room) == 0, "a link's token gives its room");
 }
 
+// A public room's link and its host check (the beacon's PROTOCOL.md, "Public
+// rooms"; vectors as above, the same as deps/beacon tests/http_test.cpp's).
+static void test_public_link()
+{
+    uint8_t owner[NET_GUEST_OWNER_KEY_SIZE];
+    uint8_t host_key[NET_KEY_SIZE];
+    for (size_t i = 0; i < sizeof(owner); i++)
+    {
+        owner[i] = static_cast<uint8_t>(i);
+        host_key[i] = static_cast<uint8_t>(i + 32);
+    }
+    NetGuestLink link;
+    net_guest_public_link_from_owner(owner, &link);
+    check(std::strcmp(link.token, "ahi72vccru7tqnl2245as7u6h2") == 0, "a public link's token (vector)");
+    check(std::strcmp(link.room, "sofljfzk2jd3q") == 0, "its room (vector)");
+    check(hex(link.meeting.bytes, 16) == "9b307e22c7c454c6cb0979d377152aeb", "its meeting id (vector)");
+    NetGuestLink same;
+    check(net_guest_link_from_token(link.token, &same) && std::memcmp(&same, &link, sizeof(link)) == 0,
+          "from the token on it's a guest link like any other");
+
+    uint8_t host[NET_GUEST_HOST_CHECK_SIZE];
+    net_guest_host_check(&link.meeting, host_key, host);
+    check(hex(host, sizeof(host)) == "05cf4c42cb5123113054b15f4e3efa80613be4d72d15fbb78a227950ddc73470",
+          "host check (vector)");
+    uint8_t other[NET_GUEST_HOST_CHECK_SIZE];
+    BeaconId meeting = link.meeting;
+    meeting.bytes[15] ^= 1;
+    net_guest_host_check(&meeting, host_key, other);
+    check(std::memcmp(host, other, sizeof(host)) != 0, "another room's host check isn't this one's");
+    host_key[0] ^= 1;
+    net_guest_host_check(&link.meeting, host_key, other);
+    check(std::memcmp(host, other, sizeof(host)) != 0, "another device's neither");
+
+    uint8_t owner_a[NET_GUEST_OWNER_KEY_SIZE];
+    uint8_t owner_b[NET_GUEST_OWNER_KEY_SIZE];
+    NetGuestLink a;
+    NetGuestLink b;
+    check(net_guest_public_link_make(owner_a, &a) && net_guest_public_link_make(owner_b, &b), "new public links");
+    check(std::memcmp(owner_a, owner_b, sizeof(owner_a)) != 0 && std::strcmp(a.token, b.token) != 0, "they differ");
+    net_guest_public_link_from_owner(owner_a, &same);
+    check(std::strcmp(same.token, a.token) == 0, "the owner key gives its link again");
+}
+
 static void test_links()
 {
     NetGuestLink link;
@@ -490,6 +533,7 @@ static void test_netplay_route()
 int main()
 {
     test_derivations();
+    test_public_link();
     test_links();
     test_messages();
     test_titles();
