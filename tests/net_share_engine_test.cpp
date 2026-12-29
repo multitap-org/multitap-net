@@ -507,7 +507,6 @@ int main(int argc, char** argv)
         std::string source = local + "/quiet.bin";
         make_file(&source, 100000, 7);
         Wire wire;
-        Run run;
         check(begin_copy(&folders, &sender, &receiver, 11, &source, 100000, "games/quiet.bin", 0, &target, &part,
                          &offset),
               "quiet copy begins");
@@ -538,7 +537,6 @@ int main(int argc, char** argv)
         std::string source = local + "/hold.bin";
         make_file(&source, 100000, 8);
         Wire wire;
-        Run run;
         check(begin_copy(&folders, &sender, &receiver, 12, &source, 100000, "games/hold.bin", 0, &target, &part,
                          &offset),
               "held copy begins");

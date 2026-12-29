@@ -1307,7 +1307,8 @@ static void test_host_with_two_addresses()
     two.asked = open_socket();
     two.answers = open_socket();
     ENetSocket stranger = open_socket();
-    enet_address_set_host_ip(&two.listener, "::ffff:127.0.0.1");
+    // (_new, as net_address.cpp: on Windows the other one doesn't read every address.)
+    check(enet_address_set_host_ip_new(&two.listener, "127.0.0.1") == 0, "two addresses: the listener's");
     two.listener.port = net_host_port(&listener);
 
     NetAddress asked;
