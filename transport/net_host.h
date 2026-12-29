@@ -292,12 +292,17 @@ void net_host_set_room(NetHost* host, const NetDiscoveryRoom* room);
 // request makes replies to an older one stale.
 bool net_host_discover_rooms(NetHost* host);
 bool net_host_discover_rooms_at(NetHost* host, NetAddress address);
+// The last request again, to one address: the host of a room already found
+// (a broadcast is often lost on Wi-Fi, a datagram to one device hardly ever).
+bool net_host_discover_rooms_also(NetHost* host, NetAddress address);
 
 // One datagram of our own (a beacon message) on the host's socket, outside
 // ENet: what NAT traversal needs (the beacon must see the socket ENet uses).
 bool net_host_send_datagram(NetHost* host, NetAddress to, const uint8_t* data, size_t size);
 
 // Starts connecting; `connected` (or `disconnected`) follows from net_host_poll.
+// A host with several addresses may answer from another one: the connection
+// goes on there (net_host.cpp, follow_answer).
 bool net_host_connect(NetHost* host, NetAddress address, uint32_t* peer);
 bool net_host_send(NetHost* host, uint32_t peer, NetChannel channel, const uint8_t* data, size_t size);
 // How a connection is doing, as ENet measures it on its own (it pings an

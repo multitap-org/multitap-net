@@ -1846,6 +1846,42 @@ static void test_discovery_list()
     delete list;
 }
 
+// LOCAL NETWORK's list: one row for a host that answers from two addresses
+// (the LAN's and Tailscale's), which keeps the first while it answers from it.
+static void test_room_list()
+{
+    NetRoomList list;
+    NetEvent event;
+    event.type = NetEventType::room;
+    event.room.port = 25600;
+    event.room.mode = 1;
+    event.room.seats = 3;
+    event.room.seats_free = 3;
+    event.room.key_id[0] = 7;
+    NetAddress lan;
+    NetAddress other;
+    net_address_from_text("192.168.1.10", 25600, &lan);
+    net_address_from_text("100.64.0.10", 25600, &other);
+    event.address = lan;
+    check(net_room_list_take(&list, &event, 1.0) && list.count == 1, "rooms list: a room is kept");
+    event.address = other;
+    event.room.seats_free = 2;
+    net_room_list_take(&list, &event, 3.0);
+    check(list.count == 1 && list.found[0].room.seats_free == 2 && net_address_equal(list.found[0].address, lan),
+          "rooms list: its host's other address refreshes the same row");
+    net_room_list_expire(&list, 3.0 + NET_ROOM_LIST_GONE_SECONDS - 0.5);
+    check(list.count == 1, "rooms list: heard from the other address, it stays");
+    net_room_list_take(&list, &event, 1.5 + NET_ROOM_LIST_GONE_SECONDS);
+    check(list.count == 1 && net_address_equal(list.found[0].address, other),
+          "rooms list: it takes the address that still answers");
+    event.address = lan;
+    event.room.key_id[0] = 8;
+    net_room_list_take(&list, &event, 2.0 + NET_ROOM_LIST_GONE_SECONDS);
+    check(list.count == 2, "rooms list: another host is another row");
+    net_room_list_expire(&list, 2.0 + 2.0 * NET_ROOM_LIST_GONE_SECONDS + 0.5);
+    check(list.count == 0, "rooms list: rooms not heard from for the gone time are dropped");
+}
+
 // Files without read permission (save-permission): a paired list or a key in
 // a folder that can't be entered, or a key file chmod'ed 0, is unreadable,
 // never "nobody paired yet" or "no key yet"; nothing is written over it.

@@ -12,6 +12,20 @@ void net_room_list_set_own_key(NetRoomList* list, const uint8_t* public_key)
     list->own_known = true;
 }
 
+// The room of the host with this key id and port, wherever it answers from, or -1.
+static int32_t find_host(const NetRoomList* list, const NetDiscoveryRoom* room)
+{
+    for (uint32_t i = 0; i < list->count; i++)
+    {
+        const NetDiscoveryRoom* found = &list->found[i].room;
+        if (found->port == room->port && std::memcmp(found->key_id, room->key_id, NET_DISCOVERY_KEY_ID_SIZE) == 0)
+        {
+            return static_cast<int32_t>(i);
+        }
+    }
+    return -1;
+}
+
 bool net_room_list_take(NetRoomList* list, const NetEvent* event, double now)
 {
     if (event->type != NetEventType::room)
@@ -31,6 +45,10 @@ bool net_room_list_take(NetRoomList* list, const NetEvent* event, double now)
     NetAddress address = event->address;
     address.port = event->room.port;
     int32_t index = net_room_list_find_address(list, &address);
+    if (index < 0)
+    {
+        index = find_host(list, &event->room);
+    }
     NetFoundRoom* slot = nullptr;
     if (index >= 0)
     {
@@ -52,6 +70,14 @@ bool net_room_list_take(NetRoomList* list, const NetEvent* event, double now)
                  event->room.host_name, where, event->room.core_name, event->room.core_version,
                  static_cast<unsigned>(event->room.mode), static_cast<unsigned>(event->room.seats_free),
                  static_cast<unsigned>(event->room.seats));
+    }
+    if (now - slot->address_seen_at > NET_ROOM_LIST_GONE_SECONDS)
+    {
+        slot->address = address;   // new, or it answers only from here now
+    }
+    if (net_address_equal(slot->address, address))
+    {
+        slot->address_seen_at = now;
     }
     slot->room = event->room;
     slot->seen_at = now;
@@ -85,8 +111,12 @@ bool net_room_list_update(NetRoomList* list, NetHost* host, double now)
     bool asked = false;
     if (now >= list->next_ask)
     {
-        list->next_ask = now + NET_ROOM_LIST_ASK_SECONDS;
+        list->next_ask = now + (list->count > 0 ? NET_ROOM_LIST_ASK_SECONDS : NET_ROOM_LIST_FIRST_SECONDS);
         net_host_discover_rooms(host);
+        for (uint32_t i = 0; i < list->count; i++)
+        {
+            net_host_discover_rooms_also(host, list->found[i].address);
+        }
         asked = true;
     }
     NetEvent event;

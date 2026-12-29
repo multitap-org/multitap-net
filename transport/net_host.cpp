@@ -155,6 +155,60 @@ static void stamp_heard(NetHost* host, const ENetAddress* from)
     }
 }
 
+// A host with several addresses may answer from another one than we connected
+// to: Windows sends to a LAN address through Tailscale when the host shares
+// that subnet there, and the host then answers from its Tailscale address
+// (Andrés, 2026-12-29: ASK TO JOIN never arrived). ENet drops what doesn't
+// come from the peer's address, so our connection moves to the address that
+// answers. Only while it is connecting, and only for a VERIFY_CONNECT with
+// its connect id (32 random bits, sent to that host alone); who the host is,
+// its key says once connected, as ever.
+static void follow_answer(ENetHost* enet)
+{
+    const uint8_t* data = enet->receivedData;
+    size_t size = enet->receivedDataLength;
+    if (size < sizeof(ENetProtocolHeaderMinimal))
+    {
+        return;
+    }
+    uint32_t head = (static_cast<uint32_t>(data[0]) << 8) | data[1];
+    uint32_t index = head & ~static_cast<uint32_t>(ENET_PROTOCOL_HEADER_FLAG_MASK | ENET_PROTOCOL_HEADER_SESSION_MASK);
+    if (index >= enet->peerCount || (head & static_cast<uint32_t>(ENET_PROTOCOL_HEADER_FLAG_COMPRESSED)) != 0)
+    {
+        return;
+    }
+    ENetPeer* peer = &enet->peers[index];
+    if (peer->state != ENET_PEER_STATE_CONNECTING ||
+        (peer->address.port == enet->receivedAddress.port && enet_host_equal(peer->address.host, enet->receivedAddress.host)))
+    {
+        return;
+    }
+    bool sent_time = (head & static_cast<uint32_t>(ENET_PROTOCOL_HEADER_FLAG_SENT_TIME)) != 0;
+    size_t at = sent_time ? sizeof(ENetProtocolHeader) : sizeof(ENetProtocolHeaderMinimal);
+    // The host acknowledges our CONNECT first, in the same datagram.
+    while (at + sizeof(ENetProtocolAcknowledge) <= size &&
+           (data[at] & ENET_PROTOCOL_COMMAND_MASK) == ENET_PROTOCOL_COMMAND_ACKNOWLEDGE)
+    {
+        at += sizeof(ENetProtocolAcknowledge);
+    }
+    ENetProtocolVerifyConnect verify;
+    if (at + sizeof(verify) > size || (data[at] & ENET_PROTOCOL_COMMAND_MASK) != ENET_PROTOCOL_COMMAND_VERIFY_CONNECT)
+    {
+        return;
+    }
+    std::memcpy(&verify, data + at, sizeof(verify));
+    if (verify.connectID != peer->connectID)   // (both as they travel, as ENet compares them)
+    {
+        return;
+    }
+    char asked[64];
+    char answers[64];
+    net_address_to_text(net_address_from_enet(&peer->address), asked, sizeof(asked));
+    net_address_to_text(net_address_from_enet(&enet->receivedAddress), answers, sizeof(answers));
+    host_log(LogLevel::info, "Network: the host at %s answers from %s: connecting there", asked, answers);
+    peer->address = enet->receivedAddress;
+}
+
 // Our datagrams, before ENet looks at them. 1 = ours (handled), 0 = ENet's.
 // Anything that isn't exactly one of our packets goes on to ENet, which drops
 // what isn't its own (see net_discovery.h for why ours never look like ENet's).
@@ -215,6 +269,7 @@ static int ENET_CALLBACK intercept(ENetHost* enet, void* event)
     bool discovery_reply = net_discovery_read_reply(data, size, &reply);
     if (!discovery_reply)
     {
+        follow_answer(enet);
         stamp_heard(host, &enet->receivedAddress);   // ENet's: from a peer (an ack, a ping, data)
     }
     if (discovery_reply)
@@ -843,15 +898,19 @@ void net_host_set_room(NetHost* host, const NetDiscoveryRoom* room)
     host->room = room != nullptr ? *room : NetDiscoveryRoom{};
 }
 
-static bool discover_rooms_to(NetHost* host, const ENetAddress* to)
+// `fresh`: as in discover_to.
+static bool discover_rooms_to(NetHost* host, const ENetAddress* to, bool fresh)
 {
     if (host->enet == nullptr)
     {
         return false;
     }
-    host->rooms_nonce = random_u32();
-    host->rooms_count = 0;   // replies to an older request are stale now
-    host->rooms_asked_at = net_seconds();
+    if (fresh)
+    {
+        host->rooms_nonce = random_u32();
+        host->rooms_count = 0;   // replies to an older request are stale now
+        host->rooms_asked_at = net_seconds();
+    }
     uint8_t packet[NET_DISCOVERY_ROOMS_REQUEST_SIZE];
     size_t size = net_discovery_write_rooms_request(packet, sizeof(packet), host->rooms_nonce);
     if (!send_raw(host->enet, to, packet, size))
@@ -865,13 +924,19 @@ static bool discover_rooms_to(NetHost* host, const ENetAddress* to)
 bool net_host_discover_rooms(NetHost* host)
 {
     ENetAddress to = broadcast_to(NET_DISCOVERY_PORT);
-    return discover_rooms_to(host, &to);
+    return discover_rooms_to(host, &to, true);
 }
 
 bool net_host_discover_rooms_at(NetHost* host, NetAddress address)
 {
     ENetAddress to = net_address_to_enet(address);
-    return discover_rooms_to(host, &to);
+    return discover_rooms_to(host, &to, true);
+}
+
+bool net_host_discover_rooms_also(NetHost* host, NetAddress address)
+{
+    ENetAddress to = net_address_to_enet(address);
+    return discover_rooms_to(host, &to, false);
 }
 
 bool net_host_send_datagram(NetHost* host, NetAddress to, const uint8_t* data, size_t size)

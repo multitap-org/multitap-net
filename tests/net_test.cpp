@@ -11,6 +11,8 @@
 //     handshake;
 //   - older peers with fewer channels (4, before `link`), either side: they
 //     connect, and `link` is refused to them while the others go through.
+//   - a host that answers from another address than the one connected to: the
+//     connection moves there, but only for our own connect id;
 //   - netplay rooms on the LAN (ROOMS / ROOM): round trips, malformed packets
 //     refused, and a listener that answers ROOMS only while it has a room;
 // Broadcast isn't checked here (whether 255.255.255.255 reaches loopback
@@ -1184,6 +1186,145 @@ static void test_discovery_port()
     net_host_destroy(&first);
 }
 
+// --- a host that answers from another address --------------------------------
+
+// Two sockets in front of a listener, as a host with two addresses: what
+// comes to either goes to the listener from `answers`, which is also where
+// the listener's datagrams go out to the client.
+struct TwoAddresses
+{
+    ENetSocket  asked = ENET_SOCKET_NULL;
+    ENetSocket  answers = ENET_SOCKET_NULL;
+    ENetAddress listener = {};
+    ENetAddress client = {};
+    bool        client_known = false;
+    uint32_t    from_client_at_answers = 0;   // the client's datagrams that came to `answers`
+};
+
+static ENetSocket open_socket()
+{
+    ENetSocket opened = enet_socket_create(ENET_SOCKET_TYPE_DATAGRAM);
+    enet_socket_set_option(opened, ENET_SOCKOPT_IPV6_V6ONLY, 0);
+    enet_socket_set_option(opened, ENET_SOCKOPT_NONBLOCK, 1);
+    ENetAddress any = {};
+    any.host = ENET_HOST_ANY;
+    check(opened != ENET_SOCKET_NULL && enet_socket_bind(opened, &any) == 0, "two addresses: a socket opened");
+    return opened;
+}
+
+static uint16_t socket_port(ENetSocket opened)
+{
+    ENetAddress bound = {};
+    enet_socket_get_address(opened, &bound);
+    return bound.port;
+}
+
+static bool same_address(const ENetAddress* a, const ENetAddress* b)
+{
+    return a->port == b->port && std::memcmp(&a->host, &b->host, sizeof(a->host)) == 0;
+}
+
+static void forward_from(TwoAddresses* two, ENetSocket from_socket)
+{
+    uint8_t data[2048];
+    for (;;)
+    {
+        ENetBuffer buffer = {};
+        buffer.data = data;
+        buffer.dataLength = sizeof(data);
+        ENetAddress from = {};
+        int size = enet_socket_receive(from_socket, &from, &buffer, 1);
+        if (size <= 0)
+        {
+            return;
+        }
+        buffer.dataLength = static_cast<size_t>(size);
+        if (same_address(&from, &two->listener))
+        {
+            if (two->client_known)
+            {
+                enet_socket_send(two->answers, &two->client, &buffer, 1);
+            }
+            continue;
+        }
+        two->client = from;
+        two->client_known = true;
+        two->from_client_at_answers += from_socket == two->answers ? 1u : 0u;
+        enet_socket_send(two->answers, &two->listener, &buffer, 1);
+    }
+}
+
+// A VERIFY_CONNECT with a connect id that isn't the client's, from a stranger.
+static void send_false_verify(ENetSocket stranger, const ENetAddress* client)
+{
+    uint8_t data[sizeof(ENetProtocolHeaderMinimal) + sizeof(ENetProtocolVerifyConnect)] = {};
+    ENetProtocolVerifyConnect verify = {};
+    verify.header.command = ENET_PROTOCOL_COMMAND_VERIFY_CONNECT;
+    verify.connectID = 0x01020304u;
+    std::memcpy(data + sizeof(ENetProtocolHeaderMinimal), &verify, sizeof(verify));   // (peer 0, no flags)
+    ENetBuffer buffer = {};
+    buffer.data = data;
+    buffer.dataLength = sizeof(data);
+    enet_socket_send(stranger, client, &buffer, 1);
+}
+
+static void test_host_with_two_addresses()
+{
+    NetHost listener;
+    NetHost client;
+    check(net_host_create_listener(&listener, 0, "TWO") && net_host_create_client(&client), "two addresses: hosts created");
+    TwoAddresses two;
+    two.asked = open_socket();
+    two.answers = open_socket();
+    ENetSocket stranger = open_socket();
+    enet_address_set_host_ip(&two.listener, "::ffff:127.0.0.1");
+    two.listener.port = net_host_port(&listener);
+
+    NetAddress asked;
+    net_address_from_text("127.0.0.1", socket_port(two.asked), &asked);
+    uint32_t peer = NET_NO_PEER;
+    check(net_host_connect(&client, asked, &peer), "two addresses: connecting");
+    bool connected = false;
+    bool heard = false;
+    bool false_sent = false;
+    for (int i = 0; i < 300 && !heard; i++)
+    {
+        NetEvent event;
+        while (net_host_poll(&client, &event))
+        {
+            if (event.type == NetEventType::connected)
+            {
+                connected = true;
+                check(net_host_send(&client, peer, NetChannel::control, reinterpret_cast<const uint8_t*>("hello"), 5),
+                      "two addresses: a message sent");
+            }
+            check(event.type != NetEventType::disconnected, "two addresses: still connected");
+        }
+        forward_from(&two, two.asked);
+        forward_from(&two, two.answers);
+        if (two.client_known && !false_sent)
+        {
+            false_sent = true;   // before the listener's own answer
+            send_false_verify(stranger, &two.client);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            net_host_poll(&client, &event);
+            check(!connected && two.from_client_at_answers == 0, "two addresses: another connect id is no answer");
+        }
+        while (net_host_poll(&listener, &event))
+        {
+            heard = heard || (event.type == NetEventType::received && event.size == 5 && std::memcmp(event.data, "hello", 5) == 0);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    check(connected, "two addresses: connected though the host answers from another one");
+    check(heard && two.from_client_at_answers > 0, "two addresses: the messages go to the address that answers");
+    enet_socket_destroy(stranger);
+    enet_socket_destroy(two.asked);
+    enet_socket_destroy(two.answers);
+    net_host_destroy(&client);
+    net_host_destroy(&listener);
+}
+
 int main()
 {
     test_discovery_rate();
@@ -1198,6 +1339,7 @@ int main()
     test_discovery_port();
     test_room_answers();
     test_ipv6();
+    test_host_with_two_addresses();
     test_session();
     test_older_peers();
     test_address_limits();
