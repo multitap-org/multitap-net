@@ -2968,6 +2968,7 @@ int main(int argc, char** argv)
     }
     test_pair_codes();
     test_discovery_list();   // after net_init: Windows reads addresses through Winsock
+    test_room_list();
     if (argc > 1)
     {
         host_fs_make_directories(argv[1]);
