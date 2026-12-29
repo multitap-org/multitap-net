@@ -58,6 +58,22 @@ static void test_links()
               std::string(url) == "https://beacon.get-piccolo.app/join/7hqelxhbgx2e3#abcdefghijklmnopqrstuvwxyz",
           "the link");
     check(net_guest_link_url(&link, "beacon.get-piccolo.app", url, 20) == 0 && url[0] == '\0', "a link that doesn't fit");
+    // piccolo's own link (a netplay room): the default beacon goes unsaid.
+    check(net_guest_link_app_url(&link, "beacon.get-piccolo.app", url, sizeof(url)) > 0 &&
+              std::strcmp(url, (std::string("piccolo://join/") + link.room + "#" + link.token).c_str()) == 0,
+          "piccolo's link, default beacon");
+    check(net_guest_link_app_url(&link, "my.beacon:8443", url, sizeof(url)) > 0 &&
+              std::strcmp(url, (std::string("piccolo://join/") + link.room + "#" + link.token + "&b=my.beacon:8443").c_str()) == 0,
+          "piccolo's link, its own beacon");
+    {
+        NetGuestLink back;
+        char named[NET_GUEST_MAX_BEACON];
+        check(net_guest_link_parse(url, &back, named, sizeof(named)) && std::strcmp(back.token, link.token) == 0 &&
+                  std::strcmp(named, "my.beacon:8443") == 0,
+              "piccolo's link reads back, with its beacon");
+    }
+    check(net_guest_link_app_url(&link, "beacon.get-piccolo.app", url, 20) == 0 && url[0] == '\0',
+          "piccolo's link that doesn't fit");
 
     struct Case
     {
@@ -71,6 +87,7 @@ static void test_links()
         {"piccoletto://join/7hqelxhbgx2e3?t=abcdefghijklmnopqrstuvwxyz", ""},
         {"piccoletto://join/7hqelxhbgx2e3?t=abcdefghijklmnopqrstuvwxyz&b=my.beacon", "my.beacon"},
         {"piccolo://join/7hqelxhbgx2e3#abcdefghijklmnopqrstuvwxyz", ""},
+        {"piccolo://join/7hqelxhbgx2e3#abcdefghijklmnopqrstuvwxyz&b=my.beacon:8443", "my.beacon:8443"},
         {"join=7hqelxhbgx2e3.abcdefghijklmnopqrstuvwxyz", ""},
         {"#join=7hqelxhbgx2e3.abcdefghijklmnopqrstuvwxyz&b=my.beacon", "my.beacon"},
         {"https://get-piccolo.app/play/piccoletto/#join=7hqelxhbgx2e3.abcdefghijklmnopqrstuvwxyz", ""},
