@@ -112,11 +112,6 @@ void net_guest_link_wipe(NetGuestLink* link);
 // "https://<beacon>/join/<room>#<token>". Returns the length, 0 if it doesn't fit.
 size_t net_guest_link_url(const NetGuestLink* link, const char* beacon, char* out, size_t capacity);
 
-// A netplay room's link, for piccolo itself: "piccolo://join/<room>#<token>",
-// with "&b=<beacon>" when `beacon` isn't the default one. Returns the length,
-// 0 if it doesn't fit.
-size_t net_guest_link_app_url(const NetGuestLink* link, const char* beacon, char* out, size_t capacity);
-
 // Any form of the link (above), in either case (typed from piccolo's
 // capitals: read in lowercase). `beacon` gets the beacon's host name when the
 // link names one ("" when it doesn't: the default). False unless the room

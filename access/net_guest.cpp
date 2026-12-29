@@ -5,7 +5,6 @@
 
 #include "host_utf8.h"
 #include "monocypher.h"
-#include "net_beacon.h"
 #include "net_random.h"
 #include "net_wire.h"
 
@@ -97,22 +96,6 @@ void net_guest_link_wipe(NetGuestLink* link)
 size_t net_guest_link_url(const NetGuestLink* link, const char* beacon, char* out, size_t capacity)
 {
     int written = std::snprintf(out, capacity, "https://%s/join/%s#%s", beacon, link->room, link->token);
-    if (written <= 0 || static_cast<size_t>(written) >= capacity)
-    {
-        if (capacity > 0)
-        {
-            out[0] = '\0';
-        }
-        return 0;
-    }
-    return static_cast<size_t>(written);
-}
-
-size_t net_guest_link_app_url(const NetGuestLink* link, const char* beacon, char* out, size_t capacity)
-{
-    bool named = beacon != nullptr && beacon[0] != '\0' && std::strcmp(beacon, NET_BEACON_DEFAULT_SERVER) != 0;
-    int written = std::snprintf(out, capacity, "piccolo://join/%s#%s%s%s", link->room, link->token,
-                                named ? "&b=" : "", named ? beacon : "");
     if (written <= 0 || static_cast<size_t>(written) >= capacity)
     {
         if (capacity > 0)
