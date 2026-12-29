@@ -482,6 +482,21 @@ void net_signal_outgoing(NetSignal* signal, uint32_t peer, const uint8_t* blob, 
     }
 }
 
+bool net_signal_host_pairing_peer(const NetSignal* signal, const char* slot, uint32_t peer)
+{
+    BeaconId id;
+    net_beacon_pair_id(slot, &id);
+    for (size_t i = 0; i < signal->rooms.size(); i++)
+    {
+        const NetSignalRoom* room = &signal->rooms[i];
+        if (!room->guest && room->peer == peer && beacon_id_equal(&room->room, &id))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 void net_signal_peer_gone(NetSignal* signal, uint32_t peer)
 {
     for (size_t i = 0; i < signal->rooms.size(); i++)

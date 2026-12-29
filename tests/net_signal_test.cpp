@@ -540,6 +540,13 @@ static void public_room_checks(const std::string& dir, const char* url, uint16_t
     check(net_client_join_public(world.guest, &from_list, room.info.host_check, nullptr, 0), "public: the visitor joins");
     public_join_pump(&world, 15000);
     check(world.ready && world.asked == 1 && world.asked_public == 1, "public: the host was asked, and let it in");
+    uint32_t strangers = 0;
+    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+    {
+        const NetAccessPeer* peer = &world.host->peers[i];
+        strangers += peer->state == NetAccessPeerState::guest && peer->remote && !peer->code_meeting ? 1u : 0u;
+    }
+    check(strangers == 1, "public: over WebRTC it is a stranger, on this same machine too");
     check(public_listed(&world, list, 1, 1, 8000), "public: published again at once, with its seat taken");
     guest_leave(&world);
 
@@ -1052,6 +1059,15 @@ int main(int argc, char** argv)
     check(net_client_create(tablet, &tablet_key, &tablet_info, tablet_hosts.c_str()), "tablet created");
     net_client_set_signal(tablet, url.c_str(), nullptr);
     char code[NET_PAIR_CODE_DIGITS + 1];
+    // A public room is open meanwhile: WebRTC counts as the internet, so the
+    // pairing room is what tells the tablet from a stranger.
+    uint8_t owner[NET_GUEST_OWNER_KEY_SIZE];
+    NetGuestLink listed;
+    BeaconRoomInfo room;
+    std::snprintf(room.title, sizeof(room.title), "%s", "Lotus Racer");
+    std::snprintf(room.core_name, sizeof(room.core_name), "%s", "lotus");
+    check(net_guest_public_link_make(owner, &listed) && net_access_public_open(access, owner, &room, 2, 0),
+          "a public room open meanwhile");
     check(net_access_show_code(access, NET_CAPS_ALL, code), "host shows a code (GENERATE PAIRING CODE)");
     check(access_rooms_joined(access, 10000), "the pairing room joined");
     check(net_client_pair_beacon(tablet, nullptr, 0, code), "tablet pairs by signaling");
@@ -1082,6 +1098,7 @@ int main(int argc, char** argv)
     }
     check(tablet_ready && tablet_new, "tablet paired over WebRTC");
     check(host_paired, "host saw it pair");
+    net_access_public_close(access);
     net_client_destroy(tablet);
     delete tablet;
 

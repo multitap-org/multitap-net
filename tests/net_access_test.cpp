@@ -4,7 +4,8 @@
 // waiting, and netplay rooms (the host against bare guest sessions, and a
 // guest client's events), and LAN rooms: the host listed on the LAN, a
 // NetClient's ask accepted, refused, timed out and banned, a link's guest
-// still in at once. The transport under them is checked in net_test.cpp.
+// still in at once, and public rooms (their guests asked about, what
+// strangers are told). The transport under them is checked in net_test.cpp.
 //
 // Exit code 0 = all checks passed. Each failure is printed.
 
@@ -3186,6 +3187,306 @@ static void test_public_room(const char* folder)
 }
 
 // The ask message (net_guest.h): exact, its name cleaned.
+// Which addresses are the local network's.
+static void test_local_addresses()
+{
+    const char* local[] = {"127.0.0.1", "10.1.2.3", "172.16.0.1", "172.31.255.1", "192.168.1.20", "169.254.3.4",
+                           "::1", "fe80::1", "fc00::1", "fd12:3456::7"};
+    const char* remote[] = {"8.8.8.8", "172.15.0.1", "172.32.0.1", "192.169.1.1", "169.253.0.1", "11.0.0.1",
+                            "100.64.0.1", "2001:db8::5", "fec0::1", "::"};
+    NetAddress address;
+    for (size_t i = 0; i < sizeof(local) / sizeof(local[0]); i++)
+    {
+        check(net_address_from_text(local[i], 1, &address) && net_address_is_local(address), local[i]);
+    }
+    for (size_t i = 0; i < sizeof(remote) / sizeof(remote[0]); i++)
+    {
+        check(net_address_from_text(remote[i], 1, &address) && !net_address_is_local(address), remote[i]);
+    }
+}
+
+// `text` is somewhere in what the host sent this guest.
+static bool raw_heard(const RawGuest* guest, const char* text)
+{
+    size_t length = std::strlen(text);
+    const std::vector<std::vector<uint8_t>>* heard[] = {&guest->control, &guest->link};
+    for (size_t k = 0; k < 2; k++)
+    {
+        for (size_t i = 0; i < heard[k]->size(); i++)
+        {
+            const std::vector<uint8_t>* message = &(*heard[k])[i];
+            for (size_t at = 0; at + length <= message->size(); at++)
+            {
+                if (std::memcmp(message->data() + at, text, length) == 0)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+// The first thing the host said to it is exactly this pairing_needed.
+static bool raw_told(const RawGuest* guest, bool open, const NetDeviceInfo* info)
+{
+    uint8_t want[NET_PAIR_MAX_MESSAGE];
+    size_t size = net_message_write_pairing_needed(want, sizeof(want), open, info);
+    return !guest->control.empty() && guest->control[0].size() == size &&
+           std::memcmp(guest->control[0].data(), want, size) == 0;
+}
+
+// Connects guest `index` and says nothing yet; from the internet if `remote`.
+static RawGuest* raw_connect(NetplayLoop* loop, uint32_t index, bool remote)
+{
+    RawGuest* guest = new RawGuest();
+    loop->guests[index] = guest;
+    loop->host.session.host.loopback_is_remote = remote;
+    net_keypair_generate(&guest->key);
+    net_session_create_client(&guest->session, &guest->key);
+    net_session_connect(&guest->session, loop->address, &guest->peer);
+    for (int i = 0; i < 200 && guest->control.empty() && !guest->closed; i++)
+    {
+        netplay_pump(loop, 5);
+    }
+    return guest;
+}
+
+static void raw_say_hello(RawGuest* guest)
+{
+    NetDeviceInfo info = make_info("Stranger", NetAppKind::piccoletto, 0, NET_CAP_GAMEPAD);
+    uint8_t message[NET_PAIR_MAX_MESSAGE];
+    raw_send(guest, NetChannel::control, message, net_message_write_hello(message, sizeof(message), &info));
+}
+
+static void raw_say_pair_ask(RawGuest* guest)
+{
+    uint8_t message[1];
+    raw_send(guest, NetChannel::control, message, net_message_write_pair_ask(message, sizeof(message)));
+}
+
+// Strangers and a public room: they never learn the device's name nor get to
+// pair, while the local network goes on as always.
+static void test_public_privacy(const char* folder)
+{
+    const char* NAME = "Living room";
+    std::string host_trust = std::string(folder) + "/privacy_host_devices.cfg";
+    std::remove(host_trust.c_str());
+    NetKeypair host_key;
+    net_keypair_generate(&host_key);
+    NetDeviceInfo host_info = make_info(NAME, NetAppKind::piccolo, NET_CAPS_ALL, NET_CAP_SHARE);
+    host_info.record_size = 5;
+    std::memcpy(host_info.record, "BUILD", 5);
+    host_info.signature_size = 6;
+    std::memcpy(host_info.signature, "SIGNED", 6);
+    NetplayLoop* loop = new NetplayLoop();
+    NetAccess* host = &loop->host;
+    check(net_access_create(host, 0, &host_info, &host_key, host_trust.c_str()), "privacy: host created");
+    net_address_from_text("127.0.0.1", net_host_port(&host->session.host), &loop->address);
+    NetHost scanner;
+    check(net_host_create_client(&scanner), "privacy: a scanner");
+
+    // No public room: the same bytes as ever, wherever it comes from.
+    RawGuest* early = raw_connect(loop, 0, true);
+    check(raw_told(early, true, &host_info), "privacy: no public room, a remote device is told who we are");
+    raw_say_hello(early);
+    net_host_discover_at(&scanner, loop->address);
+    netplay_pump(loop, 50);
+    check(host->session.host.discovery_requests_answered == 1, "privacy: no public room, discovery is answered");
+
+    uint8_t owner[NET_GUEST_OWNER_KEY_SIZE];
+    NetGuestLink listed;
+    BeaconRoomInfo info;
+    std::snprintf(info.title, sizeof(info.title), "%s", "Lotus Racer");
+    std::snprintf(info.core_name, sizeof(info.core_name), "%s", "lotus");
+    check(net_guest_public_link_make(owner, &listed) && net_access_public_open(host, owner, &info, 2, 1),
+          "privacy: a public room");
+    NetGuestNetplayRoom room;
+    net_guest_core_set(&room.core, "mGBA", "0.10.3", "a1b2c3");
+    net_access_guest_set_netplay(host, &room);
+    net_access_guest_open(host, &listed, 2, 1);   // (a LAN room needs a link: any)
+    net_access_guest_close(host);
+    check(net_access_public_open(host, owner, &info, 2, 1), "privacy: open again");
+    net_access_guest_set_netplay(host, &room);
+
+    // The one from before can't start pairing now.
+    size_t from = loop->events.size();
+    raw_say_pair_ask(early);
+    netplay_pump(loop, 150);
+    check(early->closed && host_count(loop, NetAccessEventType::pairing_requested, from, nullptr) == 0,
+          "privacy: a remote device from before the room gets no dialog");
+    raw_leave(loop, 0);
+
+    // Strangers: no name yet, then the room's.
+    NetDeviceInfo blank;
+    blank.kind = NetAppKind::piccolo;
+    RawGuest* stranger = raw_connect(loop, 0, true);
+    check(raw_told(stranger, false, &blank), "privacy: a stranger is told nothing about the device");
+    bool open = true;
+    NetDeviceInfo read;
+    check(net_message_read_pairing_needed(stranger->control[0].data(), stranger->control[0].size(), &open, &read) && !open &&
+              read.name[0] == '\0' && read.offers == 0 && read.record_size == 0 && read.signature_size == 0,
+          "privacy: and what it's told reads");
+    raw_leave(loop, 0);
+    std::snprintf(host->signal.listing.name, sizeof(host->signal.listing.name), "%s", "Lively Lynx");   // (the beacon's)
+    net_device_info_set_name(&blank, "Lively Lynx");
+    from = loop->events.size();
+    stranger = raw_connect(loop, 0, true);
+    check(raw_told(stranger, false, &blank), "privacy: then only the public room's name");
+    raw_say_hello(stranger);
+    raw_say_pair_ask(stranger);
+    netplay_pump(loop, 150);
+    check(stranger->closed && !raw_heard(stranger, NAME) && loop->events.size() == from,
+          "privacy: a stranger can't ask to pair, and the host's user never hears of it");
+    raw_leave(loop, 0);
+    for (uint8_t type = 1; type < NET_MESSAGE_FIRST_APP; type++)
+    {
+        // Every other message of the pairing (and what isn't one): the same.
+        if (type == static_cast<uint8_t>(NetMessage::hello))
+        {
+            continue;
+        }
+        stranger = raw_connect(loop, 0, true);
+        uint8_t message[33] = {};
+        message[0] = type;
+        raw_send(stranger, NetChannel::control, message, sizeof(message));
+        netplay_pump(loop, 60);
+        check(stranger->closed && !raw_heard(stranger, NAME) && loop->events.size() == from, "privacy: nor say anything else");
+        raw_leave(loop, 0);
+    }
+
+    // Let in through the room, all the way to its seat: still not a word.
+    host->session.host.loopback_is_remote = true;
+    from = loop->events.size();
+    RawGuest* guest = raw_join_link(loop, 0, &listed, nullptr, NetAppKind::piccolo, true);
+    NetAccessEvent asked;
+    check(host_count(loop, NetAccessEventType::guest_asking, from, &asked) == 1 && asked.guest_public &&
+              net_access_guest_answer(host, asked.peer, asked.key, true),
+          "privacy: a public guest asks");
+    netplay_pump(loop, 100);
+    raw_send_core(guest, "mGBA", "0.10.3", "a1b2c3");
+    netplay_pump(loop, 100);
+    check(raw_seat(guest) == 1 && net_access_guest_netplay_ready(host, asked.peer), "privacy: it plays");
+    net_access_guest_kick(host, asked.peer);
+    netplay_pump(loop, 150);
+    check(raw_got_bye(guest, NetGuestBye::kicked) && !raw_heard(guest, NAME) && !raw_heard(guest, "BUILD") &&
+              !raw_heard(guest, "SIGNED"),
+          "privacy: a public guest never got the device's name, from the first byte to the last");
+    raw_leave(loop, 0);
+
+    // Requests for lists, from outside and from the LAN.
+    NetGuestLink friends;
+    net_guest_link_make(&friends);
+    net_access_guest_open(host, &friends, 2, 1);
+    net_access_guest_set_lan_room(host, NAME, "Pokemon Emerald");
+    netplay_pump(loop, 20);
+    host->session.host.loopback_is_remote = true;
+    uint32_t rooms_answered = host->session.host.rooms_requests_answered;
+    uint32_t answered = host->session.host.discovery_requests_answered;
+    net_host_discover_at(&scanner, loop->address);
+    net_host_discover_rooms_at(&scanner, loop->address);
+    netplay_pump(loop, 60);
+    check(host->session.host.discovery_requests_answered == answered &&
+              host->session.host.rooms_requests_answered == rooms_answered,
+          "privacy: discovery from outside gets no answer");
+    host->session.host.loopback_is_remote = false;
+    net_host_discover_at(&scanner, loop->address);
+    net_host_discover_rooms_at(&scanner, loop->address);
+    netplay_pump(loop, 60);
+    check(host->session.host.discovery_requests_answered == answered + 1 &&
+              host->session.host.rooms_requests_answered == rooms_answered + 1,
+          "privacy: the local network's does");
+
+    // The LAN's ask is the LAN's.
+    from = loop->events.size();
+    uint8_t ask[NET_GUEST_NETPLAY_MAX_ASK];
+    size_t ask_size = net_guest_write_netplay_ask(ask, sizeof(ask), NetAppKind::piccolo, "Mom");
+    stranger = raw_connect(loop, 0, true);
+    raw_send(stranger, NetChannel::control, ask, ask_size);
+    netplay_pump(loop, 150);
+    check(raw_got_bye(stranger, NetGuestBye::ended) && loop->events.size() == from,
+          "privacy: a stranger can't pass for a device on the LAN");
+    raw_leave(loop, 0);
+
+    // Strangers waiting take nothing from the local network's devices.
+    for (uint32_t i = 0; i < NET_MAX_WAITING_GUESTS; i++)
+    {
+        raw_connect(loop, i, true);
+    }
+    from = loop->events.size();
+    RawGuest* tablet = raw_connect(loop, 7, false);
+    check(raw_told(tablet, true, &host_info), "privacy: a LAN device is told who we are, strangers waiting or not");
+    raw_say_hello(tablet);
+    raw_say_pair_ask(tablet);
+    netplay_pump(loop, 60);
+    check(host_count(loop, NetAccessEventType::pairing_requested, from, nullptr) == 1, "privacy: and it can ask to pair");
+    for (uint32_t i = 0; i < 8; i++)
+    {
+        raw_leave(loop, i);
+    }
+    netplay_pump(loop, 50);
+
+    // A shown code: a remote device that didn't come through its meeting can't be told from a stranger.
+    char code[NET_PAIR_CODE_DIGITS + 1];
+    net_access_show_code(host, NET_CAPS_ALL, code);
+    stranger = raw_connect(loop, 0, true);
+    check(raw_told(stranger, false, &blank), "privacy: a shown code changes nothing for strangers");
+    raw_leave(loop, 0);
+    net_access_end_code(host);
+
+    net_access_guest_close(host);
+    check(!host->session.host.discovery_local_only, "privacy: no public room, no limits");
+    stranger = raw_connect(loop, 0, true);
+    check(raw_told(stranger, true, &host_info), "privacy: closed, everything is as before");
+    raw_leave(loop, 0);
+    net_host_destroy(&scanner);
+    net_access_destroy(host);
+    delete loop;
+}
+
+// A device on the LAN pairs, code and all, while a public room is open.
+static void test_public_pairing(const char* folder)
+{
+    std::string host_trust = std::string(folder) + "/public_pair_host.cfg";
+    std::string client_trust = std::string(folder) + "/public_pair_client.cfg";
+    std::remove(host_trust.c_str());
+    std::remove(client_trust.c_str());
+    NetKeypair host_key;
+    NetKeypair client_key;
+    net_keypair_generate(&host_key);
+    net_keypair_generate(&client_key);
+    NetDeviceInfo host_info = make_info("Living room", NetAppKind::piccolo, NET_CAPS_ALL, NET_CAP_SHARE);
+    NetDeviceInfo client_info = make_info("Tablet", NetAppKind::piccoletto, 0, NET_CAP_GAMEPAD | NET_CAP_STREAM);
+    PairLoop* loop = new PairLoop();
+    check(net_access_create(&loop->host, 0, &host_info, &host_key, host_trust.c_str()) &&
+              net_client_create(&loop->client, &client_key, &client_info, client_trust.c_str()),
+          "public pairing: host and tablet");
+    NetAddress address;
+    net_address_from_text("127.0.0.1", net_host_port(&loop->host.session.host), &address);
+    uint8_t owner[NET_GUEST_OWNER_KEY_SIZE];
+    NetGuestLink listed;
+    BeaconRoomInfo info;
+    std::snprintf(info.title, sizeof(info.title), "%s", "Lotus Racer");
+    std::snprintf(info.core_name, sizeof(info.core_name), "%s", "lotus");
+    check(net_guest_public_link_make(owner, &listed) && net_access_public_open(&loop->host, owner, &info, 2, 1),
+          "public pairing: a public room");
+    // From outside: refused, as when pairing is closed.
+    loop->host.session.host.loopback_is_remote = true;
+    NetClientEvent event = pair_attempt(loop, address, true);
+    check(event.type == NetClientEventType::refused && event.refusal == NetClientRefusal::pairing_closed &&
+              loop->host_requests == 0 && std::strcmp(event.host.name, "Living room") != 0,
+          "public pairing: a stranger finds pairing closed");
+    close_and_wait(loop);
+    loop->host.session.host.loopback_is_remote = false;
+    event = pair_attempt(loop, address, true);
+    check(event.type == NetClientEventType::ready && event.newly_paired && loop->host_requests == 1 &&
+              std::strcmp(event.host.name, "Living room") == 0,
+          "public pairing: the LAN's tablet pairs");
+    net_client_destroy(&loop->client);
+    net_access_destroy(&loop->host);
+    delete loop;
+}
+
 static void test_ask_message()
 {
     uint8_t message[NET_GUEST_NETPLAY_MAX_ASK + 4];
@@ -3224,6 +3525,7 @@ int main(int argc, char** argv)
         return 1;
     }
     test_pair_codes();
+    test_local_addresses();
     test_discovery_list();   // after net_init: Windows reads addresses through Winsock
     test_room_list();
     if (argc > 1)
@@ -3247,6 +3549,8 @@ int main(int argc, char** argv)
         test_netplay_client(argv[1]);
         test_netplay_lan(argv[1]);
         test_public_room(argv[1]);
+        test_public_privacy(argv[1]);
+        test_public_pairing(argv[1]);
     }
     else
     {

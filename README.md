@@ -47,7 +47,9 @@ What each part is:
   (`net_webrtc.js`).
 - **Public rooms**: a host's second guest room, listed by the beacon
   (`net_access_public_open`; opened with PUBLISH in `net_signal`), whose guests
-  are always asked about. A visitor reads the list with `net_public_list`,
+  are always asked about. While it is open, connections from outside the local
+  network learn nothing about the device and can't pair, except through a shown
+  code's own meeting. A visitor reads the list with `net_public_list`,
   measures the latency to each host with `net_ping`, and joins with
   `net_client_join_public`, which checks that it met the listed host.
 - **SHARE** (FILE TRANSFER in the apps): listing and copying files between

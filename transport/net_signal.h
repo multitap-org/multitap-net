@@ -194,6 +194,8 @@ void net_signal_update(NetSignal* signal, NetSession* session, double now);
 void net_signal_receive(NetSignal* signal, NetSession* session, const uint8_t* data, size_t size);
 // A `signal` event from the session (a blob for the other side of `peer`).
 void net_signal_outgoing(NetSignal* signal, uint32_t peer, const uint8_t* blob, size_t size);
+// `peer` came through the pairing room of the code whose slot is `slot`.
+bool net_signal_host_pairing_peer(const NetSignal* signal, const char* slot, uint32_t peer);
 // The session closed `peer`: its room no longer points to it.
 void net_signal_peer_gone(NetSignal* signal, uint32_t peer);
 

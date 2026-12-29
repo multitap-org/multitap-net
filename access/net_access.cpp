@@ -236,12 +236,63 @@ static bool peer_waiting(const NetAccessPeer* peer)
                               peer->state == NetAccessPeerState::pairing);
 }
 
-static uint32_t waiting_count(const NetAccess* access)
+// A public room is open and this unpaired peer may have come from its list: it
+// learns nothing about this device and can't pair (net_access.h, "Public
+// rooms"). Asked again at each step: the room may open, or the code end, while
+// the peer waits.
+static bool peer_stranger(const NetAccess* access, const NetAccessPeer* peer)
 {
+    return access->public_open && peer->remote && !(access->showing && peer->code_meeting);
+}
+
+// Where a peer that was just secured came from.
+static void note_origin(NetAccess* access, uint32_t index, NetAddress address)
+{
+    NetAccessPeer* peer = &access->peers[index];
+    bool rtc = net_host_peer_transport(&access->session.host, index) == NetTransport::rtc;
+    peer->remote = rtc || !net_host_is_local(&access->session.host, address);
+    if (!peer->remote || !access->showing)
+    {
+        return;
+    }
+    if (rtc)
+    {
+        peer->code_meeting = net_signal_host_pairing_peer(&access->signal, access->invite_slot, index);
+        return;
+    }
+    BeaconId meeting;
+    net_beacon_pair_id(access->invite_slot, &meeting);
+    peer->code_meeting = net_beacon_host_introduced(&access->beacon, &meeting, address, net_seconds());
+}
+
+// pairing_needed: who we are, for a device that may pair. A stranger gets the
+// public room's name (none until the beacon gave it one) and our kind.
+static void send_pairing_needed(NetAccess* access, uint32_t index, bool open)
+{
+    NetDeviceInfo info;
+    if (peer_stranger(access, &access->peers[index]))
+    {
+        info.kind = access->info.kind;
+        net_device_info_set_name(&info, access->signal.listing.name);
+    }
+    else
+    {
+        info = access->info;
+    }
+    net_access_send_control(access, index,
+                            net_message_write_pairing_needed(access->out.data(), access->out.size(), open, &info));
+}
+
+// The waiting peers, `peer` too. While a public room is open strangers are
+// counted apart, so they can't keep the local network's devices from pairing.
+static uint32_t waiting_count(const NetAccess* access, const NetAccessPeer* peer)
+{
+    bool stranger = peer_stranger(access, peer);
     uint32_t count = 0;
     for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
     {
-        count += peer_waiting(&access->peers[i]) ? 1u : 0u;
+        const NetAccessPeer* other = &access->peers[i];
+        count += peer_waiting(other) && peer_stranger(access, other) == stranger ? 1u : 0u;
     }
     return count;
 }
@@ -310,7 +361,8 @@ static void on_secured(NetAccess* access, const NetSessionEvent* session_event)
         return;
     }
     peer->state = NetAccessPeerState::unpaired;
-    uint32_t waiting = waiting_count(access);
+    note_origin(access, index, session_event->address);
+    uint32_t waiting = waiting_count(access, peer);
     uint32_t places = net_access_guest_way_open(access) ? NET_MAX_WAITING_GUESTS : NET_MAX_WAITING_PEERS;
     if (waiting > places)
     {
@@ -320,16 +372,13 @@ static void on_secured(NetAccess* access, const NetSessionEvent* session_event)
         host_log(LogLevel::info, "Network: %u devices are already waiting: a new unpaired one is refused",
                  static_cast<unsigned>(places));
         peer->closing = true;
-        net_access_send_control(access, index,
-                                net_message_write_pairing_needed(access->out.data(), access->out.size(), false,
-                                                                 &access->info));
+        send_pairing_needed(access, index, false);
         net_session_close(&access->session, index);   // sent first: ENet delivers queued messages before disconnecting
         return;
     }
-    bool open = access->accept_pairing && waiting <= NET_MAX_WAITING_PEERS &&
+    bool open = access->accept_pairing && waiting <= NET_MAX_WAITING_PEERS && !peer_stranger(access, peer) &&
                 !net_access_key_listed(&access->refused_keys, peer->key);
-    net_access_send_control(access, index,
-                            net_message_write_pairing_needed(access->out.data(), access->out.size(), open, &access->info));
+    send_pairing_needed(access, index, open);
     if (!open && net_access_guest_way_open(access))
     {
         // It may be a guest (guest_hello follows at once); a pairing client
@@ -500,6 +549,12 @@ static bool on_message(NetAccess* access, const NetSessionEvent* session_event, 
         // Pairing is closed: only a guest_hello could have come.
         net_session_close(&access->session, index);
         peer->state = NetAccessPeerState::none;
+    }
+    else if (peer_stranger(access, peer))
+    {
+        // It came before the public room opened, or for a code that ended
+        // since: its pairing goes no further, and no dialog comes up for it.
+        net_access_send_refusal(access, index);
     }
     else if ((peer->state == NetAccessPeerState::unpaired || peer->state == NetAccessPeerState::requested ||
               peer->state == NetAccessPeerState::pairing) &&

@@ -548,6 +548,7 @@ bool net_access_public_open(NetAccess* access, const uint8_t* owner_key, const B
     access->public_info = checked;
     access->public_stale = true;
     access->public_open = true;
+    access->session.host.discovery_local_only = true;   // strangers are sent to our port now
     net_signal_host_set_public_room(&access->signal, &link.meeting, link.signal_key, owner_key, encoded);
     net_access_public_refresh(access);
     net_access_beacon_refresh_ids(access);
@@ -612,6 +613,7 @@ void net_access_public_close(NetAccess* access)
         }
     }
     access->public_open = false;
+    access->session.host.discovery_local_only = false;
     access->public_info = {};
     net_guest_link_wipe(&access->public_link);
     net_signal_host_set_public_room(&access->signal, nullptr, nullptr, nullptr, nullptr);
@@ -938,9 +940,11 @@ void net_access_on_guest_ask(NetAccess* access, uint32_t index, const uint8_t* d
         return;
     }
     std::snprintf(peer->guest_name, sizeof(peer->guest_name), "%s", name);
-    if (!lan_listed(access))
+    if (!lan_listed(access) || (access->public_open && peer->remote))
     {
-        host_log(LogLevel::info, "Network: \"%s\" asks to join, but no room is listed on the LAN", name);
+        // With a public room open, only the local network asks this way: the
+        // host's user must not take a stranger for a device at home.
+        host_log(LogLevel::info, "Network: \"%s\" asks to join, but no room is listed on the LAN for it", name);
         refuse_at_once(access, index, NetGuestBye::ended);
         return;
     }

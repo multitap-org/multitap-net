@@ -105,6 +105,31 @@ bool net_address_is_ipv4(NetAddress address)
     return std::memcmp(address.ip, mapped_prefix, sizeof(mapped_prefix)) == 0;
 }
 
+bool net_address_is_loopback(NetAddress address)
+{
+    static const uint8_t V6_LOOPBACK[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+    if (net_address_is_ipv4(address))
+    {
+        return address.ip[12] == 127;
+    }
+    return std::memcmp(address.ip, V6_LOOPBACK, sizeof(V6_LOOPBACK)) == 0;
+}
+
+bool net_address_is_local(NetAddress address)
+{
+    if (net_address_is_loopback(address))
+    {
+        return true;
+    }
+    if (net_address_is_ipv4(address))
+    {
+        const uint8_t* ip = &address.ip[12];
+        return ip[0] == 10 || (ip[0] == 172 && (ip[1] & 0xF0) == 16) || (ip[0] == 192 && ip[1] == 168) ||
+               (ip[0] == 169 && ip[1] == 254);
+    }
+    return (address.ip[0] & 0xFE) == 0xFC || (address.ip[0] == 0xFE && (address.ip[1] & 0xC0) == 0x80);
+}
+
 void net_address_to_text(NetAddress address, char* out, size_t capacity)
 {
     ENetAddress enet_address = net_address_to_enet(address);

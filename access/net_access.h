@@ -84,6 +84,15 @@
 // as a LAN ask is, with the same answers, waits and refusals (net_access_guest_answer,
 // NET_ACCESS_ASK_SECONDS, NET_ACCESS_REFUSED_SECONDS), and its events say
 // `guest_public`. A banned one gets the kicked bye, as by the private link.
+// While it is open, an unpaired connection from outside the local network is a
+// stranger: it never learns this device's name (pairing_needed says pairing is
+// closed and carries the public room's name, or none; discovery and ROOMS
+// requests from outside get no answer), it can't pair nor ask as the LAN does,
+// and nothing it says about pairing raises a dialog. Only the device that came
+// through the shown code's meeting on the beacon goes on as always. WebRTC
+// always counts as outside, whatever the network: there is no address to look at.
+// So does a typed public address, with a shown code too: nothing tells it
+// from a stranger's.
 //
 // Paired links (net_paired_links.h; Andrés, 2026-12-17: "light", they show
 // "connected" on the other side and nothing more, and take no place): a
@@ -185,6 +194,8 @@ struct NetAccessPeer
     bool     forgotten = false;   // its device was removed while connected: `closed` still reported
     bool     guest_only = false;  // unpaired while pairing is closed: only guest_hello may follow
     char     guest_name[NET_GUEST_MAX_NAME + 1] = {};   // a guest: what its app calls itself (unverified)
+    bool     remote = false;      // not from the local network (net_host_is_local; WebRTC never is)
+    bool     code_meeting = false;    // remote, and it came through the meeting of the code we were showing
     bool     guest_leaving = false;   // kicked or the session ended: closing, no seat, nothing from it
     bool     guest_public = false;    // it proved the public room's token, not the private link's
     NetGuestLevel guest_level = NetGuestLevel::watch;   // a guest: the role it came in with (PLAYER or SPECTATOR)
