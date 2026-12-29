@@ -73,6 +73,9 @@ constexpr double   NET_LINK_PRESENCE_SECONDS = 2.0;
 // session's hold.
 constexpr uint32_t NET_HOST_ENET_TIMEOUT_MARGIN_MS = 2000;
 constexpr uint32_t NET_HOST_CLOSE_GRACE_MS = 1000;
+// net_host_destroy waits this long at most (it blocks) for the peers being
+// closed to confirm the last message.
+constexpr uint32_t NET_HOST_DESTROY_GRACE_MS = 100;
 
 constexpr uint32_t NET_SESSION_PING_MS = 500;
 constexpr uint32_t NET_SESSION_SILENT_MS = 1000;
