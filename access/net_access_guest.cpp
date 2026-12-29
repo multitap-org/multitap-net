@@ -390,6 +390,10 @@ bool net_access_guest_may_send(NetGuestLevel level, bool netplay, NetChannel cha
 bool net_access_on_guest_message(NetAccess* access, uint32_t index, const NetSessionEvent* session_event,
                                  NetAccessEvent* event)
 {
+    if (index >= NET_MAX_PEERS)
+    {
+        return false;   // (never: on_message checked it, but GCC 16 can't see that from this file)
+    }
     NetAccessPeer* peer = &access->peers[index];
     if (peer->guest_leaving)
     {
