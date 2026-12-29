@@ -211,6 +211,7 @@ add_library(multitap_net STATIC
     # SHARE: files between devices.
     share/net_share.cpp
     share/net_share_folders.cpp
+    share/net_share_folders_lookup.cpp
     share/net_share_engine.cpp
     share/net_share_host.cpp
     share/net_share_client.cpp

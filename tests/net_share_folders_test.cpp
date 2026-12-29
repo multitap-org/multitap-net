@@ -32,6 +32,7 @@
 #include "net_content.h"
 #include "net_link.h"
 #include "net_share_folders.h"
+#include "net_share_folders_lookup.h"
 #include "net_share_client.h"
 #include "net_share_host.h"
 #include "net_share_link.h"
@@ -315,6 +316,35 @@ static void test_roots(Fixture* fixture)
               folders->roots[4].kind == NetShareKind::states && folders->roots[5].name == "SCREENSHOTS" &&
               folders->roots[5].kind == NetShareKind::screenshots,
           "roots: game folders first, SAVES / STATES / SCREENSHOTS keep their names");
+}
+
+// The same folders, looked at on their own thread.
+static void test_lookup(Fixture* fixture)
+{
+    NetShareFoldersLookup lookup;
+    NetShareFolders folders;
+    check(!net_share_folders_lookup_take(&lookup, &folders), "lookup: nothing asked, nothing there");
+    net_share_folders_lookup_start(&lookup, &fixture->paths);   // let go by the next one
+    net_share_folders_lookup_start(&lookup, &fixture->paths);
+    bool taken = false;
+    for (int i = 0; i < 1000 && !taken; i++)
+    {
+        taken = net_share_folders_lookup_take(&lookup, &folders);
+        if (!taken)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    bool same = taken && folders.roots.size() == fixture->folders.roots.size();
+    for (size_t i = 0; same && i < folders.roots.size(); i++)
+    {
+        same = folders.roots[i].name == fixture->folders.roots[i].name && folders.roots[i].path == fixture->folders.roots[i].path;
+    }
+    check(same, "lookup: the same folders as looking at them here");
+    check(!net_share_folders_lookup_take(&lookup, &folders), "lookup: taken once");
+    net_share_folders_lookup_start(&lookup, &fixture->paths);
+    net_share_folders_lookup_abandon(&lookup);
+    check(!net_share_folders_lookup_take(&lookup, &folders), "lookup: let go, never there");
 }
 
 // Listing.
@@ -1802,6 +1832,7 @@ int main(int argc, char** argv)
         return 1;
     }
     test_roots(&fixture);
+    test_lookup(&fixture);
     test_listing(&fixture);
     test_paged(&fixture);
     test_get(&fixture);

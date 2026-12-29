@@ -178,6 +178,9 @@ void net_share_host_stop(NetShareHost* share);
 // The shared folders (the frontend's settings). A copy running isn't stopped.
 // The worker then sweeps their old part files (net_share_sweep_parts).
 void net_share_host_set_folders(NetShareHost* share, const NetShareFolderPaths* paths);
+// The same with the folders already looked at (net_share_folders_lookup.h);
+// NetShareFolders{} shares nothing.
+void net_share_host_take_folders(NetShareHost* share, const NetShareFolders* folders);
 
 // A message from an authorized peer: true if it was piccolo-share's (handled
 // here, not for the frontend). NetAccess already dropped what a device below

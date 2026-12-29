@@ -210,7 +210,14 @@ void net_share_host_stop(NetShareHost* share)
 
 void net_share_host_set_folders(NetShareHost* share, const NetShareFolderPaths* paths)
 {
-    net_share_set_folders(&share->folders, paths);
+    NetShareFolders folders;
+    net_share_set_folders(&folders, paths);
+    net_share_host_take_folders(share, &folders);
+}
+
+void net_share_host_take_folders(NetShareHost* share, const NetShareFolders* folders)
+{
+    share->folders = *folders;
     share->folders_serial++;   // jobs queued from now on carry the new ones
     {
         std::lock_guard<std::mutex> guard(share->jobs_lock);
