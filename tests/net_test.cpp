@@ -583,11 +583,12 @@ static void test_loopback()
     net_host_destroy(&loop.listener);
 }
 
-// A host that is destroyed says so: what it had queued arrives, then the
-// disconnect, at once and not as a silence. From either side.
+// A host that is destroyed says so, at once and not as a silence, from
+// either side. With a last message before it closed the peer (rounds 2 and
+// 3), the message arrives first.
 static void test_goodbye()
 {
-    for (uint32_t round = 0; round < 2; round++)
+    for (uint32_t round = 0; round < 4; round++)
     {
         NetHost hosts[2];
         check(net_host_create_listener(&hosts[0], 0, "goodbye") && net_host_create_client(&hosts[1]),
@@ -614,11 +615,17 @@ static void test_goodbye()
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
         check(up[0] && up[1], "goodbye: connected");
-        uint32_t leaves = round;          // the listener, then the client
-        uint32_t stays = 1u - round;
+        uint32_t leaves = round % 2;      // the listener, then the client
+        uint32_t stays = 1u - leaves;
+        bool last_message = round >= 2;
         const uint8_t last[3] = {'b', 'y', 'e'};
-        check(net_host_send(&hosts[leaves], peers[leaves], NetChannel::control, last, sizeof(last)), "goodbye: a last word");
-        net_host_destroy(&hosts[leaves]);
+        if (last_message)
+        {
+            check(net_host_send(&hosts[leaves], peers[leaves], NetChannel::control, last, sizeof(last)),
+                  "goodbye: a last message");
+            net_host_disconnect(&hosts[leaves], peers[leaves]);
+        }
+        std::thread leaving(net_host_destroy, &hosts[leaves]);   // it waits for the other side, polled here
         bool got_last = false;
         bool gone = false;
         bool timed_out = true;
@@ -635,7 +642,8 @@ static void test_goodbye()
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
-        check(got_last, "goodbye: the last word arrives");
+        leaving.join();
+        check(got_last == last_message, "goodbye: the last message arrives");
         check(gone && !timed_out, "goodbye: the other side hears it at once");
         net_host_destroy(&hosts[stays]);
     }

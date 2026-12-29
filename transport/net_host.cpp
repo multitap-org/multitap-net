@@ -573,12 +573,42 @@ bool net_host_create_client(NetHost* host)
 
 // Every connected ENet peer hears that we go, as WebRTC's do
 // (net_host_rtc_bye_all). enet_host_destroy only closes the socket, and the
-// other side would hold us for NET_SESSION_HOLD_MS. What was just queued (a
-// guest's bye) goes out first. Sent once, not waited for: if it's lost, the
-// silence ends the connection as before.
+// other side would hold us for NET_SESSION_HOLD_MS. The disconnect is sent
+// once, not waited for: if it's lost, the silence ends the connection as
+// before.
+// It also throws away what the other side has received and not read yet, so
+// a last message (a guest link's bye) that arrives together with it is lost.
+// A peer that is already being closed (net_host_disconnect, after such a
+// message) therefore gets up to NET_HOST_DESTROY_GRACE_MS to confirm it.
+static bool enet_peer_closing(const ENetHost* enet)
+{
+    for (size_t i = 0; i < enet->peerCount; i++)
+    {
+        if (enet->peers[i].state == ENET_PEER_STATE_DISCONNECT_LATER)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void enet_bye_all(ENetHost* enet)
 {
     enet_host_flush(enet);
+    double until = net_seconds() + static_cast<double>(NET_HOST_DESTROY_GRACE_MS) / 1000.0;
+    while (enet_peer_closing(enet) && net_seconds() < until)
+    {
+        ENetEvent event = {};
+        int result = enet_host_service(enet, &event, 2);
+        if (result < 0)
+        {
+            break;
+        }
+        if (result > 0 && event.type == ENET_EVENT_TYPE_RECEIVE)
+        {
+            enet_packet_destroy(event.packet);   // nobody reads it any more
+        }
+    }
     for (size_t i = 0; i < enet->peerCount; i++)
     {
         ENetPeer* peer = &enet->peers[i];
