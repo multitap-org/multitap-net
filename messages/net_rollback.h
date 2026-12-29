@@ -14,6 +14,9 @@
 //   host -> guest  start    a new round (epoch): the players, whether anything
 //                           is guessed, the size of the state that follows
 //   host -> guest  chunk    the state, in pieces
+//   guest -> host  got      how much of the state it has: the host keeps only
+//                           NET_ROLLBACK_WINDOW bytes on their way, so a slow
+//                           link's queue stays short
 //   guest -> host  loaded   the state is in its core: both play from frame 0
 //   then:
 //   guest -> host  hash     the desync check of a frame; the host compares it
@@ -47,6 +50,7 @@ constexpr uint32_t NET_ROLLBACK_MAX_INPUTS = 64;     // frames of input in a pac
 constexpr uint32_t NET_ROLLBACK_HASH_EVERY = 60;     // frames between two desync checks
 constexpr size_t   NET_ROLLBACK_MAX_STATE = 64 * 1024 * 1024;   // the state sent, before and after packing
 constexpr size_t   NET_ROLLBACK_CHUNK = 16 * 1024;   // bytes of state in a chunk
+constexpr size_t   NET_ROLLBACK_WINDOW = 10 * NET_ROLLBACK_CHUNK;
 constexpr uint32_t NET_ROLLBACK_MAX_PORTS = 8;
 constexpr uint32_t NET_ROLLBACK_MAX_OPTIONS = 512;
 
@@ -62,6 +66,7 @@ enum class NetRollbackMessage : uint8_t
     event = 7,
     end = 8,
     inputs = 9,
+    got = 10,
 };
 
 // Which message a packet is (none: empty, or one we don't know).
@@ -148,6 +153,8 @@ size_t net_rollback_write_chunk(uint8_t* out, size_t capacity, uint32_t epoch, u
 // `bytes` points into `data`.
 bool   net_rollback_read_chunk(const uint8_t* data, size_t size, uint32_t* epoch, uint32_t* offset,
                                const uint8_t** bytes, size_t* count);
+size_t net_rollback_write_got(uint8_t* out, size_t capacity, uint32_t epoch, uint32_t bytes);
+bool   net_rollback_read_got(const uint8_t* data, size_t size, uint32_t* epoch, uint32_t* bytes);
 size_t net_rollback_write_loaded(uint8_t* out, size_t capacity, uint32_t epoch);
 bool   net_rollback_read_loaded(const uint8_t* data, size_t size, uint32_t* epoch);
 size_t net_rollback_write_hash(uint8_t* out, size_t capacity, uint32_t epoch, uint32_t frame, uint64_t hash);

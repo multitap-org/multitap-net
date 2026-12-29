@@ -32,7 +32,7 @@ static_assert(1 + 4 + 4 + NET_ROLLBACK_CHUNK <= NET_GUEST_NETPLAY_MAX_PACKET, "a
 
 NetRollbackMessage net_rollback_kind(const uint8_t* data, size_t size)
 {
-    if (size == 0 || data[0] > static_cast<uint8_t>(NetRollbackMessage::inputs))
+    if (size == 0 || data[0] > static_cast<uint8_t>(NetRollbackMessage::got))
     {
         return NetRollbackMessage::none;
     }
@@ -174,6 +174,22 @@ bool net_rollback_read_chunk(const uint8_t* data, size_t size, uint32_t* epoch, 
     *bytes = data + reader.at;
     *count = size - reader.at;
     return true;
+}
+
+size_t net_rollback_write_got(uint8_t* out, size_t capacity, uint32_t epoch, uint32_t bytes)
+{
+    NetWriter writer = message_begin(out, capacity, NetRollbackMessage::got);
+    net_wire_put_u32(&writer, epoch);
+    net_wire_put_u32(&writer, bytes);
+    return net_wire_writer_end(&writer);
+}
+
+bool net_rollback_read_got(const uint8_t* data, size_t size, uint32_t* epoch, uint32_t* bytes)
+{
+    NetReader reader = reader_begin(data, size, NetRollbackMessage::got);
+    *epoch = net_wire_get_u32(&reader);
+    *bytes = net_wire_get_u32(&reader);
+    return net_wire_done(&reader);
 }
 
 size_t net_rollback_write_loaded(uint8_t* out, size_t capacity, uint32_t epoch)

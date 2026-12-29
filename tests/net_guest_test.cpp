@@ -305,10 +305,10 @@ static void test_may_send()
     check(!net_access_guest_may_send(NetGuestLevel::play, true, false, NetChannel::link, frame, sizeof(frame)),
           "not seated or not checked: no link");
     const uint8_t fast[7] = {NET_GUEST_NETPLAY_FAST_TYPE, 1, 0, 0xff, 0xff, 'h', 'i'};
-    check(net_access_guest_may_send(NetGuestLevel::watch, true, NetChannel::input, fast, sizeof(fast)) &&
-              !net_access_guest_may_send(NetGuestLevel::watch, false, NetChannel::input, fast, sizeof(fast)),
+    check(net_access_guest_may_send(NetGuestLevel::watch, true, true, NetChannel::input, fast, sizeof(fast)) &&
+              !net_access_guest_may_send(NetGuestLevel::watch, true, false, NetChannel::input, fast, sizeof(fast)),
           "an unreliable frame: like link's");
-    check(!net_access_guest_may_send(NetGuestLevel::watch, true, NetChannel::input, pad, sizeof(pad)),
+    check(!net_access_guest_may_send(NetGuestLevel::watch, true, true, NetChannel::input, pad, sizeof(pad)),
           "netplay: still no pad");
 }
 

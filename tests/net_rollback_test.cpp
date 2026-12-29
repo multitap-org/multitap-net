@@ -36,6 +36,7 @@ static bool read_any(const uint8_t* data, size_t size)
         case NetRollbackMessage::chunk:
             return net_rollback_read_chunk(exact.data(), size, &epoch, &number, &bytes, &count) &&
                    bytes + count == exact.data() + size;
+        case NetRollbackMessage::got: return net_rollback_read_got(exact.data(), size, &epoch, &number);
         case NetRollbackMessage::loaded: return net_rollback_read_loaded(exact.data(), size, &epoch);
         case NetRollbackMessage::hash: return net_rollback_read_hash(exact.data(), size, &epoch, &number, &hash);
         case NetRollbackMessage::event: return net_rollback_read_event(exact.data(), size, &event);
@@ -133,6 +134,10 @@ static void test_join_messages()
     check_exact(out, size, "loaded: exactly its size");
     uint32_t epoch = 0;
     check(net_rollback_read_loaded(out, size, &epoch) && epoch == 9, "loaded: round trip");
+    size = net_rollback_write_got(out, sizeof(out), 9, 4096);
+    check_exact(out, size, "got: exactly its size");
+    uint32_t bytes = 0;
+    check(net_rollback_read_got(out, size, &epoch, &bytes) && epoch == 9 && bytes == 4096, "got: round trip");
 }
 
 static void test_playing_messages()
@@ -211,7 +216,7 @@ static void test_playing_messages()
     check(!net_rollback_read_inputs(out, size, &read), "inputs: one player alone");
 
     check(net_rollback_kind(out, 0) == NetRollbackMessage::none, "nothing is no message");
-    out[0] = 10;
+    out[0] = 11;
     check(net_rollback_kind(out, 1) == NetRollbackMessage::none, "nor is one we don't know");
 }
 
@@ -281,7 +286,7 @@ static void test_garbage()
             random = random * 1664525 + 1013904223;
             data[i] = static_cast<uint8_t>(random >> 24);
         }
-        data[0] = static_cast<uint8_t>(round % 11);
+        data[0] = static_cast<uint8_t>(round % 12);
         read += read_any(data, (random >> 8) % sizeof(data)) ? 1u : 0u;
     }
     check(read < 20000, "garbage: gone through without a crash");
