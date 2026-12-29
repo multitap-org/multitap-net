@@ -20,9 +20,11 @@
 // ours, so the host can't tie a guest to this device, and a host that banned
 // us refuses the same key if we come back.
 //
-// A guest says its app right behind its hello (net_guest.h, netplay app). In
-// a netplay room the host then sends the room and our seat (`netplay_room`)
-// right after the welcome (`ready`); when our game runs we say its core
+// A guest says its app right behind its hello (net_guest.h, netplay app), and
+// the game it has (net_client_set_guest_game). In a netplay room the host then
+// sends the room and our seat (`netplay_room`) right after the welcome
+// (`ready`), and who is in it (`netplay_players`) then and whenever that
+// changes; when our game runs we say its core
 // (net_client_guest_send_core) and the host answers `netplay_core_ok`, or
 // closes with its bye (netplay_core / netplay_build in `closed`'s
 // guest_bye). Link frames (NetChannel::link) flow from then until
@@ -105,6 +107,7 @@ enum class NetClientEventType
     unpaired,     // the host unpaired us: it's gone from our list too (`closed` follows when it closes)
     netplay_room,     // guest, after `ready`: a netplay room (`netplay_room`), our seat `netplay_seat`
     netplay_core_ok,  // guest: the host took our core (`netplay_unverified`: a build id was empty, warn)
+    netplay_players,  // guest: who is in the netplay room changed (the client's netplay_players has them)
 };
 // (A guest's `ready` and `caps` carry `guest` and `guest_level`; its `closed`
 // says why in `guest_bye` when the host said.)
@@ -227,6 +230,9 @@ struct NetClient
     uint8_t        netplay_seat = 0;
     bool           netplay_core_ok = false;   // the host took our core: link frames flow
     bool           netplay_unverified = false;
+    NetGuestPlayers netplay_players;     // who is in the room, the host first; empty until it says so
+    bool           has_guest_game = false;    // the game a guest connection says (net_client_set_guest_game)
+    NetGuestGame   guest_game;
     bool           guest_asking = false;  // this guest connection is a LAN ask (net_client_ask_room)
     uint8_t        ask_key_id[NET_DISCOVERY_KEY_ID_SIZE] = {};   // the room's: the host's key must start with it
     // FORGET of a host that isn't connected but answers (net_client_unpair_when_reachable).
@@ -332,6 +338,12 @@ bool net_client_join_guest(NetClient* client, const NetGuestLink* link, const Ne
 // NET_ACCESS_ASK_SECONDS, or `refused` guest_refused comes.
 bool net_client_join_public(NetClient* client, const NetGuestLink* link, const uint8_t* host_check,
                             const NetAddress* servers, uint32_t count);
+
+// The game this device has for the room it is about to join or ask for
+// (net_guest_game_set), or none (nullptr): what the next guest connection says
+// by a link, a public room or a LAN ask, so the host's user sees it. Call it
+// before those; it stays until changed.
+void net_client_set_guest_game(NetClient* client, const NetGuestGame* game);
 
 // Asks to join the netplay room a ROOM reply named (net_room_list.h): a
 // direct connection to `address` (where its host listens) as a guest, with

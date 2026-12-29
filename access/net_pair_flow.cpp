@@ -164,6 +164,7 @@ NetPairTryNews net_pair_try_take(NetPairTry* t, const NetClientEvent* event, dou
     case NetClientEventType::unpaired:
     case NetClientEventType::netplay_room:
     case NetClientEventType::netplay_core_ok:
+    case NetClientEventType::netplay_players:
         break;
     }
     return NetPairTryNews::none;

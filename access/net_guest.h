@@ -33,8 +33,9 @@
 // again when the host changes the level.
 //
 // Netplay (NETPLAY in the apps; Andrés, 2026-12-28; below "Netplay rooms"):
-// right after its hello a guest says which app it is (netplay app), and a
-// netplay room answers with the room and the guest's seat.
+// right after its hello a guest says which app it is and the game it has
+// (netplay app), and a netplay room answers with the room, the guest's seat
+// and who is in it.
 //
 // Other forms of the same link (the join page passes them on):
 //   piccoletto://join/<room>?t=<token>[&b=<beacon>]     (Android's intent)
@@ -189,19 +190,24 @@ bool   net_guest_read_port(const uint8_t* data, size_t size, uint8_t* port);
 //
 // ROLLBACK mode (Andrés, 2026-12-29): the same core and game on every device,
 // only the pads cross. The same seats, core check and frames; a seat is a
-// player, the packets are net_rollback.h's instead of the core's, and the room
-// says which game it is, so a guest can pick the same one.
+// player, and the packets are net_rollback.h's instead of the core's.
+//
+// In every mode each side says its game: the room the host's, so a guest can
+// pick the same one or one that goes with it, and the guest its own as it
+// comes, so the host's user sees it when it asks. Only to show: nothing here
+// refuses another game.
 //
 // The messages, all on control, all NetGuestMessage::netplay (14) and a
 // second byte (NetGuestNetplay); every one has an exact size:
-//   guest -> host  app      [14][1][NetAppKind]: sent right after the hello, in
-//                           any room (an older host drops it). A netplay room
-//                           waits for it before it answers the hello; any other
-//                           app is told bye netplay_app and closed.
-//   host -> guest  room     [14][2][mode][seat][seats][core], in a ROLLBACK room
-//                           + [crc32 u32][size u64][name length][name], the game
-//                           (net_guest_game_set): right after the
-//                           welcome (which stays as it was). A full room
+//   guest -> host  app      [14][1][NetAppKind][game]: sent right after the
+//                           hello, in any room (an older host drops it). A
+//                           netplay room waits for it before it answers the
+//                           hello; any other app is told bye netplay_app and
+//                           closed. A guest with no game to say sends it
+//                           without [game], 3 bytes: the published piccoletto
+//                           always does.
+//   host -> guest  room     [14][2][mode][seat][seats][core][game]: right after
+//                           the welcome (which stays as it was). A full room
 //                           answers with guest_full instead of the welcome, as
 //                           any full guest session does.
 //   guest -> host  core     [14][3][core]: its game runs (and again when it
@@ -211,7 +217,7 @@ bool   net_guest_read_port(const uint8_t* data, size_t size, uint8_t* port);
 //   guest -> host  stopped  [14][4]: its game stopped (no link traffic now).
 //   host -> guest  core_ok  [14][5][unverified]: the check passed; unverified
 //                           = 1 when a build id was empty (the app warns).
-//   guest -> host  ask      [14][6][NetAppKind][name length][name]: a LAN ask
+//   guest -> host  ask      [14][6][NetAppKind][name length][name][game]: a LAN ask
 //                           (2026-12-29), instead of the hello: a guest that
 //                           found the room on the local network (ROOM,
 //                           net_discovery.h) has no token, so it asks. The host
@@ -221,9 +227,20 @@ bool   net_guest_read_port(const uint8_t* data, size_t size, uint8_t* port);
 //                           and guest_full's MACs can't be checked without the
 //                           token: an asking guest checks instead that the
 //                           host's key starts with the ROOM's key id.
+//   host -> guest  players  [14][7][count] + count times [seat][ready][name
+//                           length][name]: who is in the room, the host first
+//                           (seat 0, always ready), then the seats taken from
+//                           the lowest. To every seated guest right after its
+//                           room, and to all of them whenever a seat is taken,
+//                           freed or changes ready (its core passed the check:
+//                           link traffic flows). A guest's name is the one it
+//                           gave. The host's is the one its guests may already
+//                           know, "" if there's none (net_access.h, "Netplay
+//                           rooms").
 // [core] = [name length][library_name][version length][version][build length]
 // [build], printable ASCII (build: hex digits, may be empty: a core installed
 // by hand has no build id).
+// [game] = [crc32 u32][size u64][name length][name] (net_guest_game_set).
 //
 // On NetChannel::link, once the check passed: frames [u16 from][u16 to] +
 // the packet (little-endian). `to` NET_GUEST_NETPLAY_BROADCAST is
@@ -243,6 +260,7 @@ enum class NetGuestNetplay : uint8_t
     stopped = 4,
     core_ok = 5,
     ask = 6,
+    players = 7,
 };
 
 enum class NetGuestNetplayMode : uint8_t
@@ -260,8 +278,11 @@ constexpr uint16_t NET_GUEST_NETPLAY_HOST = 0;        // the host's netpacket cl
 constexpr uint16_t NET_GUEST_NETPLAY_BROADCAST = 0xffff;
 constexpr size_t   NET_GUEST_NETPLAY_FRAME_HEADER = 4;
 constexpr size_t   NET_GUEST_NETPLAY_MAX_PACKET = 60 * 1024;   // a frame stays under one message (NET_LINK_MAX_PAYLOAD)
+constexpr size_t   NET_GUEST_NETPLAY_GAME_HEADER = 4 + 8 + 1;   // a game's CRC-32, size and name length
+constexpr size_t   NET_GUEST_NETPLAY_MAX_GAME = NET_GUEST_NETPLAY_GAME_HEADER + NET_GUEST_MAX_TITLE;
+// The longest room (and core). app, ask and players have their own below.
 constexpr size_t   NET_GUEST_NETPLAY_MAX_MESSAGE = 2 + 3 + 3 + NET_GUEST_MAX_CORE_NAME + NET_GUEST_MAX_CORE_VERSION +
-                                                   NET_GUEST_MAX_CORE_BUILD + 4 + 8 + 1 + NET_GUEST_MAX_TITLE;
+                                                   NET_GUEST_MAX_CORE_BUILD + NET_GUEST_NETPLAY_MAX_GAME;
 // The unreliable frames, on NetChannel::input: their type there (1, 2 and 4 are
 // pads and pointers, net_input.h; 3 the speed test's) and their limits.
 constexpr uint8_t  NET_GUEST_NETPLAY_FAST_TYPE = 5;
@@ -276,8 +297,9 @@ struct NetGuestCore
     char build[NET_GUEST_MAX_CORE_BUILD + 1] = {};   // "" = unknown (a core installed by hand)
 };
 
-// A game as both sides of a ROLLBACK room say it: its content's CRC-32 and size
-// (what a zip and the games' databases already have), and its name to show.
+// A game as both sides of a room say it: its content's CRC-32 and size (what a
+// zip and the games' databases already have), and its name to show. All empty:
+// none said.
 struct NetGuestGame
 {
     uint32_t crc = 0;
@@ -298,7 +320,20 @@ struct NetGuestNetplayRoom
     NetGuestNetplayMode mode = NetGuestNetplayMode::link;
     uint8_t      seats = NET_GUEST_NETPLAY_SEATS;   // 1..NET_GUEST_NETPLAY_MAX_SEATS
     NetGuestCore core;                              // the host's
-    NetGuestGame game;                              // the host's (ROLLBACK only: a LINK room doesn't say it)
+    NetGuestGame game;                              // the host's
+};
+
+// Who is in a netplay room, as its guests hear it (players).
+struct NetGuestPlayer
+{
+    uint8_t seat = 0;       // 0 = the host
+    bool    ready = false;  // its core passed the check: link traffic flows (the host: always)
+    char    name[NET_GUEST_MAX_NAME + 1] = {};
+};
+struct NetGuestPlayers
+{
+    uint32_t       count = 0;
+    NetGuestPlayer players[NET_GUEST_NETPLAY_MAX_SEATS + 1];   // the host, then the seats taken, from the lowest
 };
 
 // Fills a core, each text cut to its limit. False if a text doesn't fit, has
@@ -316,8 +351,10 @@ enum class NetGuestCoreCheck : uint8_t
 NetGuestCoreCheck net_guest_core_check(const NetGuestCore* host, const NetGuestCore* guest);
 bool net_guest_core_check_ok(NetGuestCoreCheck check);
 
-size_t net_guest_write_netplay_app(uint8_t* out, size_t capacity, NetAppKind kind);
-bool   net_guest_read_netplay_app(const uint8_t* data, size_t size, NetAppKind* kind);
+// `game` nullptr writes the form without it, which reads as an empty game.
+size_t net_guest_write_netplay_app(uint8_t* out, size_t capacity, NetAppKind kind, const NetGuestGame* game);
+bool   net_guest_read_netplay_app(const uint8_t* data, size_t size, NetAppKind* kind, NetGuestGame* game);
+constexpr size_t NET_GUEST_NETPLAY_MAX_APP = 3 + NET_GUEST_NETPLAY_MAX_GAME;
 size_t net_guest_write_netplay_room(uint8_t* out, size_t capacity, const NetGuestNetplayRoom* room, uint8_t seat);
 bool   net_guest_read_netplay_room(const uint8_t* data, size_t size, NetGuestNetplayRoom* room, uint8_t* seat);
 size_t net_guest_write_netplay_core(uint8_t* out, size_t capacity, const NetGuestCore* core);
@@ -326,11 +363,19 @@ size_t net_guest_write_netplay_stopped(uint8_t* out, size_t capacity);
 bool   net_guest_read_netplay_stopped(const uint8_t* data, size_t size);
 size_t net_guest_write_netplay_core_ok(uint8_t* out, size_t capacity, bool unverified);
 bool   net_guest_read_netplay_core_ok(const uint8_t* data, size_t size, bool* unverified);
-// The name as the hello's: cut to NET_GUEST_MAX_NAME bytes, control
-// characters dropped (on both sides).
-size_t net_guest_write_netplay_ask(uint8_t* out, size_t capacity, NetAppKind kind, const char* name);
-bool   net_guest_read_netplay_ask(const uint8_t* data, size_t size, NetAppKind* kind, char* name);
-constexpr size_t NET_GUEST_NETPLAY_MAX_ASK = 4 + NET_GUEST_MAX_NAME;
+// The name as the hello's: cut to NET_GUEST_MAX_NAME bytes at a UTF-8
+// boundary, control characters dropped (on both sides). `game` nullptr writes
+// an empty one: an ask always has its game.
+size_t net_guest_write_netplay_ask(uint8_t* out, size_t capacity, NetAppKind kind, const char* name,
+                                   const NetGuestGame* game);
+bool   net_guest_read_netplay_ask(const uint8_t* data, size_t size, NetAppKind* kind, char* name, NetGuestGame* game);
+constexpr size_t NET_GUEST_NETPLAY_MAX_ASK = 4 + NET_GUEST_MAX_NAME + NET_GUEST_NETPLAY_MAX_GAME;
+// The names as the ask's. The writer returns 0 and the reader refuses unless
+// the host is first and the seats go up, none past the last one.
+size_t net_guest_write_netplay_players(uint8_t* out, size_t capacity, const NetGuestPlayers* players);
+bool   net_guest_read_netplay_players(const uint8_t* data, size_t size, NetGuestPlayers* players);
+constexpr size_t NET_GUEST_NETPLAY_MAX_PLAYERS_MESSAGE =
+    3 + (NET_GUEST_NETPLAY_MAX_SEATS + 1) * (3 + NET_GUEST_MAX_NAME);
 // Which netplay message it is (NetGuestNetplay as a byte), 0 if it isn't one.
 uint8_t net_guest_netplay_kind(const uint8_t* data, size_t size);
 

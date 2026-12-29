@@ -19,6 +19,7 @@ static void netplay_forget(NetClient* client)
     client->netplay_seat = 0;
     client->netplay_core_ok = false;
     client->netplay_unverified = false;
+    client->netplay_players = {};
 }
 
 // A guest connection is over (or never started): our own key again.
@@ -127,6 +128,14 @@ bool net_client_leave_other_host(NetClient* client, NetClientEvent* event)
     return true;
 }
 
+// --- our game ---------------------------------------------------------------
+
+void net_client_set_guest_game(NetClient* client, const NetGuestGame* game)
+{
+    client->has_guest_game = game != nullptr;
+    client->guest_game = game != nullptr ? *game : NetGuestGame{};
+}
+
 // --- asking on the LAN ------------------------------------------------------
 
 bool net_client_ask_room(NetClient* client, NetAddress address, const uint8_t* key_id)
@@ -196,8 +205,8 @@ static NetClientRefusal bye_refusal(NetGuestBye bye)
     return NetClientRefusal::guest_link;
 }
 
-// The host's netplay messages once we're in (room, core_ok); anything else
-// of that type is ignored (a newer host's).
+// The host's netplay messages once we're in (room, core_ok, players); anything
+// else of that type is ignored (a newer host's).
 static void on_guest_netplay(NetClient* client, const uint8_t* data, size_t size, NetClientEvent* event)
 {
     NetGuestNetplayRoom room;
@@ -223,6 +232,14 @@ static void on_guest_netplay(NetClient* client, const uint8_t* data, size_t size
         event->guest = true;
         event->netplay_seat = client->netplay_seat;
         event->netplay_unverified = unverified;
+        return;
+    }
+    NetGuestPlayers players;
+    if (client->netplay && net_guest_read_netplay_players(data, size, &players))
+    {
+        client->netplay_players = players;
+        event->type = NetClientEventType::netplay_players;
+        event->guest = true;
         return;
     }
     host_log(LogLevel::info, "Network: a netplay message %u we don't know: ignored",
@@ -305,10 +322,11 @@ void net_client_send_guest_hello(NetClient* client)
 {
     if (client->guest_asking)
     {
-        // A LAN ask says which app we are in itself, with our name.
+        // A LAN ask says which app we are in itself, with our name and game.
         uint8_t ask[NET_GUEST_NETPLAY_MAX_ASK];
         net_session_send(&client->session, client->peer, NetChannel::control, ask,
-                         net_guest_write_netplay_ask(ask, sizeof(ask), client->info.kind, client->name.c_str()));
+                         net_guest_write_netplay_ask(ask, sizeof(ask), client->info.kind, client->name.c_str(),
+                                                     &client->guest_game));
         return;
     }
     uint8_t mac[NET_GUEST_MAC_SIZE];
@@ -316,11 +334,12 @@ void net_client_send_guest_hello(NetClient* client)
     uint8_t hello[NET_GUEST_MAX_MESSAGE];
     size_t hello_size = net_guest_write_hello(hello, sizeof(hello), mac, client->name.c_str());
     net_session_send(&client->session, client->peer, NetChannel::control, hello, hello_size);
-    // Which app we are, right behind it: a netplay room waits for it (an
-    // older host drops it).
-    uint8_t app[3];
+    // Which app we are and our game, right behind it: a netplay room waits for
+    // it (an older host drops it).
+    uint8_t app[NET_GUEST_NETPLAY_MAX_APP];
     net_session_send(&client->session, client->peer, NetChannel::control, app,
-                     net_guest_write_netplay_app(app, sizeof(app), client->info.kind));
+                     net_guest_write_netplay_app(app, sizeof(app), client->info.kind,
+                                                 client->has_guest_game ? &client->guest_game : nullptr));
 }
 
 static bool netplay_guest(const NetClient* client)

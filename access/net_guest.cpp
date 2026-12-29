@@ -374,19 +374,21 @@ void net_guest_mac(const NetGuestLink* link, bool from_host, const uint8_t* hand
 // Messages
 // ---------------------------------------------------------------------------
 
-// A name cut to NET_GUEST_MAX_NAME bytes at a UTF-8 boundary, control
-// characters dropped.
-static size_t name_bytes(const char* name, char* out)
+// `size` bytes of a name into `out`, control characters dropped and cut to
+// `limit` bytes at a UTF-8 boundary: also when the other side cut a character
+// in half. Writers and readers both use it, since a reader's text is a
+// stranger's and is shown. Returns its bytes (no NUL after them).
+static size_t clean_name(const char* text, size_t size, size_t limit, char* out)
 {
     size_t used = 0;
-    for (size_t i = 0; name[i] != '\0' && used < NET_GUEST_MAX_NAME; i++)
+    for (size_t i = 0; i < size && used < limit; i++)
     {
-        uint8_t c = static_cast<uint8_t>(name[i]);
+        uint8_t c = static_cast<uint8_t>(text[i]);
         if (c < 0x20 || c == 0x7f)
         {
             continue;
         }
-        out[used++] = name[i];
+        out[used++] = text[i];
     }
     // Back off a cut multibyte sequence.
     size_t end = used;
@@ -406,10 +408,16 @@ static size_t name_bytes(const char* name, char* out)
     return used;
 }
 
+// A name as it came (`size` at most `limit`) into `out` (`limit` + 1 bytes).
+static void read_name(const uint8_t* data, size_t size, size_t limit, char* out)
+{
+    out[clean_name(reinterpret_cast<const char*>(data), size, limit, out)] = '\0';
+}
+
 size_t net_guest_write_hello(uint8_t* out, size_t capacity, const uint8_t* mac, const char* name)
 {
     char cut[NET_GUEST_MAX_NAME];
-    size_t name_size = name_bytes(name, cut);
+    size_t name_size = clean_name(name, std::strlen(name), sizeof(cut), cut);
     size_t size = 1 + NET_GUEST_MAC_SIZE + 1 + name_size;
     if (capacity < size)
     {
@@ -434,17 +442,7 @@ bool net_guest_read_hello(const uint8_t* data, size_t size, uint8_t* mac, char* 
         return false;
     }
     std::memcpy(mac, data + 1, NET_GUEST_MAC_SIZE);
-    // Shown on the host: control characters never get through.
-    size_t used = 0;
-    for (size_t i = 0; i < name_size; i++)
-    {
-        char c = static_cast<char>(data[2 + NET_GUEST_MAC_SIZE + i]);
-        if (static_cast<uint8_t>(c) >= 0x20 && c != 0x7f)
-        {
-            name[used++] = c;
-        }
-    }
-    name[used] = '\0';
+    read_name(data + 2 + NET_GUEST_MAC_SIZE, name_size, NET_GUEST_MAX_NAME, name);
     return true;
 }
 
@@ -662,69 +660,6 @@ static bool netplay_is(const uint8_t* data, size_t size, NetGuestNetplay kind)
     return net_guest_netplay_kind(data, size) == static_cast<uint8_t>(kind);
 }
 
-size_t net_guest_write_netplay_app(uint8_t* out, size_t capacity, NetAppKind kind)
-{
-    if (capacity < 3)
-    {
-        return 0;
-    }
-    netplay_head(out, NetGuestNetplay::app);
-    out[2] = static_cast<uint8_t>(kind);
-    return 3;
-}
-
-bool net_guest_read_netplay_app(const uint8_t* data, size_t size, NetAppKind* kind)
-{
-    if (size != 3 || !netplay_is(data, size, NetGuestNetplay::app) || data[2] >= NET_APP_KIND_COUNT)
-    {
-        return false;
-    }
-    *kind = static_cast<NetAppKind>(data[2]);
-    return true;
-}
-
-size_t net_guest_write_netplay_ask(uint8_t* out, size_t capacity, NetAppKind kind, const char* name)
-{
-    char cut[NET_GUEST_MAX_NAME];
-    size_t name_size = name_bytes(name, cut);
-    size_t size = 4 + name_size;
-    if (capacity < size)
-    {
-        return 0;
-    }
-    netplay_head(out, NetGuestNetplay::ask);
-    out[2] = static_cast<uint8_t>(kind);
-    out[3] = static_cast<uint8_t>(name_size);
-    std::memcpy(out + 4, cut, name_size);
-    return size;
-}
-
-bool net_guest_read_netplay_ask(const uint8_t* data, size_t size, NetAppKind* kind, char* name)
-{
-    if (size < 4 || !netplay_is(data, size, NetGuestNetplay::ask) || data[2] >= NET_APP_KIND_COUNT)
-    {
-        return false;
-    }
-    size_t name_size = data[3];
-    if (name_size > NET_GUEST_MAX_NAME || size != 4 + name_size)
-    {
-        return false;
-    }
-    // Shown on the host (its card and NETPLAY's rows): control characters never get through.
-    size_t used = 0;
-    for (size_t i = 0; i < name_size; i++)
-    {
-        uint8_t c = data[4 + i];
-        if (c >= 0x20 && c != 0x7f)
-        {
-            name[used++] = static_cast<char>(c);
-        }
-    }
-    name[used] = '\0';
-    *kind = static_cast<NetAppKind>(data[2]);
-    return true;
-}
-
 // [length][text] three times.
 static size_t core_size(const NetGuestCore* core)
 {
@@ -778,30 +713,12 @@ static bool get_core(const uint8_t* data, size_t size, size_t* at, NetGuestCore*
     return ok;
 }
 
-// A game's name as both sides keep it: cut at a UTF-8 boundary, control
-// characters dropped (it is shown). Returns its bytes.
-static size_t game_name(const char* text, size_t size, char* out)
-{
-    size_t used = 0;
-    size_t cut = host_utf8_cut(text, size, NET_GUEST_MAX_TITLE);
-    for (size_t i = 0; i < cut; i++)
-    {
-        uint8_t c = static_cast<uint8_t>(text[i]);
-        if (c >= 0x20 && c != 0x7f)
-        {
-            out[used++] = text[i];
-        }
-    }
-    out[used] = '\0';
-    return used;
-}
-
 void net_guest_game_set(NetGuestGame* game, uint32_t crc, uint64_t size, const char* name)
 {
     *game = {};
     game->crc = crc;
     game->size = size;
-    game_name(name, std::strlen(name), game->name);
+    game->name[clean_name(name, std::strlen(name), NET_GUEST_MAX_TITLE, game->name)] = '\0';
 }
 
 bool net_guest_game_same(const NetGuestGame* a, const NetGuestGame* b)
@@ -811,11 +728,182 @@ bool net_guest_game_same(const NetGuestGame* a, const NetGuestGame* b)
 
 // Writers trust the core and the game: they came through net_guest_core_set
 // and net_guest_game_set (or a reader), so their texts are within their limits.
+static size_t game_size(const NetGuestGame* game)
+{
+    return NET_GUEST_NETPLAY_GAME_HEADER + std::strlen(game->name);
+}
+
+static void put_game(uint8_t* out, const NetGuestGame* game)
+{
+    net_wire_store_u32(out, game->crc);
+    net_wire_store_u64(out + 4, game->size);
+    put_text(out + 12, game->name);
+}
+
+// A game that takes exactly the last `size` bytes of its message.
+static bool get_game(const uint8_t* data, size_t size, NetGuestGame* game)
+{
+    *game = {};
+    if (size < NET_GUEST_NETPLAY_GAME_HEADER || data[12] > NET_GUEST_MAX_TITLE ||
+        size != NET_GUEST_NETPLAY_GAME_HEADER + data[12])
+    {
+        return false;
+    }
+    game->crc = net_wire_load_u32(data);
+    game->size = net_wire_load_u64(data + 4);
+    read_name(data + NET_GUEST_NETPLAY_GAME_HEADER, data[12], NET_GUEST_MAX_TITLE, game->name);
+    return true;
+}
+
+size_t net_guest_write_netplay_app(uint8_t* out, size_t capacity, NetAppKind kind, const NetGuestGame* game)
+{
+    size_t size = 3 + (game != nullptr ? game_size(game) : 0);
+    if (capacity < size)
+    {
+        return 0;
+    }
+    netplay_head(out, NetGuestNetplay::app);
+    out[2] = static_cast<uint8_t>(kind);
+    if (game != nullptr)
+    {
+        put_game(out + 3, game);
+    }
+    return size;
+}
+
+bool net_guest_read_netplay_app(const uint8_t* data, size_t size, NetAppKind* kind, NetGuestGame* game)
+{
+    if (size < 3 || !netplay_is(data, size, NetGuestNetplay::app) || data[2] >= NET_APP_KIND_COUNT)
+    {
+        return false;
+    }
+    NetGuestGame read;
+    if (size > 3 && !get_game(data + 3, size - 3, &read))
+    {
+        return false;
+    }
+    *kind = static_cast<NetAppKind>(data[2]);
+    *game = read;
+    return true;
+}
+
+size_t net_guest_write_netplay_ask(uint8_t* out, size_t capacity, NetAppKind kind, const char* name,
+                                   const NetGuestGame* game)
+{
+    NetGuestGame none;
+    const NetGuestGame* said = game != nullptr ? game : &none;
+    char cut[NET_GUEST_MAX_NAME];
+    size_t name_size = clean_name(name, std::strlen(name), sizeof(cut), cut);
+    size_t size = 4 + name_size + game_size(said);
+    if (capacity < size)
+    {
+        return 0;
+    }
+    netplay_head(out, NetGuestNetplay::ask);
+    out[2] = static_cast<uint8_t>(kind);
+    out[3] = static_cast<uint8_t>(name_size);
+    std::memcpy(out + 4, cut, name_size);
+    put_game(out + 4 + name_size, said);
+    return size;
+}
+
+bool net_guest_read_netplay_ask(const uint8_t* data, size_t size, NetAppKind* kind, char* name, NetGuestGame* game)
+{
+    if (size < 4 || !netplay_is(data, size, NetGuestNetplay::ask) || data[2] >= NET_APP_KIND_COUNT)
+    {
+        return false;
+    }
+    size_t name_size = data[3];
+    NetGuestGame read;
+    if (name_size > NET_GUEST_MAX_NAME || size - 4 < name_size ||
+        !get_game(data + 4 + name_size, size - 4 - name_size, &read))
+    {
+        return false;
+    }
+    read_name(data + 4, name_size, NET_GUEST_MAX_NAME, name);
+    *kind = static_cast<NetAppKind>(data[2]);
+    *game = read;
+    return true;
+}
+
+// The host first, then the seats taken, going up: so none comes twice.
+static bool players_seat_ok(uint32_t index, uint8_t seat, uint8_t before)
+{
+    return index == 0 ? seat == 0 : seat > before && seat <= NET_GUEST_NETPLAY_MAX_SEATS;
+}
+
+size_t net_guest_write_netplay_players(uint8_t* out, size_t capacity, const NetGuestPlayers* players)
+{
+    if (players->count == 0 || players->count > NET_GUEST_NETPLAY_MAX_SEATS + 1 || capacity < 3)
+    {
+        return 0;
+    }
+    netplay_head(out, NetGuestNetplay::players);
+    out[2] = static_cast<uint8_t>(players->count);
+    size_t at = 3;
+    uint8_t before = 0;
+    for (uint32_t i = 0; i < players->count; i++)
+    {
+        const NetGuestPlayer* player = &players->players[i];
+        char cut[NET_GUEST_MAX_NAME];
+        size_t name_size = clean_name(player->name, std::strlen(player->name), sizeof(cut), cut);
+        if (!players_seat_ok(i, player->seat, before) || capacity - at < 3 + name_size)
+        {
+            return 0;
+        }
+        out[at] = player->seat;
+        out[at + 1] = player->ready ? 1 : 0;
+        out[at + 2] = static_cast<uint8_t>(name_size);
+        std::memcpy(out + at + 3, cut, name_size);
+        at += 3 + name_size;
+        before = player->seat;
+    }
+    return at;
+}
+
+bool net_guest_read_netplay_players(const uint8_t* data, size_t size, NetGuestPlayers* players)
+{
+    if (size < 3 || !netplay_is(data, size, NetGuestNetplay::players) || data[2] == 0 ||
+        data[2] > NET_GUEST_NETPLAY_MAX_SEATS + 1)
+    {
+        return false;
+    }
+    NetGuestPlayers read;
+    read.count = data[2];
+    size_t at = 3;
+    uint8_t before = 0;
+    for (uint32_t i = 0; i < read.count; i++)
+    {
+        if (size - at < 3)
+        {
+            return false;
+        }
+        uint8_t seat = data[at];
+        uint8_t ready = data[at + 1];
+        size_t name_size = data[at + 2];
+        at += 3;
+        if (!players_seat_ok(i, seat, before) || ready > 1 || name_size > NET_GUEST_MAX_NAME || size - at < name_size)
+        {
+            return false;
+        }
+        read.players[i].seat = seat;
+        read.players[i].ready = ready == 1;
+        read_name(data + at, name_size, NET_GUEST_MAX_NAME, read.players[i].name);
+        at += name_size;
+        before = seat;
+    }
+    if (at != size)
+    {
+        return false;
+    }
+    *players = read;
+    return true;
+}
+
 size_t net_guest_write_netplay_room(uint8_t* out, size_t capacity, const NetGuestNetplayRoom* room, uint8_t seat)
 {
-    bool rollback = room->mode == NetGuestNetplayMode::rollback;
     size_t game_at = 5 + core_size(&room->core);
-    size_t size = game_at + (rollback ? 4 + 8 + 1 + std::strlen(room->game.name) : 0);
+    size_t size = game_at + game_size(&room->game);
     if (capacity < size)
     {
         return 0;
@@ -825,12 +913,7 @@ size_t net_guest_write_netplay_room(uint8_t* out, size_t capacity, const NetGues
     out[3] = seat;
     out[4] = room->seats;
     put_core(out + 5, &room->core);
-    if (rollback)
-    {
-        net_wire_store_u32(out + game_at, room->game.crc);
-        net_wire_store_u64(out + game_at + 4, room->game.size);
-        put_text(out + game_at + 12, room->game.name);
-    }
+    put_game(out + game_at, &room->game);
     return size;
 }
 
@@ -850,22 +933,7 @@ bool net_guest_read_netplay_room(const uint8_t* data, size_t size, NetGuestNetpl
     read.mode = rollback ? NetGuestNetplayMode::rollback : NetGuestNetplayMode::link;
     read.seats = data[4];
     size_t at = 5;
-    if (!get_core(data, size, &at, &read.core))
-    {
-        return false;
-    }
-    if (rollback)
-    {
-        if (size - at < 13 || data[at + 12] > NET_GUEST_MAX_TITLE || size - at != 13u + data[at + 12])
-        {
-            return false;
-        }
-        read.game.crc = net_wire_load_u32(data + at);
-        read.game.size = net_wire_load_u64(data + at + 4);
-        game_name(reinterpret_cast<const char*>(data + at + 13), data[at + 12], read.game.name);
-        at = size;
-    }
-    if (at != size)
+    if (!get_core(data, size, &at, &read.core) || !get_game(data + at, size - at, &read.game))
     {
         return false;
     }

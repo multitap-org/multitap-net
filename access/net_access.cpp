@@ -664,6 +664,9 @@ bool net_access_poll(NetAccess* access, NetAccessEvent* event)
     net_signal_update(&access->signal, &access->session, net_seconds());
     net_access_refresh_trust(access);
     net_access_lan_refresh(access);   // the seats a ROOMS answer says (this poll answers them)
+    // Here and not where a seat is freed: a guest goes in many ways (kick, a
+    // refused core, a bad message, silence), and the host's name changes too.
+    net_access_players_refresh(access, false);
     if (check_timers(access, event) || net_access_take_answers(access, event))
     {
         return true;

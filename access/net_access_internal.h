@@ -65,6 +65,11 @@ bool net_access_guest_way_open(const NetAccess* access);
 // The public room as it stands now (seats), handed to the signaling.
 void net_access_public_refresh(NetAccess* access);
 
+// net_access_guest.cpp: netplay rooms
+// Tells every seated guest who is in the room, if that changed since they last
+// heard (`always`: anyway).
+void net_access_players_refresh(NetAccess* access, bool always);
+
 // net_access_guest.cpp: LAN asks
 // Whether a message from an asking peer is allowed (then it's taken here).
 bool net_access_on_asking_message(NetAccess* access, uint32_t index, const NetSessionEvent* session_event);

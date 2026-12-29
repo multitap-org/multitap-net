@@ -241,10 +241,13 @@ size_t net_discovery_write_room(uint8_t* out, size_t capacity, const NetDiscover
     out[22] = room->mode;
     out[23] = room->seats_free;
     out[24] = room->seats;
+    net_wire_store_u32(out + 25, room->game_crc);
+    net_wire_store_u64(out + 29, room->game_size);
     size_t at = NET_DISCOVERY_ROOM_HEADER_SIZE;
     bool fits = write_text(out, capacity, &at, room->host_name, NET_DISCOVERY_ROOM_MAX_HOST) &&
                 write_text(out, capacity, &at, room->core_name, NET_DISCOVERY_ROOM_MAX_CORE) &&
                 write_text(out, capacity, &at, room->core_version, NET_DISCOVERY_ROOM_MAX_CORE) &&
+                write_text(out, capacity, &at, room->core_build, NET_DISCOVERY_ROOM_MAX_CORE) &&
                 write_text(out, capacity, &at, room->game, NET_DISCOVERY_ROOM_MAX_GAME);
     return fits ? at : 0;
 }
@@ -280,9 +283,23 @@ static bool read_text(const uint8_t* data, size_t size, size_t* at, size_t limit
     return true;
 }
 
+// A build id is hex digits, as net_guest_core_set takes it.
+static bool hex_text(const char* text)
+{
+    for (size_t i = 0; text[i] != '\0'; i++)
+    {
+        char c = text[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool net_discovery_read_room(const uint8_t* data, size_t size, NetDiscoveryRoom* room)
 {
-    if (size < NET_DISCOVERY_ROOM_HEADER_SIZE + 4 || size > NET_DISCOVERY_ROOM_MAX_PACKET)
+    if (size < NET_DISCOVERY_ROOM_HEADER_SIZE + NET_DISCOVERY_ROOM_TEXTS || size > NET_DISCOVERY_ROOM_MAX_PACKET)
     {
         return false;
     }
@@ -299,6 +316,8 @@ bool net_discovery_read_room(const uint8_t* data, size_t size, NetDiscoveryRoom*
     read.mode = data[22];
     read.seats_free = data[23];
     read.seats = data[24];
+    read.game_crc = net_wire_load_u32(data + 25);
+    read.game_size = net_wire_load_u64(data + 29);
     if (read.mode == 0 || read.seats == 0 || read.seats_free > read.seats)
     {
         return false;
@@ -307,6 +326,8 @@ bool net_discovery_read_room(const uint8_t* data, size_t size, NetDiscoveryRoom*
     bool texts = read_text(data, size, &at, NET_DISCOVERY_ROOM_MAX_HOST, false, read.host_name) &&
                  read_text(data, size, &at, NET_DISCOVERY_ROOM_MAX_CORE, true, read.core_name) &&
                  read_text(data, size, &at, NET_DISCOVERY_ROOM_MAX_CORE, true, read.core_version) &&
+                 read_text(data, size, &at, NET_DISCOVERY_ROOM_MAX_CORE, true, read.core_build) &&
+                 hex_text(read.core_build) &&
                  read_text(data, size, &at, NET_DISCOVERY_ROOM_MAX_GAME, false, read.game);
     if (!texts || at != size)
     {

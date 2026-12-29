@@ -96,7 +96,9 @@ static void send_guest_welcome(NetAccess* access, uint32_t index)
                                                     access->peers[index].guest_level));
 }
 
-static_assert(NET_GUEST_NETPLAY_MAX_MESSAGE <= NET_PAIR_MAX_MESSAGE, "access->out holds every netplay message");
+static_assert(NET_GUEST_NETPLAY_MAX_MESSAGE <= NET_PAIR_MAX_MESSAGE &&
+                  NET_GUEST_NETPLAY_MAX_PLAYERS_MESSAGE <= NET_PAIR_MAX_MESSAGE,
+              "access->out holds every netplay message");
 static_assert(NET_GUEST_NETPLAY_FRAME_HEADER + NET_GUEST_NETPLAY_MAX_PACKET <= NET_LINK_MAX_PAYLOAD,
               "a link frame fits one message");
 
@@ -244,6 +246,8 @@ static void guest_admit(NetAccess* access, uint32_t index, NetAccessEvent* event
         net_access_send_control(access, index,
                                 net_guest_write_netplay_room(access->out.data(), access->out.size(),
                                                              &access->netplay_room, peer->netplay_seat));
+        // Always: the newcomer may stand where someone just left, the list the same.
+        net_access_players_refresh(access, true);
         host_log(LogLevel::info, "Network: guest \"%s\" took netplay seat %u of %u", name,
                  static_cast<unsigned>(peer->netplay_seat), static_cast<unsigned>(access->netplay_room.seats));
     }
@@ -259,6 +263,7 @@ static void guest_admit(NetAccess* access, uint32_t index, NetAccessEvent* event
     event->guest_level = peer->guest_level;
     event->caps = NET_CAP_STREAM;
     event->netplay_seat = peer->netplay_seat;
+    event->guest_game = peer->guest_game;
     net_device_info_set_name(&event->info, name);
     *filled = true;
 }
@@ -269,13 +274,15 @@ void net_access_on_guest_app(NetAccess* access, uint32_t index, const uint8_t* d
 {
     NetAccessPeer* peer = &access->peers[index];
     NetAppKind kind = NetAppKind::piccolo;
-    if (!net_guest_read_netplay_app(data, size, &kind))
+    NetGuestGame game;
+    if (!net_guest_read_netplay_app(data, size, &kind, &game))
     {
         guest_protocol_error(access, index, "something else than its app");
         return;
     }
     peer->has_guest_app = true;
     peer->guest_app = kind;
+    peer->guest_game = game;
     if (kind != NetAppKind::piccolo && access->netplay)
     {
         host_log(LogLevel::info, "Network: guest \"%s\" (%s) can't join a netplay room: piccolo only", peer->guest_name,
@@ -313,7 +320,8 @@ static bool on_guest_netplay(NetAccess* access, uint32_t index, const uint8_t* d
     if (kind == static_cast<uint8_t>(NetGuestNetplay::app))
     {
         NetAppKind app = NetAppKind::piccolo;
-        if (!net_guest_read_netplay_app(data, size, &app) || peer->has_guest_app)
+        NetGuestGame game;
+        if (!net_guest_read_netplay_app(data, size, &app, &game) || peer->has_guest_app)
         {
             guest_protocol_error(access, index, "a bad or second app");
             return false;
@@ -321,6 +329,7 @@ static bool on_guest_netplay(NetAccess* access, uint32_t index, const uint8_t* d
         // Outside a netplay room it comes after the welcome: only noted.
         peer->has_guest_app = true;
         peer->guest_app = app;
+        peer->guest_game = game;
         return false;
     }
     if (kind == static_cast<uint8_t>(NetGuestNetplay::core))
@@ -736,6 +745,7 @@ void net_access_guest_close(NetAccess* access)
     bool was = access->guest_open;
     access->guest_open = false;
     access->netplay = false;
+    access->netplay_players = {};
     access->lan_room = false;
     access->lan_host_name.clear();
     access->lan_game.clear();
@@ -789,6 +799,7 @@ void net_access_guest_set_netplay(NetAccess* access, const NetGuestNetplayRoom* 
 
 void net_access_guest_netplay_restart(NetAccess* access)
 {
+    bool told = false;
     for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
     {
         if (!net_access_guest_netplay_ready(access, i))
@@ -798,9 +809,91 @@ void net_access_guest_netplay_restart(NetAccess* access)
         NetAccessPeer* peer = &access->peers[i];
         peer->netplay_core_ok = false;
         peer->netplay_unverified = false;
+        told = true;
         net_access_send_control(access, i,
                                 net_guest_write_netplay_room(access->out.data(), access->out.size(),
                                                              &access->netplay_room, peer->netplay_seat));
+    }
+    net_access_players_refresh(access, told);   // right behind the room: nobody is ready any more
+}
+
+// The host's name for its guests (net_access.h, "Netplay rooms"), cut to
+// NET_GUEST_MAX_NAME: `out` holds one byte more.
+static void host_name_for_guests(const NetAccess* access, char* out)
+{
+    const char* name = access->lan_room ? access->lan_host_name.c_str() : "";
+    if (access->public_open)
+    {
+        name = access->signal.listing.name;   // "" before the beacon's first answer
+    }
+    else
+    {
+        // The public room may close with its guests still in: they mustn't
+        // learn the device's name then, so everyone keeps the one they had.
+        for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+        {
+            if (guest_in(&access->peers[i]) && access->peers[i].guest_public)
+            {
+                name = access->netplay_players.count > 0 ? access->netplay_players.players[0].name : "";
+                break;
+            }
+        }
+    }
+    size_t length = host_utf8_cut(name, std::strlen(name), NET_GUEST_MAX_NAME);
+    std::memcpy(out, name, length);
+    out[length] = '\0';
+}
+
+static bool same_players(const NetGuestPlayers* a, const NetGuestPlayers* b)
+{
+    if (a->count != b->count)
+    {
+        return false;
+    }
+    for (uint32_t i = 0; i < a->count; i++)
+    {
+        const NetGuestPlayer* one = &a->players[i];
+        const NetGuestPlayer* other = &b->players[i];
+        if (one->seat != other->seat || one->ready != other->ready || std::strcmp(one->name, other->name) != 0)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+void net_access_players_refresh(NetAccess* access, bool always)
+{
+    if (!access->netplay)
+    {
+        access->netplay_players.count = 0;
+        return;
+    }
+    NetGuestPlayers now;
+    now.count = 1;
+    now.players[0].ready = true;
+    host_name_for_guests(access, now.players[0].name);
+    for (uint8_t seat = 1; seat <= NET_GUEST_NETPLAY_MAX_SEATS; seat++)
+    {
+        uint32_t index = net_access_guest_netplay_peer(access, seat);
+        if (index >= NET_MAX_PEERS)
+        {
+            continue;   // free
+        }
+        NetGuestPlayer* player = &now.players[now.count++];
+        player->seat = seat;
+        player->ready = access->peers[index].netplay_core_ok;
+        std::memcpy(player->name, access->peers[index].guest_name, sizeof(player->name));
+    }
+    if (!always && same_players(&now, &access->netplay_players))
+    {
+        return;
+    }
+    access->netplay_players = now;
+    for (uint32_t i = 1; i < now.count; i++)
+    {
+        net_access_send_control(access, net_access_guest_netplay_peer(access, now.players[i].seat),
+                                net_guest_write_netplay_players(access->out.data(), access->out.size(), &now));
     }
 }
 
@@ -850,7 +943,9 @@ uint32_t net_access_guest_netplay_peer(const NetAccess* access, uint16_t seat)
 
 // --- asks: from the LAN, and from the public room ---------------------------
 
-static_assert(NET_GUEST_MAX_CORE_NAME == NET_DISCOVERY_ROOM_MAX_CORE && NET_GUEST_MAX_CORE_VERSION == NET_DISCOVERY_ROOM_MAX_CORE,
+static_assert(NET_GUEST_MAX_CORE_NAME == NET_DISCOVERY_ROOM_MAX_CORE &&
+                  NET_GUEST_MAX_CORE_VERSION == NET_DISCOVERY_ROOM_MAX_CORE &&
+                  NET_GUEST_MAX_CORE_BUILD == NET_DISCOVERY_ROOM_MAX_CORE,
               "a room's core fits its ROOM reply");
 static_assert(NET_GUEST_MAX_TITLE == NET_DISCOVERY_ROOM_MAX_GAME, "a room's title fits its ROOM reply");
 
@@ -903,6 +998,9 @@ void net_access_lan_refresh(NetAccess* access)
     std::memcpy(room.game, access->lan_game.c_str(), game_length);
     std::snprintf(room.core_name, sizeof(room.core_name), "%s", access->netplay_room.core.library_name);
     std::snprintf(room.core_version, sizeof(room.core_version), "%s", access->netplay_room.core.version);
+    std::snprintf(room.core_build, sizeof(room.core_build), "%s", access->netplay_room.core.build);
+    room.game_crc = access->netplay_room.game.crc;
+    room.game_size = access->netplay_room.game.size;
     net_host_set_room(&access->session.host, &room);
 }
 
@@ -953,7 +1051,8 @@ void net_access_on_guest_ask(NetAccess* access, uint32_t index, const uint8_t* d
     NetAccessPeer* peer = &access->peers[index];
     NetAppKind kind = NetAppKind::piccolo;
     char name[NET_GUEST_MAX_NAME + 1] = {};
-    if (!net_guest_read_netplay_ask(data, size, &kind, name))
+    NetGuestGame game;
+    if (!net_guest_read_netplay_ask(data, size, &kind, name, &game))
     {
         host_log(LogLevel::warning, "Network: a bad LAN ask: closed");
         net_session_close(&access->session, index);
@@ -985,6 +1084,7 @@ void net_access_on_guest_ask(NetAccess* access, uint32_t index, const uint8_t* d
     peer->guest_public = false;
     peer->has_guest_app = true;
     peer->guest_app = kind;
+    peer->guest_game = game;
     ask_begin(access, index, event, filled);
 }
 
@@ -1017,6 +1117,7 @@ static void ask_begin(NetAccess* access, uint32_t index, NetAccessEvent* event, 
     event->type = NetAccessEventType::guest_asking;
     event->guest = true;
     event->guest_public = peer->guest_public;
+    event->guest_game = peer->guest_game;
     std::memcpy(event->key, peer->key, NET_KEY_SIZE);
     net_device_info_set_name(&event->info, name);
     *filled = true;
@@ -1028,13 +1129,15 @@ bool net_access_on_asking_message(NetAccess* access, uint32_t index, const NetSe
     // room's may be asking already when it comes (a netplay room waited for it).
     NetAccessPeer* peer = &access->peers[index];
     NetAppKind kind = NetAppKind::piccolo;
+    NetGuestGame game;
     if (!peer->guest_public || peer->has_guest_app || session_event->channel != NetChannel::control ||
-        !net_guest_read_netplay_app(session_event->data, session_event->size, &kind))
+        !net_guest_read_netplay_app(session_event->data, session_event->size, &kind, &game))
     {
         return false;
     }
     peer->has_guest_app = true;
     peer->guest_app = kind;
+    peer->guest_game = game;
     return true;
 }
 
@@ -1106,4 +1209,20 @@ const NetAccessPeer* net_access_guest_asking(const NetAccess* access, uint32_t p
         return nullptr;
     }
     return &access->peers[peer];
+}
+
+double net_access_guest_ask_left(const NetAccess* access, uint32_t peer, double now)
+{
+    const NetAccessPeer* asking = net_access_guest_asking(access, peer);
+    if (asking == nullptr)
+    {
+        return 0.0;
+    }
+    double left = asking->since + NET_ACCESS_ASK_SECONDS - now;
+    if (left < 0.0)
+    {
+        return 0.0;   // it ends at the next poll
+    }
+    // `now` may be the caller's from a little before the ask came.
+    return left > NET_ACCESS_ASK_SECONDS ? NET_ACCESS_ASK_SECONDS : left;
 }
