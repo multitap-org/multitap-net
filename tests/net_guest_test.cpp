@@ -272,25 +272,32 @@ static void test_may_send()
     for (uint32_t i = 0; i < 2; i++)
     {
         NetGuestLevel level = levels[i];
-        check(net_access_guest_may_send(level, false, NetChannel::control, start, sizeof(start)) &&
-                  net_access_guest_may_send(level, false, NetChannel::control, stop, sizeof(stop)) &&
-                  net_access_guest_may_send(level, false, NetChannel::control, keyframe, sizeof(keyframe)) &&
-                  net_access_guest_may_send(level, false, NetChannel::control, user_name, sizeof(user_name)),
+        check(net_access_guest_may_send(level, false, false, NetChannel::control, start, sizeof(start)) &&
+                  net_access_guest_may_send(level, false, false, NetChannel::control, stop, sizeof(stop)) &&
+                  net_access_guest_may_send(level, false, false, NetChannel::control, keyframe, sizeof(keyframe)) &&
+                  net_access_guest_may_send(level, false, false, NetChannel::control, user_name, sizeof(user_name)),
               "a guest starts, stops, asks for keyframes and says its player's name");
-        check(!net_access_guest_may_send(level, false, NetChannel::control, console_start, sizeof(console_start)),
+        check(!net_access_guest_may_send(level, true, true, NetChannel::control, start, sizeof(start)) &&
+                  !net_access_guest_may_send(level, true, false, NetChannel::control, stop, sizeof(stop)) &&
+                  !net_access_guest_may_send(level, true, true, NetChannel::control, keyframe, sizeof(keyframe)) &&
+                  net_access_guest_may_send(level, true, true, NetChannel::control, user_name, sizeof(user_name)),
+              "in a netplay room nobody turns the host's stream on, checked or not");
+        check(!net_access_guest_may_send(level, false, false, NetChannel::control, console_start, sizeof(console_start)),
               "a guest never starts a console (81)");
-        check(!net_access_guest_may_send(level, false, NetChannel::control, other, sizeof(other)),
+        check(!net_access_guest_may_send(level, false, false, NetChannel::control, other, sizeof(other)),
               "nor sends anything else on control");
-        check(!net_access_guest_may_send(level, false, NetChannel::control, nullptr, 0), "nor an empty message");
+        check(!net_access_guest_may_send(level, false, false, NetChannel::control, nullptr, 0), "nor an empty message");
     }
-    check(net_access_guest_may_send(NetGuestLevel::play, false, NetChannel::input, pad, sizeof(pad)), "PLAY: its pad");
-    check(!net_access_guest_may_send(NetGuestLevel::watch, false, NetChannel::input, pad, sizeof(pad)), "WATCH: no pad");
-    check(!net_access_guest_may_send(NetGuestLevel::play, false, NetChannel::input, console_start, sizeof(console_start)),
+    check(net_access_guest_may_send(NetGuestLevel::play, false, false, NetChannel::input, pad, sizeof(pad)), "PLAY: its pad");
+    check(!net_access_guest_may_send(NetGuestLevel::watch, false, false, NetChannel::input, pad, sizeof(pad)),
+          "WATCH: no pad");
+    check(!net_access_guest_may_send(NetGuestLevel::play, false, false, NetChannel::input, console_start,
+                                     sizeof(console_start)),
           "no application message on input");
     const uint8_t frame[6] = {1, 0, 0xff, 0xff, 'h', 'i'};
-    check(net_access_guest_may_send(NetGuestLevel::watch, true, NetChannel::link, frame, sizeof(frame)),
+    check(net_access_guest_may_send(NetGuestLevel::watch, true, true, NetChannel::link, frame, sizeof(frame)),
           "netplay, checked: link frames");
-    check(!net_access_guest_may_send(NetGuestLevel::play, false, NetChannel::link, frame, sizeof(frame)),
+    check(!net_access_guest_may_send(NetGuestLevel::play, true, false, NetChannel::link, frame, sizeof(frame)),
           "not seated or not checked: no link");
 }
 

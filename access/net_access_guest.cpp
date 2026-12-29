@@ -362,7 +362,8 @@ static bool on_guest_netplay(NetAccess* access, uint32_t index, const uint8_t* d
 // What a guest may send: the stream's start, stop and keyframe requests on the
 // control channel, and its pad on the input channel when the link says PLAY.
 // Nothing that changes the host for everyone (headless, tuning, actions).
-bool net_access_guest_may_send(NetGuestLevel level, bool netplay, NetChannel channel, const uint8_t* data, size_t size)
+bool net_access_guest_may_send(NetGuestLevel level, bool room, bool netplay, NetChannel channel, const uint8_t* data,
+                               size_t size)
 {
     if (channel == NetChannel::link)
     {
@@ -383,7 +384,12 @@ bool net_access_guest_may_send(NetGuestLevel level, bool netplay, NetChannel cha
     // Never NET_STREAM_CONSOLE_START (81): only the host and the owner's
     // paired devices start a console (Andrés, 2026-12-16).
     uint8_t type = net_message_type(data, size);
-    return type == 70 || type == 71 || type == 72 || type == 83;   // NET_STREAM_START, STOP, KEYFRAME_REQUEST, USER_NAME (net_stream.h)
+    if (type == 83)
+    {
+        return true;   // NET_STREAM_USER_NAME (net_stream.h)
+    }
+    // NET_STREAM_START, STOP, KEYFRAME_REQUEST. A netplay room streams nothing.
+    return !room && (type == 70 || type == 71 || type == 72);
 }
 
 // on_message for a guest: every path returns.
@@ -405,7 +411,7 @@ bool net_access_on_guest_message(NetAccess* access, uint32_t index, const NetSes
     {
         return on_guest_netplay(access, index, session_event->data, session_event->size, event);
     }
-    if (!net_access_guest_may_send(peer->guest_level, net_access_guest_netplay_ready(access, index),
+    if (!net_access_guest_may_send(peer->guest_level, access->netplay, net_access_guest_netplay_ready(access, index),
                                    session_event->channel, session_event->data, session_event->size))
     {
         access->dropped_by_access++;
@@ -510,6 +516,17 @@ void net_access_ban_guest(NetAccess* access, uint32_t peer)
     guest_kick(access, peer);
 }
 
+void net_access_guest_drop_stalled(NetAccess* access, uint32_t peer)
+{
+    if (!guest_present(access, peer))
+    {
+        return;
+    }
+    host_log(LogLevel::warning, "Network: guest \"%s\" doesn't take what we send: closed", access->peers[peer].guest_name);
+    net_session_close(&access->session, peer);
+    access->peers[peer].guest_leaving = true;
+}
+
 void net_access_guest_close(NetAccess* access)
 {
     for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
@@ -542,6 +559,7 @@ void net_access_guest_close(NetAccess* access)
     net_host_set_room(&access->session.host, nullptr);
     net_guest_link_wipe(&access->guest_link);
     access->guest_banned.clear();
+    access->guest_refused.clear();
     if (was)
     {
         net_signal_host_set_guest_room(&access->signal, nullptr, nullptr);
@@ -585,6 +603,23 @@ void net_access_guest_set_netplay(NetAccess* access, const NetGuestNetplayRoom* 
         access->netplay_room.seats = static_cast<uint8_t>(NET_GUEST_NETPLAY_MAX_SEATS);
     }
     access->netplay = true;
+}
+
+void net_access_guest_netplay_restart(NetAccess* access)
+{
+    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+    {
+        if (!net_access_guest_netplay_ready(access, i))
+        {
+            continue;
+        }
+        NetAccessPeer* peer = &access->peers[i];
+        peer->netplay_core_ok = false;
+        peer->netplay_unverified = false;
+        net_access_send_control(access, i,
+                                net_guest_write_netplay_room(access->out.data(), access->out.size(),
+                                                             &access->netplay_room, peer->netplay_seat));
+    }
 }
 
 uint8_t net_access_guest_netplay_seat(const NetAccess* access, uint32_t peer)
@@ -695,6 +730,39 @@ static void refuse_at_once(NetAccess* access, uint32_t index, NetGuestBye bye)
     access->peers[index].state = NetAccessPeerState::none;
 }
 
+// The user just refused this key's ask. The ones whose time passed go.
+static void refused_note(NetAccess* access, const uint8_t* key)
+{
+    double now = net_seconds();
+    size_t kept = 0;
+    for (size_t i = 0; i < access->guest_refused.size(); i++)
+    {
+        if (access->guest_refused[i].until > now)
+        {
+            access->guest_refused[kept++] = access->guest_refused[i];
+        }
+    }
+    access->guest_refused.resize(kept);
+    NetGuestRefused refused;
+    std::memcpy(refused.key, key, NET_KEY_SIZE);
+    refused.until = now + NET_ACCESS_REFUSED_SECONDS;
+    access->guest_refused.push_back(refused);
+}
+
+static bool refused_lately(const NetAccess* access, const uint8_t* key)
+{
+    double now = net_seconds();
+    for (size_t i = 0; i < access->guest_refused.size(); i++)
+    {
+        const NetGuestRefused* refused = &access->guest_refused[i];
+        if (refused->until > now && std::memcmp(refused->key, key, NET_KEY_SIZE) == 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 void net_access_on_guest_ask(NetAccess* access, uint32_t index, const uint8_t* data, size_t size,
                              NetAccessEvent* event, bool* filled)
 {
@@ -725,6 +793,12 @@ void net_access_on_guest_ask(NetAccess* access, uint32_t index, const uint8_t* d
     if (net_access_key_listed(&access->guest_banned, peer->key))
     {
         host_log(LogLevel::info, "Network: \"%s\" is banned from this session: its ask is refused", name);
+        refuse_at_once(access, index, NetGuestBye::ask_refused);
+        return;
+    }
+    if (refused_lately(access, peer->key))
+    {
+        host_log(LogLevel::info, "Network: \"%s\" was refused a moment ago: its ask isn't shown again yet", name);
         refuse_at_once(access, index, NetGuestBye::ask_refused);
         return;
     }
@@ -789,6 +863,7 @@ bool net_access_take_answers(NetAccess* access, NetAccessEvent* event)
         if (peer->ask_answer == NetAccessAnswer::refuse)
         {
             host_log(LogLevel::info, "Network: \"%s\"'s ask refused", peer->guest_name);
+            refused_note(access, peer->key);
             net_access_ask_end(access, i, NetGuestBye::ask_refused, event);
             return true;
         }

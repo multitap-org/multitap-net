@@ -2566,6 +2566,24 @@ static void test_netplay_host(const char* folder)
     check(short_frame->closed, "netplay: a link frame shorter than its header closes its sender");
     raw_leave(loop, 1);
 
+    // The host's game starts over: seats 1 and 3 hear the room again, with
+    // their seats, and nothing crosses until each says its core again.
+    size_t rooms_one = raw_count(one, NetGuestNetplay::room, nullptr);
+    size_t rooms_three = raw_count(three, NetGuestNetplay::room, nullptr);
+    net_access_guest_netplay_restart(&loop->host);
+    check(!net_access_guest_netplay_ready(&loop->host, peer1) && !net_access_guest_netplay_ready(&loop->host, peer3),
+          "netplay: a restart takes every console off the link");
+    netplay_pump(loop, 150);
+    check(raw_count(one, NetGuestNetplay::room, nullptr) == rooms_one + 1 &&
+              raw_count(three, NetGuestNetplay::room, nullptr) == rooms_three + 1 && raw_seat(one) == 1 &&
+              raw_seat(three) == 3,
+          "netplay: a restart says the room again, the seats stay");
+    raw_send_core(one, "mGBA", "0.10.3", "a1b2c3");
+    raw_send_core(three, "mGBA", "0.10.3", "a1b2c3");
+    netplay_pump(loop, 150);
+    check(net_access_guest_netplay_ready(&loop->host, peer1) && net_access_guest_netplay_ready(&loop->host, peer3),
+          "netplay: and their cores put them back on");
+
     // Seat 1's game stops: no link from it until its next core.
     from = loop->events.size();
     uint8_t stopped[2];
@@ -2852,13 +2870,36 @@ static void test_netplay_lan(const char* folder)
               refused.refusal == NetClientRefusal::guest_refused && loop->clients[1]->state == NetClientState::idle,
           "lan: the guest is told the host refused");
 
-    // Guest 1 asks again, and nobody answers: refused when the wait runs out.
+    // Asking again right away: refused at once, the host isn't asked.
+    loop->client_events[1].clear();
+    from = netplay->events.size();
+    check(net_client_ask_room(loop->clients[1], room_address, key_id), "lan: the refused guest asks again");
+    lan_pump(loop, 300);
+    check(host_count(netplay, NetAccessEventType::guest_asking, from, nullptr) == 0 &&
+              client_count(loop, 1, NetClientEventType::refused, &refused) == 1 &&
+              refused.refusal == NetClientRefusal::guest_refused,
+          "lan: a guest just refused doesn't come up again");
+    check(host->guest_refused.size() == 1, "lan: the host keeps it");
+    host->guest_refused[0].until = 0.0;   // the wait, without waiting it
+
+    // Guest 1 leaves the network and starts again, as the app does between
+    // two joins: the ask still goes through. Nobody answers it: refused when
+    // the wait runs out.
+    uint8_t throwaway[NET_KEY_SIZE];
+    std::memcpy(throwaway, loop->clients[1]->guest_identity.public_key, NET_KEY_SIZE);
+    net_client_destroy(loop->clients[1]);
+    NetKeypair again_key;
+    net_keypair_generate(&again_key);
+    NetDeviceInfo again_info = make_info("Piccolo", NetAppKind::piccolo, NET_CAPS_ALL, NET_CAPS_ALL);
+    check(net_client_create(loop->clients[1], &again_key, &again_info, guest_trust.c_str()), "lan: guest 1's client again");
     loop->client_events[1].clear();
     from = netplay->events.size();
     check(net_client_ask_room(loop->clients[1], room_address, key_id), "lan: guest 1 asks again");
     lan_pump(loop, 300);
     peer = asking_peer(loop, from);
     check(peer != NET_NO_PEER, "lan: asking again");
+    check(std::memcmp(throwaway, loop->clients[1]->guest_identity.public_key, NET_KEY_SIZE) == 0,
+          "lan: with the same throwaway key, one per run");
     if (peer != NET_NO_PEER)
     {
         host->peers[peer].since -= NET_ACCESS_ASK_SECONDS + 1.0;   // the wait, without waiting it

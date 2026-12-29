@@ -67,7 +67,8 @@
 // most NET_ACCESS_MAX_ASKING at once. Accepted, it is admitted as a link's
 // guest is (a seat, or guest_full); refused, or waiting too long, it is told
 // bye ask_refused and closed (`guest_ask_ended`, also when it leaves
-// first). A banned key, an ask past NET_ACCESS_MAX_ASKING, or another app than
+// first). A banned key, one refused less than NET_ACCESS_REFUSED_SECONDS
+// ago, an ask past NET_ACCESS_MAX_ASKING, or another app than
 // piccolo is refused at once (bye ask_refused; an app: bye netplay_app and
 // `netplay_refused`, as for a link's guest); an ask with no room listed gets
 // bye ended (the room is gone). Asking guests count as no session and no
@@ -112,16 +113,22 @@ constexpr NetCaps  NET_CAPS_UNSIGNED_OFF = NET_CAP_SHARE | NET_CAP_SETTINGS;   /
 // never hold the transport's last free place: when none is left, the oldest
 // waiting one is closed.
 constexpr uint32_t NET_MAX_WAITING_PEERS = 2;
+// While a guest link is open, friends arrive together, and each waits until
+// its hello is read: this many at once. Those past NET_MAX_WAITING_PEERS come
+// in as guests only (pairing is closed for them).
+constexpr uint32_t NET_MAX_WAITING_GUESTS = 6;
 // Real sessions at once (Andrés: 8 places): authorized paired devices and
 // guests; a paired device's hello past it, or a pairing that ends past it,
 // is told `full` (SESSION FULL there) and closed. Paired links don't
 // count (they have NET_MAX_LINKS of their own). With waiting peers that is
-// 8 + 16 + 2 of the transport's NET_MAX_PEERS = 32, the rest for handshakes.
+// 8 + 16 + 2 (6 with a guest link open) of the transport's NET_MAX_PEERS = 32,
+// the rest for handshakes.
 constexpr uint32_t NET_MAX_SESSIONS = 8;
 constexpr uint32_t NET_MAX_LINKS = 16;
 constexpr double   NET_ACCESS_GUEST_HELLO_SECONDS = 10.0;    // a device that can't pair has this long to say guest_hello
 constexpr double   NET_ACCESS_ASK_SECONDS = 30.0;            // a LAN ask waits this long for the host's answer
 constexpr uint32_t NET_ACCESS_MAX_ASKING = 2;                // LAN asks waiting at once
+constexpr double   NET_ACCESS_REFUSED_SECONDS = 30.0;        // a refused guest's next asks aren't shown for this long
 
 enum class NetAccessPeerState
 {
@@ -240,6 +247,14 @@ struct NetAccessEvent
     NetGuestBye    guest_bye = NetGuestBye::none;          // netplay_refused
 };
 
+// A guest whose LAN ask the user refused: until `until` (net_seconds) its
+// asks are refused at once, so it can't keep the card up over the game.
+struct NetGuestRefused
+{
+    uint8_t key[NET_KEY_SIZE] = {};
+    double  until = 0.0;
+};
+
 struct NetAccess
 {
     NetSession    session;
@@ -269,6 +284,7 @@ struct NetAccess
     uint32_t      guest_players = 0;      // PLAYERS: guests that may send their pad
     uint32_t      guest_spectators = 0;   // SPECTATORS: guests that only watch
     std::vector<uint8_t> guest_banned;   // keys banned this session (NET_KEY_SIZE each): refused
+    std::vector<NetGuestRefused> guest_refused;   // asks refused a moment ago
     uint32_t      guest_failures = 0;    // connections that never got through while a link was open
     uint32_t      guest_full_count = 0;  // guests turned away: no seat
     // Netplay rooms (net_access_guest_set_netplay).
@@ -379,6 +395,13 @@ uint32_t net_access_guest_count(const NetAccess* access);
 // link, before anyone joins (a new core is a new session). It ends with the
 // session (net_access_guest_close).
 void net_access_guest_set_netplay(NetAccess* access, const NetGuestNetplayRoom* room);
+// The host's game starts over in the same room (HARD RESET, RELOAD): its core
+// begins a new netpacket session, so every linked guest hears the room again
+// (its seat stays) and says its core again, which starts its own over too.
+void net_access_guest_netplay_restart(NetAccess* access);
+// The guest at `peer` is closed because it stopped taking what we send. Its
+// seat is free at once.
+void net_access_guest_drop_stalled(NetAccess* access, uint32_t peer);
 // Lists the netplay room on the LAN (`host_name`: this device as its guests
 // see it; `game`: the card's title), so devices there find it and ask to
 // join; nullptr stops. Only a netplay room is listed (with none set, ROOMS
@@ -413,9 +436,12 @@ bool net_access_guest_ready(const NetAccess* access);
 const NetAccessPeer* net_access_guest(const NetAccess* access, uint32_t peer);
 // What a guest at `level` may send on `channel` (the rule above): the rest is
 // dropped (dropped_by_access). Never a console start: that is the owner's.
-// `netplay`: it is seated in a netplay room and its check passed (only then
-// link frames). The netplay messages on control are read before this.
-bool net_access_guest_may_send(NetGuestLevel level, bool netplay, NetChannel channel, const uint8_t* data, size_t size);
+// `room`: the session is a netplay room: its guests run their own console, so
+// never the stream's messages. `netplay`: it is seated there and its check
+// passed (only then link frames). The netplay messages on control are read
+// before this.
+bool net_access_guest_may_send(NetGuestLevel level, bool room, bool netplay, NetChannel channel, const uint8_t* data,
+                               size_t size);
 
 // The two together, for a status line: can paired devices reach us from
 // outside? `registered` when the UDP registration holds or the signaling

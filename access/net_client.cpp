@@ -108,7 +108,8 @@ void net_client_destroy(NetClient* client)
     crypto_wipe(client->named_code, sizeof(client->named_code));
     net_guest_link_wipe(&client->named_guest);
     net_client_guest_done(client);
-    net_keypair_wipe(&client->guest_identity);
+    // (guest_identity stays: it's one per run, so the next join has it, and a
+    // host that banned us knows us.)
     net_client_forget_secrets(client);
     net_signal_stop(&client->signal);
     net_beacon_client_stop(&client->beacon);

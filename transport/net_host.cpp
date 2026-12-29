@@ -571,6 +571,24 @@ bool net_host_create_client(NetHost* host)
     return true;
 }
 
+// Every connected ENet peer hears that we go, as WebRTC's do
+// (net_host_rtc_bye_all). enet_host_destroy only closes the socket, and the
+// other side would hold us for NET_SESSION_HOLD_MS. What was just queued (a
+// guest's bye) goes out first. Sent once, not waited for: if it's lost, the
+// silence ends the connection as before.
+static void enet_bye_all(ENetHost* enet)
+{
+    enet_host_flush(enet);
+    for (size_t i = 0; i < enet->peerCount; i++)
+    {
+        ENetPeer* peer = &enet->peers[i];
+        if (peer->state == ENET_PEER_STATE_CONNECTED || peer->state == ENET_PEER_STATE_DISCONNECT_LATER)
+        {
+            enet_peer_disconnect_now(peer, 0);
+        }
+    }
+}
+
 void net_host_destroy(NetHost* host)
 {
     discovery_socket_close(host);
@@ -584,6 +602,7 @@ void net_host_destroy(NetHost* host)
     }
     if (host->enet != nullptr)
     {
+        enet_bye_all(host->enet);
         enet_host_destroy(host->enet);
         host->enet = nullptr;
     }
@@ -1119,7 +1138,8 @@ size_t net_host_peer_pending(const NetHost* host, uint32_t peer)
         // What the data channels still hold to send (reliable ones).
         uint32_t index = host->slots[peer].index;
         return net_rtc_buffered(host->rtc, index, NetChannel::control) +
-               net_rtc_buffered(host->rtc, index, NetChannel::files);
+               net_rtc_buffered(host->rtc, index, NetChannel::files) +
+               net_rtc_buffered(host->rtc, index, NetChannel::link);
     }
     const ENetPeer* enet_peer = enet_peer_of(host, peer);
     if (enet_peer == nullptr || enet_peer->state != ENET_PEER_STATE_CONNECTED)

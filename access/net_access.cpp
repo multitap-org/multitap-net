@@ -304,13 +304,15 @@ static void on_secured(NetAccess* access, const NetSessionEvent* session_event)
         return;
     }
     peer->state = NetAccessPeerState::unpaired;
-    if (waiting_count(access) > NET_MAX_WAITING_PEERS)
+    uint32_t waiting = waiting_count(access);
+    uint32_t places = access->guest_open ? NET_MAX_WAITING_GUESTS : NET_MAX_WAITING_PEERS;
+    if (waiting > places)
     {
-        // A third unpaired device (or a guest that has not proved itself yet):
-        // told pairing is closed (what a pairing client understands), then
-        // closed. The first two keep their places.
+        // One unpaired device too many (or a guest that has not proved itself
+        // yet): told pairing is closed (what a pairing client understands),
+        // then closed. The ones before it keep their places.
         host_log(LogLevel::info, "Network: %u devices are already waiting: a new unpaired one is refused",
-                 static_cast<unsigned>(NET_MAX_WAITING_PEERS));
+                 static_cast<unsigned>(places));
         peer->closing = true;
         net_access_send_control(access, index,
                                 net_message_write_pairing_needed(access->out.data(), access->out.size(), false,
@@ -318,7 +320,8 @@ static void on_secured(NetAccess* access, const NetSessionEvent* session_event)
         net_session_close(&access->session, index);   // sent first: ENet delivers queued messages before disconnecting
         return;
     }
-    bool open = access->accept_pairing && !net_access_key_listed(&access->refused_keys, peer->key);
+    bool open = access->accept_pairing && waiting <= NET_MAX_WAITING_PEERS &&
+                !net_access_key_listed(&access->refused_keys, peer->key);
     net_access_send_control(access, index,
                             net_message_write_pairing_needed(access->out.data(), access->out.size(), open, &access->info));
     if (!open && access->guest_open)

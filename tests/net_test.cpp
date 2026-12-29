@@ -583,6 +583,64 @@ static void test_loopback()
     net_host_destroy(&loop.listener);
 }
 
+// A host that is destroyed says so: what it had queued arrives, then the
+// disconnect, at once and not as a silence. From either side.
+static void test_goodbye()
+{
+    for (uint32_t round = 0; round < 2; round++)
+    {
+        NetHost hosts[2];
+        check(net_host_create_listener(&hosts[0], 0, "goodbye") && net_host_create_client(&hosts[1]),
+              "goodbye: two hosts");
+        NetAddress address;
+        net_address_from_text("127.0.0.1", net_host_port(&hosts[0]), &address);
+        uint32_t peers[2] = {NET_NO_PEER, NET_NO_PEER};
+        bool up[2] = {false, false};
+        check(net_host_connect(&hosts[1], address, &peers[1]), "goodbye: connecting");
+        NetEvent event;
+        for (int i = 0; i < 200 && !(up[0] && up[1]); i++)
+        {
+            for (uint32_t h = 0; h < 2; h++)
+            {
+                while (net_host_poll(&hosts[h], &event))
+                {
+                    if (event.type == NetEventType::connected)
+                    {
+                        up[h] = true;
+                        peers[h] = event.peer;
+                    }
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        check(up[0] && up[1], "goodbye: connected");
+        uint32_t leaves = round;          // the listener, then the client
+        uint32_t stays = 1u - round;
+        const uint8_t last[3] = {'b', 'y', 'e'};
+        check(net_host_send(&hosts[leaves], peers[leaves], NetChannel::control, last, sizeof(last)), "goodbye: a last word");
+        net_host_destroy(&hosts[leaves]);
+        bool got_last = false;
+        bool gone = false;
+        bool timed_out = true;
+        for (int i = 0; i < 100 && !gone; i++)
+        {
+            while (net_host_poll(&hosts[stays], &event))
+            {
+                got_last = got_last || (event.type == NetEventType::received && event.size == sizeof(last));
+                if (event.type == NetEventType::disconnected)
+                {
+                    gone = true;
+                    timed_out = event.timed_out;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        check(got_last, "goodbye: the last word arrives");
+        check(gone && !timed_out, "goodbye: the other side hears it at once");
+        net_host_destroy(&hosts[stays]);
+    }
+}
+
 // IPv6: the text forms, and a connection over ::1 to the same dual-stack
 // listener that IPv4 peers reach (zpl-c's ENet).
 static void test_ipv6()
@@ -1367,6 +1425,7 @@ int main()
         return 1;
     }
     test_loopback();
+    test_goodbye();
     test_broadcasts();
     test_discovery_port();
     test_room_answers();
