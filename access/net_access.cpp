@@ -715,16 +715,17 @@ bool net_access_send(NetAccess* access, uint32_t peer, NetChannel channel, const
         // A guest only hears what runs (game_state, type 16) and the stream
         // (64..127, and the stream channel); never the devices, settings or
         // files of this machine.
-        // In a netplay room, link frames too, once its check passed. All of
-        // link is reliable for now: RETRO_NETPACKET_UNRELIABLE would go on
-        // an unreliable channel of its own (none yet; NetChannel::input is
-        // the pads').
+        // In a netplay room, link frames too, once its check passed, and the
+        // unreliable ones on input (NET_GUEST_NETPLAY_FAST_TYPE; the host
+        // sends no pads there).
         uint8_t type = net_message_type(data, size);
         bool allowed = channel == NetChannel::stream ||
                        (channel == NetChannel::control &&
                         (type == NET_MESSAGE_FIRST_APP ||
                          (type >= NET_MESSAGE_FIRST_STREAM && type < NET_MESSAGE_FIRST_SETTINGS))) ||
-                       (channel == NetChannel::link && size >= NET_GUEST_NETPLAY_FRAME_HEADER &&
+                       (((channel == NetChannel::link && size >= NET_GUEST_NETPLAY_FRAME_HEADER) ||
+                         (channel == NetChannel::input && type == NET_GUEST_NETPLAY_FAST_TYPE &&
+                          size >= NET_GUEST_NETPLAY_FAST_HEADER)) &&
                         net_access_guest_netplay_ready(access, peer));
         return allowed && net_session_send(&access->session, peer, channel, data, size);
     }

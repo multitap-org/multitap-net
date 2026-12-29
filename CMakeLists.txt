@@ -208,6 +208,7 @@ add_library(multitap_net STATIC
     messages/net_speed.cpp
     messages/net_content.cpp
     messages/net_content_path.cpp
+    messages/net_rollback.cpp
     # SHARE: files between devices.
     share/net_share.cpp
     share/net_share_folders.cpp
@@ -354,6 +355,9 @@ if(MULTITAP_BUILD_TESTS)
 
     # The host link (net_pair_link.h).
     multitap_net_add_test(multitap_net_pair_link tests/net_pair_link_test.cpp "net pair link: all checks passed")
+
+    # ROLLBACK netplay's messages, and the state in chunks.
+    multitap_net_add_test(multitap_net_rollback tests/net_rollback_test.cpp "net rollback: all checks passed")
 
     # Speed test: messages, pacing, counting.
     multitap_net_add_test(multitap_net_speed tests/net_speed_test.cpp "net speed: all checks passed")

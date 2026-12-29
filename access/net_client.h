@@ -356,7 +356,8 @@ void net_client_set_signal(NetClient* client, const char* url, const char* stun)
 bool net_client_poll(NetClient* client, NetClientEvent* event);
 // Only when ready. A control payload starts with its type (NET_MESSAGE_FIRST_APP or above).
 // NetChannel::link only as a guest the host's netplay room took the core of
-// (`netplay_core_ok`): frames (net_guest_write_netplay_frame).
+// (`netplay_core_ok`): frames (net_guest_write_netplay_frame), and the
+// unreliable ones on input (net_guest_write_netplay_fast).
 bool net_client_send(NetClient* client, NetChannel channel, const uint8_t* data, size_t size);
 // A guest in a netplay room (after `netplay_room`): our game runs `core`
 // (net_guest_core_set), again when it runs another; `netplay_core_ok` or the

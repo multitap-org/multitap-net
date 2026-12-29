@@ -51,7 +51,7 @@
 // core: a match passes (`netplay_core_ok`), else bye netplay_core /
 // netplay_build and the close (`netplay_refused`). Only a seated guest whose
 // check passed sends and gets NetChannel::link (frames, its seat written into
-// `from`); its game stopping (`netplay_stopped`) ends that until it says a
+// `from`), or the same frames unreliable on input; its game stopping (`netplay_stopped`) ends that until it says a
 // core again. A kick, a ban, a refusal or the close frees the seat at once
 // (the seat in `closed` is the one it held: key by `peer`, the seat may
 // already be someone else's). Netplay guests are at WATCH (they run their
@@ -239,8 +239,9 @@ struct NetAccessEvent
                                                            // now (it came back before that one timed out; no
                                                            // `closed` follows for it): its pads and places go
                                                            // to this one
-    // Netplay rooms. A message on NetChannel::link: `data` is the frame
-    // with `from` already its sender's seat (`netplay_seat`).
+    // Netplay rooms. A message on NetChannel::link, or an unreliable frame on
+    // input (NET_GUEST_NETPLAY_FAST_TYPE): `data` is the frame with `from`
+    // already its sender's seat (`netplay_seat`).
     uint8_t        netplay_seat = 0;
     NetGuestCoreCheck netplay_check = NetGuestCoreCheck::same_build;
     NetGuestCore   netplay_core;
