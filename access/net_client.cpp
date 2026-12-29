@@ -181,6 +181,8 @@ const char* net_client_refusal_key(NetClientRefusal refusal)
         return "net_refused_guest_netplay_core";
     case NetClientRefusal::guest_netplay_build:
         return "net_refused_guest_netplay_build";
+    case NetClientRefusal::guest_refused:
+        return "net_refused_guest_refused";
     }
     return "net_refused_connection";
 }
@@ -224,6 +226,8 @@ const char* net_client_refusal_english(NetClientRefusal refusal)
         return "THE HOST PLAYS WITH ANOTHER CORE OR VERSION.";
     case NetClientRefusal::guest_netplay_build:
         return "THE HOST PLAYS WITH ANOTHER BUILD OF THIS CORE.";
+    case NetClientRefusal::guest_refused:
+        return "THE HOST DIDN'T LET THIS DEVICE IN.";
     }
     return "COULDN'T CONNECT.";
 }
@@ -664,6 +668,7 @@ static void on_closed(NetClient* client, bool timed_out, NetClientEvent* event)
     client->state = NetClientState::idle;
     event->timed_out = timed_out;
     bool guest = client->guest;
+    bool asking = client->guest_asking;
     event->guest = guest;
     event->guest_bye = client->guest_bye;
     net_client_guest_done(client);
@@ -678,7 +683,7 @@ static void on_closed(NetClient* client, bool timed_out, NetClientEvent* event)
         // the NATs didn't let it through.
         event->refusal = via_beacon && state == NetClientState::connecting ? NetClientRefusal::no_route
                                                                             : NetClientRefusal::connection;
-        if (guest && state == NetClientState::waiting)
+        if (guest && state == NetClientState::waiting && !asking)
         {
             // The host got through to us and closed without a word:
             // the token isn't this session's (ended, or a new link).
@@ -747,6 +752,13 @@ static bool poll_event(NetClient* client, NetClientEvent* event)
                 net_client_refuse(client,
                                   client->via_beacon ? NetClientRefusal::no_route : NetClientRefusal::connection,
                                   true, event);
+                return true;
+            }
+            if (client->guest_asking &&
+                std::memcmp(session_event.remote_key, client->ask_key_id, NET_DISCOVERY_KEY_ID_SIZE) != 0)
+            {
+                // Not the host whose room answered (another device got its address).
+                net_client_refuse(client, NetClientRefusal::unknown_host, true, event);
                 return true;
             }
             if (client->expect_key && crypto_verify32(session_event.remote_key, client->meet_key) != 0)

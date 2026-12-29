@@ -126,6 +126,7 @@ enum class NetEventType
     disconnected,   // a peer left or timed out; `peer` is free again
     received,       // `data`/`size` on `channel`, from `peer`
     discovered,     // a discovery reply (`discovered`, from `address`)
+    room,           // a netplay room's ROOM reply (`room`, from `address`; net_host_discover_rooms)
     beacon,         // a beacon message (`beacon`, from `address`): from a beacon server or a PUNCH from a peer
     signal,         // WebRTC: a blob (`data`/`size`) for the other side of `peer`, to send by signaling
 };
@@ -185,6 +186,7 @@ struct NetEvent
     // WebRTC channel lost without a bye), not closed on purpose by either side.
     bool         timed_out = false;
     NetDiscoveryReply discovered;
+    NetDiscoveryRoom  room;
     BeaconMessage  beacon;
 };
 
@@ -206,6 +208,17 @@ struct NetHost
     uint32_t    discovery_requests_answered = 0;
     NetDiscoveryRate discovery_rate;   // listener: replies per address and per second (net_discovery.h)
     NetDiscoverySocket* discovery_socket = nullptr;   // listener: net_host_listen_discovery's (nullptr: none)
+    // Netplay rooms on the LAN (net_discovery.h). A listener answers ROOMS
+    // with `room` while `room_open` (net_host_set_room); a client keeps the
+    // ROOM replies to its last request, as `discovered` above.
+    bool        room_open = false;
+    NetDiscoveryRoom room;
+    uint32_t    rooms_requests_answered = 0;
+    uint32_t    rooms_nonce = 0;           // of our last ROOMS request (client)
+    double      rooms_asked_at = 0.0;      // net_seconds() when it went (the PING)
+    NetDiscoveryRoom rooms_found[NET_MAX_DISCOVERED];
+    NetAddress  rooms_from[NET_MAX_DISCOVERED];
+    uint32_t    rooms_count = 0;
     BeaconMessage beacon_queue[NET_MAX_BEACON_QUEUED];
     NetAddress  beacon_from[NET_MAX_BEACON_QUEUED];
     uint32_t    beacon_count = 0;
@@ -268,6 +281,17 @@ void net_host_set_discovery_info(NetHost* host, uint8_t kind, uint32_t offers, b
 // answers say no key.
 void net_host_set_discovery_key(NetHost* host, const uint8_t* public_key);
 bool net_host_discover_at(NetHost* host, NetAddress address);
+// A listener: the netplay room it answers ROOMS requests with (its nonce,
+// port and key id are filled in for each answer), or none (nullptr: ROOMS
+// goes unanswered). Every listener on the machine hears a broadcast, as for
+// REQUEST.
+void net_host_set_room(NetHost* host, const NetDiscoveryRoom* room);
+// Client: asks the LAN for netplay rooms (a ROOMS broadcast to
+// NET_DISCOVERY_PORT), or one address. ROOM replies come back as `room`
+// events, with the time since this request as their round trip. A new
+// request makes replies to an older one stale.
+bool net_host_discover_rooms(NetHost* host);
+bool net_host_discover_rooms_at(NetHost* host, NetAddress address);
 
 // One datagram of our own (a beacon message) on the host's socket, outside
 // ENet: what NAT traversal needs (the beacon must see the socket ENet uses).

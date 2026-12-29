@@ -380,8 +380,10 @@ static void test_netplay_messages()
     NetGuestBye bye = NetGuestBye::none;
     size = net_guest_write_bye(out, sizeof(out), NetGuestBye::netplay_build);
     check(net_guest_read_bye(out, size, &bye) && bye == NetGuestBye::netplay_build, "bye: netplay_build");
-    out[1] = static_cast<uint8_t>(NetGuestBye::netplay_build) + 1;
-    check(!net_guest_read_bye(out, size, &bye), "bye: none past netplay_build");
+    size = net_guest_write_bye(out, sizeof(out), NetGuestBye::ask_refused);
+    check(net_guest_read_bye(out, size, &bye) && bye == NetGuestBye::ask_refused, "bye: ask_refused");
+    out[1] = static_cast<uint8_t>(NetGuestBye::ask_refused) + 1;
+    check(!net_guest_read_bye(out, size, &bye), "bye: none past ask_refused");
 
     // Frames.
     const uint8_t packet[3] = {9, 8, 7};

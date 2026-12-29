@@ -58,3 +58,14 @@ void net_access_on_guest_app(NetAccess* access, uint32_t index, const uint8_t* d
 void net_access_netplay_refuse_app(NetAccess* access, uint32_t index, NetAccessEvent* event);
 bool net_access_on_guest_message(NetAccess* access, uint32_t index, const NetSessionEvent* session_event,
                                  NetAccessEvent* event);
+
+// net_access_guest.cpp: LAN asks
+// netplay ask from an unpaired peer.
+void net_access_on_guest_ask(NetAccess* access, uint32_t index, const uint8_t* data, size_t size,
+                             NetAccessEvent* event, bool* filled);
+// An asking peer's end: told `bye` (none: nothing said) and closed, `guest_ask_ended` in `event`.
+void net_access_ask_end(NetAccess* access, uint32_t index, NetGuestBye bye, NetAccessEvent* event);
+// The answers given since the last poll: one acted on, true when it filled `event`.
+bool net_access_take_answers(NetAccess* access, NetAccessEvent* event);
+// The room listed on the LAN, as it stands now (seats), handed to the NetHost.
+void net_access_lan_refresh(NetAccess* access);

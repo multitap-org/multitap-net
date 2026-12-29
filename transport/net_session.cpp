@@ -274,6 +274,8 @@ bool net_session_poll(NetSession* session, NetSessionEvent* event)
             event->address = net.address;
             event->discovered = net.discovered;
             return true;
+        case NetEventType::room:
+            break;   // a session's host never asks for rooms (net_room_list does, on a host of its own)
         case NetEventType::beacon:
             event->type = NetSessionEventType::beacon;
             event->address = net.address;

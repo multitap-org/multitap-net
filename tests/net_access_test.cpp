@@ -2,7 +2,9 @@
 // file (trust files, an unreadable list), pairing and access end to end over
 // loopback (NetAccess and NetClient), the limit on unpaired devices
 // waiting, and netplay rooms (the host against bare guest sessions, and a
-// guest client's events). The transport under them is checked in net_test.cpp.
+// guest client's events), and LAN rooms: the host listed on the LAN, a
+// NetClient's ask accepted, refused, timed out and banned, a link's guest
+// still in at once. The transport under them is checked in net_test.cpp.
 //
 // Exit code 0 = all checks passed. Each failure is printed.
 
@@ -21,6 +23,7 @@
 #include "net_client.h"
 #include "net_client_internal.h"   // net_client_on_guest_control: a guest's events without a beacon
 #include "net_discovery_list.h"
+#include "net_room_list.h"
 #include "net_share_link.h"
 #include "net_trust.h"
 #include "host_fs.h"
@@ -1606,7 +1609,7 @@ static void test_link_events(const char* folder)
 // Every refusal has its own key and English words; none has none.
 static void test_refusal_keys()
 {
-    const uint32_t count = static_cast<uint32_t>(NetClientRefusal::guest_netplay_build) + 1;
+    const uint32_t count = static_cast<uint32_t>(NetClientRefusal::guest_refused) + 1;
     bool all = true;
     bool distinct = true;
     for (uint32_t i = 1; i < count; i++)
@@ -2633,11 +2636,295 @@ static void test_netplay_client(const char* folder)
     delete client;
 }
 
+// --- LAN rooms --------------------------------------------------------------
+
+struct LanLoop
+{
+    NetplayLoop* netplay = nullptr;        // the host, and raw guests with the link
+    NetClient*   clients[3] = {};
+    std::vector<NetClientEvent> client_events[3];   // their data not kept
+    NetHost      scanner;                  // a guest's room list socket
+    NetRoomList  rooms;
+};
+
+static void lan_pump(LanLoop* loop, int milliseconds)
+{
+    for (int round = 0; round < milliseconds / 5; round++)
+    {
+        netplay_pump(loop->netplay, 5);
+        for (uint32_t i = 0; i < 3; i++)
+        {
+            NetClient* client = loop->clients[i];
+            if (client == nullptr)
+            {
+                continue;
+            }
+            NetClientEvent event;
+            while (net_client_poll(client, &event))
+            {
+                event.data = nullptr;
+                loop->client_events[i].push_back(event);
+            }
+        }
+        NetEvent event;
+        while (net_host_poll(&loop->scanner, &event))
+        {
+            net_room_list_take(&loop->rooms, &event, net_seconds());
+        }
+    }
+}
+
+// The client's events of `type`, the last in `last`.
+static uint32_t client_count(const LanLoop* loop, uint32_t index, NetClientEventType type, NetClientEvent* last)
+{
+    uint32_t count = 0;
+    for (size_t i = 0; i < loop->client_events[index].size(); i++)
+    {
+        if (loop->client_events[index][i].type == type)
+        {
+            count++;
+            if (last != nullptr)
+            {
+                *last = loop->client_events[index][i];
+            }
+        }
+    }
+    return count;
+}
+
+// The peer of the host's last guest_asking event since `from` (NET_NO_PEER: none).
+static uint32_t asking_peer(const LanLoop* loop, size_t from)
+{
+    NetAccessEvent last;
+    return host_count(loop->netplay, NetAccessEventType::guest_asking, from, &last) > 0 ? last.peer : NET_NO_PEER;
+}
+
+static void test_netplay_lan(const char* folder)
+{
+    std::string host_trust = std::string(folder) + "/lan_host_devices.cfg";
+    std::string guest_trust = std::string(folder) + "/lan_guest_devices.cfg";
+    std::remove(host_trust.c_str());
+    std::remove(guest_trust.c_str());
+    NetKeypair host_key;
+    net_keypair_generate(&host_key);
+    NetDeviceInfo host_info = make_info("Living room", NetAppKind::piccolo, NET_CAPS_ALL, NET_CAP_SHARE);
+    LanLoop* loop = new LanLoop();
+    loop->netplay = new NetplayLoop();
+    NetplayLoop* netplay = loop->netplay;
+    NetAccess* host = &netplay->host;
+    check(net_access_create(host, 0, &host_info, &host_key, host_trust.c_str()), "lan: host created");
+    net_address_from_text("127.0.0.1", net_host_port(&host->session.host), &netplay->address);
+    check(net_host_create_client(&loop->scanner), "lan: a scanner");
+
+    // A STREAM link listed on the LAN isn't a netplay room: no answer.
+    net_guest_link_make(&netplay->link);
+    net_access_guest_open(host, &netplay->link, 2, 2);
+    net_access_guest_set_lan_room(host, "LIVING ROOM", "Pokemon Emerald");
+    net_host_discover_rooms_at(&loop->scanner, netplay->address);
+    lan_pump(loop, 100);
+    check(loop->rooms.count == 0, "lan: a STREAM room isn't listed");
+
+    // A LINK room listed: the room, its game, core and free seats.
+    NetGuestNetplayRoom room;
+    net_guest_core_set(&room.core, "mGBA", "0.10.3", "a1b2c3");
+    net_access_guest_set_netplay(host, &room);
+    net_host_discover_rooms_at(&loop->scanner, netplay->address);
+    lan_pump(loop, 100);
+    check(loop->rooms.count == 1, "lan: a LINK room is listed");
+    const NetFoundRoom* found = &loop->rooms.found[0];
+    check(found->room.mode == static_cast<uint8_t>(NetGuestNetplayMode::link) && found->room.seats == 3 &&
+              found->room.seats_free == 3 && std::strcmp(found->room.host_name, "LIVING ROOM") == 0 &&
+              std::strcmp(found->room.game, "Pokemon Emerald") == 0 &&
+              std::strcmp(found->room.core_name, "mGBA") == 0 && std::strcmp(found->room.core_version, "0.10.3") == 0 &&
+              std::memcmp(found->room.key_id, host_key.public_key, NET_DISCOVERY_KEY_ID_SIZE) == 0 &&
+              found->address.port == net_host_port(&host->session.host),
+          "lan: its host, game, core, seats and key id");
+    NetAddress room_address = found->address;
+    uint8_t key_id[NET_DISCOVERY_KEY_ID_SIZE];
+    std::memcpy(key_id, found->room.key_id, sizeof(key_id));
+
+    // This device's own room isn't listed.
+    NetRoomList own;
+    net_room_list_set_own_key(&own, host_key.public_key);
+    NetEvent own_event;
+    own_event.type = NetEventType::room;
+    own_event.room = found->room;
+    check(!net_room_list_take(&own, &own_event, 0.0) && own.count == 0, "lan: a device doesn't list its own room");
+
+    // Guest 0 asks: the host sees it asking, accepts, and it takes seat 1.
+    for (uint32_t i = 0; i < 3; i++)
+    {
+        NetKeypair key;
+        net_keypair_generate(&key);
+        NetDeviceInfo info = make_info("Piccolo", NetAppKind::piccolo, NET_CAPS_ALL, NET_CAPS_ALL);
+        loop->clients[i] = new NetClient();
+        check(net_client_create(loop->clients[i], &key, &info, guest_trust.c_str()), "lan: a guest client");
+    }
+    net_client_set_name(loop->clients[0], "BRAVE OTTER");
+    size_t from = netplay->events.size();
+    check(net_client_ask_room(loop->clients[0], room_address, key_id), "lan: guest 0 asks");
+    lan_pump(loop, 300);
+    uint32_t peer = asking_peer(loop, from);
+    NetAccessEvent asked;
+    check(peer != NET_NO_PEER && host_count(netplay, NetAccessEventType::guest_asking, from, &asked) == 1 &&
+              std::strcmp(asked.info.name, "BRAVE OTTER") == 0,
+          "lan: the host hears the ask, with its name");
+    const NetAccessPeer* asking = net_access_guest_asking(host, peer);
+    check(asking != nullptr && std::strcmp(asking->guest_name, "BRAVE OTTER") == 0 && net_access_guest_count(host) == 0,
+          "lan: an asking guest holds no seat");
+    check(client_count(loop, 0, NetClientEventType::ready, nullptr) == 0 &&
+              loop->clients[0]->state == NetClientState::waiting,
+          "lan: the guest waits for the answer");
+    uint8_t wrong[NET_KEY_SIZE] = {};
+    check(!net_access_guest_answer(host, peer, wrong, true), "lan: an answer for another key is refused");
+    check(net_access_guest_answer(host, peer, asking->key, true), "lan: ACCEPT");
+    lan_pump(loop, 300);
+    NetAccessEvent joined;
+    check(host_count(netplay, NetAccessEventType::guest_joined, from, &joined) == 1 && joined.peer == peer &&
+              joined.netplay_seat == 1,
+          "lan: accepted, it takes the next free console");
+    NetClientEvent room_event;
+    check(client_count(loop, 0, NetClientEventType::ready, nullptr) == 1 &&
+              client_count(loop, 0, NetClientEventType::netplay_room, &room_event) == 1 && room_event.netplay_seat == 1 &&
+              std::strcmp(room_event.netplay_room.core.library_name, "mGBA") == 0,
+          "lan: the guest is in, with its seat and the room's core");
+    net_host_discover_rooms_at(&loop->scanner, netplay->address);
+    lan_pump(loop, 100);
+    check(loop->rooms.count == 1 && loop->rooms.found[0].room.seats_free == 2, "lan: the room says a seat fewer");
+
+    // A link's guest still joins at once, with no ask.
+    from = netplay->events.size();
+    raw_join(netplay, 0, NetAppKind::piccolo, true);
+    check(host_count(netplay, NetAccessEventType::guest_joined, from, nullptr) == 1 &&
+              host_count(netplay, NetAccessEventType::guest_asking, from, nullptr) == 0 && raw_seat(netplay->guests[0]) == 2,
+          "lan: a link's guest joins at once");
+
+    // Guest 1 asks and is refused: told so in one sentence's refusal.
+    from = netplay->events.size();
+    check(net_client_ask_room(loop->clients[1], room_address, key_id), "lan: guest 1 asks");
+    lan_pump(loop, 300);
+    peer = asking_peer(loop, from);
+    asking = net_access_guest_asking(host, peer);
+    check(asking != nullptr && net_access_guest_answer(host, peer, asking->key, false), "lan: REFUSE");
+    lan_pump(loop, 300);
+    NetAccessEvent ended;
+    NetClientEvent refused;
+    check(host_count(netplay, NetAccessEventType::guest_ask_ended, from, &ended) == 1 && ended.peer == peer &&
+              ended.guest_bye == NetGuestBye::ask_refused,
+          "lan: the refused ask ends on the host");
+    check(client_count(loop, 1, NetClientEventType::refused, &refused) == 1 &&
+              refused.refusal == NetClientRefusal::guest_refused && loop->clients[1]->state == NetClientState::idle,
+          "lan: the guest is told the host refused");
+
+    // Guest 1 asks again, and nobody answers: refused when the wait runs out.
+    loop->client_events[1].clear();
+    from = netplay->events.size();
+    check(net_client_ask_room(loop->clients[1], room_address, key_id), "lan: guest 1 asks again");
+    lan_pump(loop, 300);
+    peer = asking_peer(loop, from);
+    check(peer != NET_NO_PEER, "lan: asking again");
+    if (peer != NET_NO_PEER)
+    {
+        host->peers[peer].since -= NET_ACCESS_ASK_SECONDS + 1.0;   // the wait, without waiting it
+    }
+    lan_pump(loop, 300);
+    check(host_count(netplay, NetAccessEventType::guest_ask_ended, from, &ended) == 1 &&
+              ended.guest_bye == NetGuestBye::ask_refused && net_access_guest_asking(host, peer) == nullptr,
+          "lan: an ask nobody answered ends");
+    check(client_count(loop, 1, NetClientEventType::refused, &refused) == 1 &&
+              refused.refusal == NetClientRefusal::guest_refused,
+          "lan: the guest is told, as for a refusal");
+
+    // Guest 0 is banned: asking again (the same throwaway key this run), it's
+    // refused at once and the host isn't asked.
+    net_access_ban_guest(host, joined.peer);
+    lan_pump(loop, 300);
+    check(loop->clients[0]->state == NetClientState::idle, "lan: the banned guest is out");
+    loop->client_events[0].clear();
+    from = netplay->events.size();
+    check(net_client_ask_room(loop->clients[0], room_address, key_id), "lan: the banned guest asks again");
+    lan_pump(loop, 300);
+    check(host_count(netplay, NetAccessEventType::guest_asking, from, nullptr) == 0 &&
+              client_count(loop, 0, NetClientEventType::refused, &refused) == 1 &&
+              refused.refusal == NetClientRefusal::guest_refused,
+          "lan: a banned guest is refused at once");
+
+    // An ask to another device than the room's (its key id doesn't match): unknown_host.
+    loop->client_events[2].clear();
+    uint8_t other_id[NET_DISCOVERY_KEY_ID_SIZE] = {1, 2, 3, 4, 5, 6, 7, 8};
+    check(net_client_ask_room(loop->clients[2], room_address, other_id), "lan: an ask with another key id");
+    lan_pump(loop, 300);
+    check(client_count(loop, 2, NetClientEventType::refused, &refused) == 1 &&
+              refused.refusal == NetClientRefusal::unknown_host,
+          "lan: a host that isn't the room's is refused");
+
+    // A guest that leaves while it asks: the ask ends on the host.
+    loop->client_events[2].clear();
+    from = netplay->events.size();
+    check(net_client_ask_room(loop->clients[2], room_address, key_id), "lan: guest 2 asks");
+    lan_pump(loop, 300);
+    peer = asking_peer(loop, from);
+    net_client_close(loop->clients[2]);
+    lan_pump(loop, 500);
+    check(peer != NET_NO_PEER && host_count(netplay, NetAccessEventType::guest_ask_ended, from, &ended) == 1 &&
+              ended.guest_bye == NetGuestBye::none && net_access_guest_asking(host, peer) == nullptr,
+          "lan: an ask whose guest left ends");
+
+    // The session ends: no room listed any more.
+    net_access_guest_close(host);
+    loop->rooms = NetRoomList{};
+    net_host_discover_rooms_at(&loop->scanner, netplay->address);
+    lan_pump(loop, 100);
+    check(loop->rooms.count == 0, "lan: a closed session isn't listed");
+
+    for (uint32_t i = 0; i < 3; i++)
+    {
+        net_client_destroy(loop->clients[i]);
+        delete loop->clients[i];
+    }
+    for (uint32_t i = 0; i < 12; i++)
+    {
+        raw_leave(netplay, i);
+    }
+    net_host_destroy(&loop->scanner);
+    net_access_destroy(host);
+    delete netplay;
+    delete loop;
+}
+
+// The ask message (net_guest.h): exact, its name cleaned.
+static void test_ask_message()
+{
+    uint8_t message[NET_GUEST_NETPLAY_MAX_ASK + 4];
+    size_t size = net_guest_write_netplay_ask(message, sizeof(message), NetAppKind::piccolo, "Brave\nOtter");
+    NetAppKind kind = NetAppKind::piccoletto;
+    char name[NET_GUEST_MAX_NAME + 1] = {};
+    check(size == 4 + 10 && net_guest_read_netplay_ask(message, size, &kind, name) && kind == NetAppKind::piccolo &&
+              std::strcmp(name, "BraveOtter") == 0,
+          "ask: round trip, control characters dropped");
+    check(net_guest_netplay_kind(message, size) == static_cast<uint8_t>(NetGuestNetplay::ask), "ask: a netplay message");
+    check(!net_guest_read_netplay_ask(message, size - 1, &kind, name), "ask: a short one refused");
+    check(!net_guest_read_netplay_ask(message, size + 1, &kind, name), "ask: a long one refused");
+    message[2] = 200;
+    check(!net_guest_read_netplay_ask(message, size, &kind, name), "ask: an app that doesn't exist refused");
+    char long_name[80];
+    std::memset(long_name, 'x', sizeof(long_name) - 1);
+    long_name[sizeof(long_name) - 1] = '\0';
+    size = net_guest_write_netplay_ask(message, sizeof(message), NetAppKind::piccolo, long_name);
+    check(size == 4 + NET_GUEST_MAX_NAME && net_guest_read_netplay_ask(message, size, &kind, name), "ask: a long name cut");
+    uint8_t bye[2];
+    NetGuestBye reason = NetGuestBye::none;
+    check(net_guest_read_bye(bye, net_guest_write_bye(bye, sizeof(bye), NetGuestBye::ask_refused), &reason) &&
+              reason == NetGuestBye::ask_refused,
+          "ask: its refusal's bye reads");
+}
+
 int main(int argc, char** argv)
 {
     test_caps();
     test_refusal_keys();
     test_kind_tables();
+    test_ask_message();
     if (!net_init())
     {
         std::printf("FAIL net_init\n");
@@ -2664,6 +2951,7 @@ int main(int argc, char** argv)
         test_unpair_when_reachable(argv[1]);
         test_netplay_host(argv[1]);
         test_netplay_client(argv[1]);
+        test_netplay_lan(argv[1]);
     }
     else
     {

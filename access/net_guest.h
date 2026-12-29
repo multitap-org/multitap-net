@@ -91,6 +91,8 @@ enum class NetGuestBye : uint8_t
     netplay_app = 3,     // a netplay room takes piccolo only (this guest is another app, or never said)
     netplay_core = 4,    // the guest's game runs another core (library_name), or another version of it
     netplay_build = 5,   // the same core and version, but another build of it
+    ask_refused = 6,     // a LAN ask (netplay ask, below): the host refused it, it waited too long, or the
+                         // guest is banned
 };
 
 struct NetGuestLink
@@ -179,6 +181,16 @@ bool   net_guest_read_port(const uint8_t* data, size_t size, uint8_t* port);
 //   guest -> host  stopped  [14][4]: its game stopped (no link traffic now).
 //   host -> guest  core_ok  [14][5][unverified]: the check passed; unverified
 //                           = 1 when a build id was empty (the app warns).
+//   guest -> host  ask      [14][6][NetAppKind][name length][name]: a LAN ask
+//                           (2026-12-29), instead of the hello: a guest that
+//                           found the room on the local network (ROOM,
+//                           net_discovery.h) has no token, so it asks. The host
+//                           holds it (NET_ACCESS_ASK_SECONDS at most) until its
+//                           user accepts: then the welcome and the room, as for
+//                           a link's guest; or bye ask_refused. The welcome's
+//                           and guest_full's MACs can't be checked without the
+//                           token: an asking guest checks instead that the
+//                           host's key starts with the ROOM's key id.
 // [core] = [name length][library_name][version length][version][build length]
 // [build], printable ASCII (build: hex digits, may be empty: a core installed
 // by hand has no build id).
@@ -197,6 +209,7 @@ enum class NetGuestNetplay : uint8_t
     core = 3,
     stopped = 4,
     core_ok = 5,
+    ask = 6,
 };
 
 enum class NetGuestNetplayMode : uint8_t
@@ -258,6 +271,11 @@ size_t net_guest_write_netplay_stopped(uint8_t* out, size_t capacity);
 bool   net_guest_read_netplay_stopped(const uint8_t* data, size_t size);
 size_t net_guest_write_netplay_core_ok(uint8_t* out, size_t capacity, bool unverified);
 bool   net_guest_read_netplay_core_ok(const uint8_t* data, size_t size, bool* unverified);
+// The name as the hello's: cut to NET_GUEST_MAX_NAME bytes, control
+// characters dropped (on both sides).
+size_t net_guest_write_netplay_ask(uint8_t* out, size_t capacity, NetAppKind kind, const char* name);
+bool   net_guest_read_netplay_ask(const uint8_t* data, size_t size, NetAppKind* kind, char* name);
+constexpr size_t NET_GUEST_NETPLAY_MAX_ASK = 4 + NET_GUEST_MAX_NAME;
 // Which netplay message it is (NetGuestNetplay as a byte), 0 if it isn't one.
 uint8_t net_guest_netplay_kind(const uint8_t* data, size_t size);
 

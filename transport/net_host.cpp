@@ -101,6 +101,30 @@ static void answer_request(NetHost* host, const ENetAddress* from, uint32_t nonc
     }
 }
 
+// A listener with a room answers a ROOMS request the same way: from its game
+// port, under the same rate limits as REQUEST.
+static void answer_rooms_request(NetHost* host, const ENetAddress* from, uint32_t nonce)
+{
+    if (!host->listener || host->enet == nullptr || !host->room_open)
+    {
+        return;   // no room to tell (a client, or a host without one)
+    }
+    if (!net_discovery_rate_allow(&host->discovery_rate, net_address_from_enet(from), net_seconds()))
+    {
+        return;   // (the first drop is logged by answer_request's counter)
+    }
+    NetDiscoveryRoom room = host->room;
+    room.nonce = nonce;
+    room.port = host->enet->address.port;
+    std::memcpy(room.key_id, host->discovery_key_id, sizeof(room.key_id));
+    uint8_t packet[NET_DISCOVERY_ROOM_MAX_PACKET];
+    size_t packet_size = net_discovery_write_room(packet, sizeof(packet), &room);
+    if (packet_size > 0 && send_raw(host->enet, from, packet, packet_size))
+    {
+        host->rooms_requests_answered++;
+    }
+}
+
 // --- the intercept: our datagrams before ENet -------------------------------
 
 // A datagram for ENet came from `from`: its connected peer was heard now
@@ -144,6 +168,11 @@ static int ENET_CALLBACK intercept(ENetHost* enet, void* event)
         answer_request(host, &enet->receivedAddress, nonce);
         return 1;
     }
+    if (net_discovery_read_rooms_request(data, size, &nonce))
+    {
+        answer_rooms_request(host, &enet->receivedAddress, nonce);
+        return 1;
+    }
 
     // A beacon message: exactly one of beacon_wire's fixed layouts ("MTBC"),
     // checked whole by beacon_decode; queued for net_beacon (listener or client).
@@ -155,6 +184,22 @@ static int ENET_CALLBACK intercept(ENetHost* enet, void* event)
             host->beacon_queue[host->beacon_count] = beacon;
             host->beacon_from[host->beacon_count] = net_address_from_enet(&enet->receivedAddress);
             host->beacon_count++;
+        }
+        return 1;
+    }
+
+    NetDiscoveryRoom room;
+    if (net_discovery_read_room(data, size, &room))
+    {
+        // Only answers to our own last ROOMS request; a full queue drops the
+        // rest (the list asks again).
+        if (!host->listener && room.nonce == host->rooms_nonce && host->rooms_count < NET_MAX_DISCOVERED)
+        {
+            double since = net_seconds() - host->rooms_asked_at;
+            room.round_trip_ms = since > 0.0 ? static_cast<uint32_t>(since * 1000.0) : 0;
+            host->rooms_found[host->rooms_count] = room;
+            host->rooms_from[host->rooms_count] = net_address_from_enet(&enet->receivedAddress);
+            host->rooms_count++;
         }
         return 1;
     }
@@ -401,6 +446,10 @@ static void discovery_socket_read(NetHost* host)
         {
             answer_request(host, &from, nonce);
         }
+        else if (net_discovery_read_rooms_request(data, static_cast<size_t>(received), &nonce))
+        {
+            answer_rooms_request(host, &from, nonce);
+        }
     }
 }
 
@@ -536,6 +585,24 @@ static bool take_discovered(NetHost* host, NetEvent* event)
     return true;
 }
 
+static bool take_room(NetHost* host, NetEvent* event)
+{
+    if (host->rooms_count == 0)
+    {
+        return false;
+    }
+    event->type = NetEventType::room;
+    event->room = host->rooms_found[0];
+    event->address = host->rooms_from[0];
+    for (uint32_t i = 1; i < host->rooms_count; i++)
+    {
+        host->rooms_found[i - 1] = host->rooms_found[i];
+        host->rooms_from[i - 1] = host->rooms_from[i];
+    }
+    host->rooms_count--;
+    return true;
+}
+
 static bool take_beacon(NetHost* host, NetEvent* event)
 {
     if (host->beacon_count == 0)
@@ -598,7 +665,7 @@ bool net_host_poll(NetHost* host, NetEvent* event)
         return net_host_poll_rtc(host, event);
     }
     discovery_socket_read(host);
-    if (take_discovered(host, event) || take_beacon(host, event))
+    if (take_discovered(host, event) || take_room(host, event) || take_beacon(host, event))
     {
         return true;
     }
@@ -620,7 +687,8 @@ bool net_host_poll(NetHost* host, NetEvent* event)
     if (result == 0)
     {
         // The intercept may have queued replies during this call.
-        return take_discovered(host, event) || take_beacon(host, event) || net_host_poll_rtc(host, event);
+        return take_discovered(host, event) || take_room(host, event) || take_beacon(host, event) ||
+               net_host_poll_rtc(host, event);
     }
 
     uint32_t index = enet_index(host, enet_event.peer);
@@ -760,6 +828,43 @@ bool net_host_discover_at(NetHost* host, NetAddress address)
 {
     ENetAddress to = net_address_to_enet(address);
     return discover_to(host, &to, true);
+}
+
+void net_host_set_room(NetHost* host, const NetDiscoveryRoom* room)
+{
+    host->room_open = room != nullptr;
+    host->room = room != nullptr ? *room : NetDiscoveryRoom{};
+}
+
+static bool discover_rooms_to(NetHost* host, const ENetAddress* to)
+{
+    if (host->enet == nullptr)
+    {
+        return false;
+    }
+    host->rooms_nonce = random_u32();
+    host->rooms_count = 0;   // replies to an older request are stale now
+    host->rooms_asked_at = net_seconds();
+    uint8_t packet[NET_DISCOVERY_ROOMS_REQUEST_SIZE];
+    size_t size = net_discovery_write_rooms_request(packet, sizeof(packet), host->rooms_nonce);
+    if (!send_raw(host->enet, to, packet, size))
+    {
+        host_log(LogLevel::warning, "Network: rooms request could not be sent");
+        return false;
+    }
+    return true;
+}
+
+bool net_host_discover_rooms(NetHost* host)
+{
+    ENetAddress to = broadcast_to(NET_DISCOVERY_PORT);
+    return discover_rooms_to(host, &to);
+}
+
+bool net_host_discover_rooms_at(NetHost* host, NetAddress address)
+{
+    ENetAddress to = net_address_to_enet(address);
+    return discover_rooms_to(host, &to);
 }
 
 bool net_host_send_datagram(NetHost* host, NetAddress to, const uint8_t* data, size_t size)

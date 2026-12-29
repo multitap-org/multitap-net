@@ -479,7 +479,7 @@ bool net_guest_read_bye(const uint8_t* data, size_t size, NetGuestBye* reason)
 {
     if (size != 2 || data[0] != static_cast<uint8_t>(NetGuestMessage::bye) ||
         data[1] < static_cast<uint8_t>(NetGuestBye::kicked) ||
-        data[1] > static_cast<uint8_t>(NetGuestBye::netplay_build))
+        data[1] > static_cast<uint8_t>(NetGuestBye::ask_refused))
     {
         return false;
     }
@@ -649,6 +649,48 @@ bool net_guest_read_netplay_app(const uint8_t* data, size_t size, NetAppKind* ki
     {
         return false;
     }
+    *kind = static_cast<NetAppKind>(data[2]);
+    return true;
+}
+
+size_t net_guest_write_netplay_ask(uint8_t* out, size_t capacity, NetAppKind kind, const char* name)
+{
+    char cut[NET_GUEST_MAX_NAME];
+    size_t name_size = name_bytes(name, cut);
+    size_t size = 4 + name_size;
+    if (capacity < size)
+    {
+        return 0;
+    }
+    netplay_head(out, NetGuestNetplay::ask);
+    out[2] = static_cast<uint8_t>(kind);
+    out[3] = static_cast<uint8_t>(name_size);
+    std::memcpy(out + 4, cut, name_size);
+    return size;
+}
+
+bool net_guest_read_netplay_ask(const uint8_t* data, size_t size, NetAppKind* kind, char* name)
+{
+    if (size < 4 || !netplay_is(data, size, NetGuestNetplay::ask) || data[2] >= NET_APP_KIND_COUNT)
+    {
+        return false;
+    }
+    size_t name_size = data[3];
+    if (name_size > NET_GUEST_MAX_NAME || size != 4 + name_size)
+    {
+        return false;
+    }
+    // Shown on the host (its card and NETPLAY's rows): control characters never get through.
+    size_t used = 0;
+    for (size_t i = 0; i < name_size; i++)
+    {
+        uint8_t c = data[4 + i];
+        if (c >= 0x20 && c != 0x7f)
+        {
+            name[used++] = static_cast<char>(c);
+        }
+    }
+    name[used] = '\0';
     *kind = static_cast<NetAppKind>(data[2]);
     return true;
 }

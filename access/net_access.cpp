@@ -422,6 +422,13 @@ static bool on_message(NetAccess* access, const NetSessionEvent* session_event, 
     {
         return net_access_on_link_message(access, index, session_event, event);
     }
+    if (peer->state == NetAccessPeerState::asking)
+    {
+        // Nothing is due from it before the answer: a protocol error ends the ask.
+        host_log(LogLevel::warning, "Network: \"%s\" sent something while it asked: closed", peer->guest_name);
+        net_access_ask_end(access, index, NetGuestBye::none, event);
+        return true;
+    }
     if (session_event->channel != NetChannel::control)
     {
         return false;   // input from someone not authorized: ignored
@@ -447,6 +454,12 @@ static bool on_message(NetAccess* access, const NetSessionEvent* session_event, 
             host_log(LogLevel::warning, "Network: a paired device sent %u before hello: closed", static_cast<unsigned>(type));
             net_access_send_refusal(access, index);   // nothing before hello
         }
+    }
+    else if (peer->state == NetAccessPeerState::unpaired &&
+             net_guest_netplay_kind(session_event->data, session_event->size) == static_cast<uint8_t>(NetGuestNetplay::ask))
+    {
+        // A LAN ask, instead of a hello (whether pairing is open or not).
+        net_access_on_guest_ask(access, index, session_event->data, session_event->size, event, &filled);
     }
     else if (peer->state == NetAccessPeerState::unpaired && type == static_cast<uint8_t>(NetGuestMessage::hello))
     {
@@ -521,6 +534,13 @@ static bool check_timers(NetAccess* access, NetAccessEvent* event)
             event->peer = i;
             return true;
         }
+        if (peer->state == NetAccessPeerState::asking && now - peer->since > NET_ACCESS_ASK_SECONDS)
+        {
+            // A LAN ask nobody answered (the bar on the host's card ran out): refused.
+            host_log(LogLevel::info, "Network: \"%s\"'s ask waited too long: refused", peer->guest_name);
+            net_access_ask_end(access, i, NetGuestBye::ask_refused, event);
+            return true;
+        }
         bool expired = requested && now - peer->since > NET_ACCESS_REQUEST_SECONDS;
         if ((waiting && now - peer->since > NET_ACCESS_PAIRING_STEP_SECONDS) || expired ||
             (hello && now - peer->since > NET_ACCESS_GUEST_HELLO_SECONDS))
@@ -568,7 +588,8 @@ bool net_access_poll(NetAccess* access, NetAccessEvent* event)
     net_beacon_host_update(&access->beacon, &access->session.host, net_seconds());
     net_signal_update(&access->signal, &access->session, net_seconds());
     net_access_refresh_trust(access);
-    if (check_timers(access, event))
+    net_access_lan_refresh(access);   // the seats a ROOMS answer says (this poll answers them)
+    if (check_timers(access, event) || net_access_take_answers(access, event))
     {
         return true;
     }
@@ -618,6 +639,8 @@ bool net_access_poll(NetAccess* access, NetAccessEvent* event)
             bool shown = peer->shown_code;
             bool link = peer->link;
             uint8_t netplay_seat = peer->netplay_seat;
+            char asker[NET_GUEST_MAX_NAME + 1] = {};
+            std::memcpy(asker, peer->guest_name, sizeof(asker));
             peer_reset(peer);
             if (link)
             {
@@ -635,6 +658,15 @@ bool net_access_poll(NetAccess* access, NetAccessEvent* event)
                 event->peer = session_event.peer;
                 event->device = -1;
                 event->address = session_event.address;
+                filled = true;
+            }
+            else if (state == NetAccessPeerState::asking)
+            {
+                // It left before the answer: its row and card go.
+                event->type = NetAccessEventType::guest_ask_ended;
+                event->peer = session_event.peer;
+                event->guest = true;
+                net_device_info_set_name(&event->info, asker);
                 filled = true;
             }
             else if (state == NetAccessPeerState::guest)

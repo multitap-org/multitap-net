@@ -9,6 +9,8 @@
 static constexpr uint8_t MAGIC[4] = {'M', 'T', 'A', 'P'};
 static constexpr uint8_t TYPE_REQUEST = 1;
 static constexpr uint8_t TYPE_REPLY = 2;
+static constexpr uint8_t TYPE_ROOMS = 3;   // netplay rooms (net_discovery.h)
+static constexpr uint8_t TYPE_ROOM = 4;
 static constexpr uint8_t FLAG_SIGNED = 1;
 static constexpr uint8_t FLAG_KEY_ID = 2;   // version 3
 
@@ -172,6 +174,145 @@ bool net_discovery_read_reply(const uint8_t* data, size_t size, NetDiscoveryRepl
         return false;
     }
     *reply = read;
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Netplay rooms on the LAN
+// ---------------------------------------------------------------------------
+
+size_t net_discovery_write_rooms_request(uint8_t* out, size_t capacity, uint32_t nonce)
+{
+    if (capacity < NET_DISCOVERY_ROOMS_REQUEST_SIZE)
+    {
+        return 0;
+    }
+    std::memset(out, 0, NET_DISCOVERY_ROOMS_REQUEST_SIZE);
+    write_header(out, TYPE_ROOMS, NET_DISCOVERY_ROOMS_VERSION, nonce);
+    return NET_DISCOVERY_ROOMS_REQUEST_SIZE;
+}
+
+bool net_discovery_read_rooms_request(const uint8_t* data, size_t size, uint32_t* nonce)
+{
+    if (size != NET_DISCOVERY_ROOMS_REQUEST_SIZE)
+    {
+        return false;
+    }
+    uint8_t version = 0;
+    if (!read_header(data, size, TYPE_ROOMS, nonce, &version) || version != NET_DISCOVERY_ROOMS_VERSION)
+    {
+        return false;
+    }
+    // The padding is zeros: anything else is another packet (or a newer one).
+    for (size_t i = NET_DISCOVERY_REQUEST_SIZE; i < size; i++)
+    {
+        if (data[i] != 0)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+// One text with its length byte in front, at `*at`. False if it is longer
+// than `limit` or there's no room.
+static bool write_text(uint8_t* out, size_t capacity, size_t* at, const char* text, size_t limit)
+{
+    size_t length = std::strlen(text);
+    if (length > limit || *at + 1 + length > capacity)
+    {
+        return false;
+    }
+    out[*at] = static_cast<uint8_t>(length);
+    std::memcpy(out + *at + 1, text, length);
+    *at += 1 + length;
+    return true;
+}
+
+size_t net_discovery_write_room(uint8_t* out, size_t capacity, const NetDiscoveryRoom* room)
+{
+    if (capacity < NET_DISCOVERY_ROOM_HEADER_SIZE)
+    {
+        return 0;
+    }
+    write_header(out, TYPE_ROOM, NET_DISCOVERY_ROOMS_VERSION, room->nonce);
+    net_wire_store_u16(out + 12, room->port);
+    std::memcpy(out + 14, room->key_id, NET_DISCOVERY_KEY_ID_SIZE);
+    out[22] = room->mode;
+    out[23] = room->seats_free;
+    out[24] = room->seats;
+    size_t at = NET_DISCOVERY_ROOM_HEADER_SIZE;
+    bool fits = write_text(out, capacity, &at, room->host_name, NET_DISCOVERY_ROOM_MAX_HOST) &&
+                write_text(out, capacity, &at, room->core_name, NET_DISCOVERY_ROOM_MAX_CORE) &&
+                write_text(out, capacity, &at, room->core_version, NET_DISCOVERY_ROOM_MAX_CORE) &&
+                write_text(out, capacity, &at, room->game, NET_DISCOVERY_ROOM_MAX_GAME);
+    return fits ? at : 0;
+}
+
+// The text at `*at` into `out` (`limit` + 1 bytes), its length byte first.
+// `ascii`: printable ASCII only (a core's name and version, as net_guest_core_set
+// takes them), else refused; otherwise control characters become '_' (shown
+// before anything is checked: whatever the other side put in it). A NUL
+// inside is refused (it would cut the text where it is shown).
+static bool read_text(const uint8_t* data, size_t size, size_t* at, size_t limit, bool ascii, char* out)
+{
+    if (*at >= size)
+    {
+        return false;
+    }
+    size_t length = data[*at];
+    if (length > limit || *at + 1 + length > size)
+    {
+        return false;
+    }
+    const uint8_t* text = data + *at + 1;
+    for (size_t i = 0; i < length; i++)
+    {
+        uint8_t c = text[i];
+        if (c == 0 || (ascii && (c < 0x20 || c > 0x7E)))
+        {
+            return false;
+        }
+        out[i] = c < 0x20 || c == 0x7F ? '_' : static_cast<char>(c);
+    }
+    out[length] = '\0';
+    *at += 1 + length;
+    return true;
+}
+
+bool net_discovery_read_room(const uint8_t* data, size_t size, NetDiscoveryRoom* room)
+{
+    if (size < NET_DISCOVERY_ROOM_HEADER_SIZE + 4 || size > NET_DISCOVERY_ROOM_MAX_PACKET)
+    {
+        return false;
+    }
+    uint32_t nonce = 0;
+    uint8_t version = 0;
+    if (!read_header(data, size, TYPE_ROOM, &nonce, &version) || version != NET_DISCOVERY_ROOMS_VERSION)
+    {
+        return false;
+    }
+    NetDiscoveryRoom read;
+    read.nonce = nonce;
+    read.port = net_wire_load_u16(data + 12);
+    std::memcpy(read.key_id, data + 14, NET_DISCOVERY_KEY_ID_SIZE);
+    read.mode = data[22];
+    read.seats_free = data[23];
+    read.seats = data[24];
+    if (read.mode == 0 || read.seats == 0 || read.seats_free > read.seats)
+    {
+        return false;
+    }
+    size_t at = NET_DISCOVERY_ROOM_HEADER_SIZE;
+    bool texts = read_text(data, size, &at, NET_DISCOVERY_ROOM_MAX_HOST, false, read.host_name) &&
+                 read_text(data, size, &at, NET_DISCOVERY_ROOM_MAX_CORE, true, read.core_name) &&
+                 read_text(data, size, &at, NET_DISCOVERY_ROOM_MAX_CORE, true, read.core_version) &&
+                 read_text(data, size, &at, NET_DISCOVERY_ROOM_MAX_GAME, false, read.game);
+    if (!texts || at != size)
+    {
+        return false;
+    }
+    *room = read;
     return true;
 }
 

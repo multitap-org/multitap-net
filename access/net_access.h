@@ -57,6 +57,22 @@
 // already be someone else's). Netplay guests are at WATCH (they run their
 // own console: no pad here). Paired devices never use link.
 //
+// LAN asks (Andrés, 2026-12-28: on the LAN the host accepts each guest, no
+// pairing, no PIN). A LINK room listed on the LAN (net_access_guest_set_lan_room)
+// answers ROOMS requests (net_discovery.h) with its host name, game, core and
+// free seats, kept up to date at every poll. A guest that found it there
+// connects straight to us and says netplay ask instead of the hello
+// (net_guest.h): it is `asking` (reported `guest_asking`, with its name),
+// held until net_access_guest_answer, at most NET_ACCESS_ASK_SECONDS, and at
+// most NET_ACCESS_MAX_ASKING at once. Accepted, it is admitted as a link's
+// guest is (a seat, or guest_full); refused, or waiting too long, it is told
+// bye ask_refused and closed (`guest_ask_ended`, also when it leaves
+// first). A banned key, an ask past NET_ACCESS_MAX_ASKING, or another app than
+// piccolo is refused at once (bye ask_refused; an app: bye netplay_app and
+// `netplay_refused`, as for a link's guest); an ask with no room listed gets
+// bye ended (the room is gone). Asking guests count as no session and no
+// waiting peer: their own cap holds them.
+//
 // Paired links (net_paired_links.h; Andrés, 2026-12-17: "light", they show
 // "connected" on the other side and nothing more, and take no place): a
 // paired device that says link_hello instead of hello is a link. It is
@@ -104,6 +120,8 @@ constexpr uint32_t NET_MAX_WAITING_PEERS = 2;
 constexpr uint32_t NET_MAX_SESSIONS = 8;
 constexpr uint32_t NET_MAX_LINKS = 16;
 constexpr double   NET_ACCESS_GUEST_HELLO_SECONDS = 10.0;    // a device that can't pair has this long to say guest_hello
+constexpr double   NET_ACCESS_ASK_SECONDS = 30.0;            // a LAN ask waits this long for the host's answer
+constexpr uint32_t NET_ACCESS_MAX_ASKING = 2;                // LAN asks waiting at once
 
 enum class NetAccessPeerState
 {
@@ -115,6 +133,16 @@ enum class NetAccessPeerState
     authorized,
     guest,        // proved the guest link's token: a guest (no device)
     link,         // a paired link (link_hello): welcomed, invisible to the frontend
+    asking,       // a LAN ask (netplay ask): waiting for net_access_guest_answer (no device, no seat yet)
+};
+
+// What the host's user said to a LAN ask (net_access_guest_answer); the
+// next poll acts on it.
+enum class NetAccessAnswer : uint8_t
+{
+    none,
+    accept,
+    refuse,
 };
 
 struct NetAccessPeer
@@ -145,6 +173,7 @@ struct NetAccessPeer
     bool     netplay_unverified = false;   // passed with an empty build id (the app warns)
     bool     closing = false;         // closed by the waiting limits: it no longer counts as waiting, its slot is as good as free
     bool     link = false;            // a paired link (said link_hello): its `closed` isn't reported either
+    NetAccessAnswer ask_answer = NetAccessAnswer::none;   // asking: what the user said, for the next poll
 };
 
 enum class NetAccessEventType
@@ -173,6 +202,11 @@ enum class NetAccessEventType
     netplay_stopped,  // `peer`'s game stopped (`netplay_seat`): no link traffic until its next core
     netplay_refused,  // a guest refused: `guest_bye` (netplay_app: `info.name`, it never joined; netplay_core /
                       // netplay_build: `peer`, `netplay_seat`, `netplay_check`, `netplay_core`; its closed follows)
+    // LAN asks (net_access_guest_set_lan_room). Accepted, the ask goes on as
+    // guest_joined (or guest_full) for the same `peer`.
+    guest_asking,     // `peer` found the room on the local network and asks to join: `info.name`, `key`
+    guest_ask_ended,  // `peer`'s ask is over without a seat: `guest_bye` ask_refused (refused, or it waited
+                      // NET_ACCESS_ASK_SECONDS) or none (it left, or broke the protocol); `info.name`
 };
 
 struct NetAccessEvent
@@ -240,6 +274,10 @@ struct NetAccess
     // Netplay rooms (net_access_guest_set_netplay).
     bool          netplay = false;
     NetGuestNetplayRoom netplay_room;
+    // The room listed on the LAN (net_access_guest_set_lan_room).
+    bool          lan_room = false;
+    std::string   lan_host_name;
+    std::string   lan_game;
     std::vector<uint8_t> netplay_in;     // a guest's link frame with its `from` rewritten (sized at creation)
 };
 
@@ -341,6 +379,18 @@ uint32_t net_access_guest_count(const NetAccess* access);
 // link, before anyone joins (a new core is a new session). It ends with the
 // session (net_access_guest_close).
 void net_access_guest_set_netplay(NetAccess* access, const NetGuestNetplayRoom* room);
+// Lists the netplay room on the LAN (`host_name`: this device as its guests
+// see it; `game`: the card's title), so devices there find it and ask to
+// join; nullptr stops. Only a netplay room is listed (with none set, ROOMS
+// goes unanswered); it ends with the session (net_access_guest_close).
+void net_access_guest_set_lan_room(NetAccess* access, const char* host_name, const char* game);
+// The host's user answered the LAN ask at `peer` (ACCEPT or REFUSE, the
+// card's HOLD START). `key`: the asker's, as shown (the network lock was let
+// go meanwhile: another may have taken the peer). False when that ask isn't
+// there any more. Acted on at the next poll.
+bool net_access_guest_answer(NetAccess* access, uint32_t peer, const uint8_t* key, bool accept);
+// The LAN ask at `peer`, or nullptr (`guest_name`, `key`, `since`: when it asked).
+const NetAccessPeer* net_access_guest_asking(const NetAccess* access, uint32_t peer);
 // The seat of the guest at `peer` (0: none, or not a guest).
 uint8_t net_access_guest_netplay_seat(const NetAccess* access, uint32_t peer);
 // The guest at `peer` may send and get link traffic now (seated, check passed).

@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include "host_log.h"
+#include "host_utf8.h"
 #include "monocypher.h"
 #include "net_access_internal.h"
 
@@ -516,6 +517,13 @@ void net_access_guest_close(NetAccess* access)
             net_session_close(&access->session, i);
             peer->guest_leaving = true;
         }
+        else if (peer->state == NetAccessPeerState::asking)
+        {
+            // The room is gone: its asks too (the app drops their rows with the session).
+            send_guest_bye(access, i, NetGuestBye::ended);
+            net_session_close(&access->session, i);
+            peer->state = NetAccessPeerState::none;
+        }
         else if (peer->guest_only || peer->guest_app_wait)
         {
             net_session_close(&access->session, i);
@@ -524,6 +532,10 @@ void net_access_guest_close(NetAccess* access)
     bool was = access->guest_open;
     access->guest_open = false;
     access->netplay = false;
+    access->lan_room = false;
+    access->lan_host_name.clear();
+    access->lan_game.clear();
+    net_host_set_room(&access->session.host, nullptr);
     net_guest_link_wipe(&access->guest_link);
     access->guest_banned.clear();
     if (was)
@@ -613,4 +625,185 @@ uint32_t net_access_guest_netplay_peer(const NetAccess* access, uint16_t seat)
         }
     }
     return NET_NO_PEER;
+}
+
+// --- LAN asks ---------------------------------------------------------------
+
+static_assert(NET_GUEST_MAX_CORE_NAME == NET_DISCOVERY_ROOM_MAX_CORE && NET_GUEST_MAX_CORE_VERSION == NET_DISCOVERY_ROOM_MAX_CORE,
+              "a room's core fits its ROOM reply");
+static_assert(NET_GUEST_MAX_TITLE == NET_DISCOVERY_ROOM_MAX_GAME, "a room's title fits its ROOM reply");
+
+static uint32_t asking_count(const NetAccess* access)
+{
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+    {
+        count += access->peers[i].state == NetAccessPeerState::asking ? 1u : 0u;
+    }
+    return count;
+}
+
+// A room is listed while a netplay room is open with its LAN listing set.
+static bool lan_listed(const NetAccess* access)
+{
+    return access->lan_room && access->guest_open && access->netplay;
+}
+
+void net_access_guest_set_lan_room(NetAccess* access, const char* host_name, const char* game)
+{
+    access->lan_room = host_name != nullptr;
+    access->lan_host_name = host_name != nullptr ? host_name : "";
+    access->lan_game = game != nullptr ? game : "";
+    net_access_lan_refresh(access);
+}
+
+void net_access_lan_refresh(NetAccess* access)
+{
+    if (!lan_listed(access))
+    {
+        if (access->session.host.room_open)
+        {
+            net_host_set_room(&access->session.host, nullptr);
+        }
+        return;
+    }
+    NetDiscoveryRoom room;
+    room.mode = static_cast<uint8_t>(access->netplay_room.mode);
+    room.seats = access->netplay_room.seats;
+    NetGuestSeats seats = net_access_guest_seats(access);
+    room.seats_free = seats.players < seats.player_seats ? static_cast<uint8_t>(seats.player_seats - seats.players) : 0;
+    // Cut as their fields hold them (the host name at a UTF-8 boundary, as
+    // discovery's; the title was cut so by net_guest_title_clean).
+    size_t host_length = host_utf8_cut(access->lan_host_name.c_str(), access->lan_host_name.size(), NET_DISCOVERY_ROOM_MAX_HOST);
+    std::memcpy(room.host_name, access->lan_host_name.c_str(), host_length);
+    size_t game_length = host_utf8_cut(access->lan_game.c_str(), access->lan_game.size(), NET_DISCOVERY_ROOM_MAX_GAME);
+    std::memcpy(room.game, access->lan_game.c_str(), game_length);
+    std::snprintf(room.core_name, sizeof(room.core_name), "%s", access->netplay_room.core.library_name);
+    std::snprintf(room.core_version, sizeof(room.core_version), "%s", access->netplay_room.core.version);
+    net_host_set_room(&access->session.host, &room);
+}
+
+// The ask is refused before it was ever shown: told `bye` and closed, nothing reported.
+static void refuse_at_once(NetAccess* access, uint32_t index, NetGuestBye bye)
+{
+    send_guest_bye(access, index, bye);
+    net_session_close(&access->session, index);
+    access->peers[index].state = NetAccessPeerState::none;
+}
+
+void net_access_on_guest_ask(NetAccess* access, uint32_t index, const uint8_t* data, size_t size,
+                             NetAccessEvent* event, bool* filled)
+{
+    NetAccessPeer* peer = &access->peers[index];
+    NetAppKind kind = NetAppKind::piccolo;
+    char name[NET_GUEST_MAX_NAME + 1] = {};
+    if (!net_guest_read_netplay_ask(data, size, &kind, name))
+    {
+        host_log(LogLevel::warning, "Network: a bad LAN ask: closed");
+        net_session_close(&access->session, index);
+        peer->state = NetAccessPeerState::none;
+        return;
+    }
+    std::snprintf(peer->guest_name, sizeof(peer->guest_name), "%s", name);
+    if (!lan_listed(access))
+    {
+        host_log(LogLevel::info, "Network: \"%s\" asks to join, but no room is listed on the LAN", name);
+        refuse_at_once(access, index, NetGuestBye::ended);
+        return;
+    }
+    if (kind != NetAppKind::piccolo)
+    {
+        host_log(LogLevel::info, "Network: \"%s\" (%s) can't join a netplay room: piccolo only", name, net_app_kind_name(kind));
+        net_access_netplay_refuse_app(access, index, event);
+        *filled = true;
+        return;
+    }
+    if (net_access_key_listed(&access->guest_banned, peer->key))
+    {
+        host_log(LogLevel::info, "Network: \"%s\" is banned from this session: its ask is refused", name);
+        refuse_at_once(access, index, NetGuestBye::ask_refused);
+        return;
+    }
+    if (asking_count(access) >= NET_ACCESS_MAX_ASKING)
+    {
+        host_log(LogLevel::info, "Network: \"%s\" asks to join, but %u asks already wait: refused", name,
+                 static_cast<unsigned>(NET_ACCESS_MAX_ASKING));
+        refuse_at_once(access, index, NetGuestBye::ask_refused);
+        return;
+    }
+    peer->state = NetAccessPeerState::asking;
+    peer->guest_only = false;
+    peer->has_guest_app = true;
+    peer->guest_app = kind;
+    peer->ask_answer = NetAccessAnswer::none;
+    peer->since = net_seconds();
+    host_log(LogLevel::info, "Network: \"%s\" found the room on the LAN and asks to join", name);
+    event->type = NetAccessEventType::guest_asking;
+    event->guest = true;
+    std::memcpy(event->key, peer->key, NET_KEY_SIZE);
+    net_device_info_set_name(&event->info, name);
+    *filled = true;
+}
+
+void net_access_ask_end(NetAccess* access, uint32_t index, NetGuestBye bye, NetAccessEvent* event)
+{
+    NetAccessPeer* peer = &access->peers[index];
+    if (bye != NetGuestBye::none)
+    {
+        send_guest_bye(access, index, bye);
+    }
+    net_session_close(&access->session, index);
+    peer->state = NetAccessPeerState::none;
+    peer->ask_answer = NetAccessAnswer::none;
+    event->type = NetAccessEventType::guest_ask_ended;
+    event->peer = index;
+    event->guest = true;
+    event->guest_bye = bye;
+    net_device_info_set_name(&event->info, peer->guest_name);
+}
+
+bool net_access_guest_answer(NetAccess* access, uint32_t peer, const uint8_t* key, bool accept)
+{
+    const NetAccessPeer* asking = net_access_guest_asking(access, peer);
+    if (asking == nullptr || crypto_verify32(asking->key, key) != 0)
+    {
+        return false;
+    }
+    access->peers[peer].ask_answer = accept ? NetAccessAnswer::accept : NetAccessAnswer::refuse;
+    return true;
+}
+
+bool net_access_take_answers(NetAccess* access, NetAccessEvent* event)
+{
+    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+    {
+        NetAccessPeer* peer = &access->peers[i];
+        if (peer->state != NetAccessPeerState::asking || peer->ask_answer == NetAccessAnswer::none)
+        {
+            continue;
+        }
+        if (peer->ask_answer == NetAccessAnswer::refuse)
+        {
+            host_log(LogLevel::info, "Network: \"%s\"'s ask refused", peer->guest_name);
+            net_access_ask_end(access, i, NetGuestBye::ask_refused, event);
+            return true;
+        }
+        // Accepted: in as a link's guest is (a seat, or guest_full).
+        host_log(LogLevel::info, "Network: \"%s\"'s ask accepted", peer->guest_name);
+        peer->ask_answer = NetAccessAnswer::none;
+        bool filled = false;
+        guest_admit(access, i, event, &filled);
+        event->peer = i;
+        return filled;
+    }
+    return false;
+}
+
+const NetAccessPeer* net_access_guest_asking(const NetAccess* access, uint32_t peer)
+{
+    if (peer >= NET_MAX_PEERS || access->peers[peer].state != NetAccessPeerState::asking)
+    {
+        return nullptr;
+    }
+    return &access->peers[peer];
 }

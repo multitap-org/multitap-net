@@ -82,6 +82,66 @@ size_t net_discovery_write_reply(uint8_t* out, size_t capacity, const NetDiscove
 bool net_discovery_read_request(const uint8_t* data, size_t size, uint32_t* nonce);
 bool net_discovery_read_reply(const uint8_t* data, size_t size, NetDiscoveryReply* reply);
 
+// --- netplay rooms on the LAN (2026-12-29) -----------------------------------
+// A second pair of packets, apart from the devices' REQUEST / REPLY above so
+// piccoletto and older builds never see them (their readers want type 1 or
+// 2: these are dropped, by them and by ENet, for the reason above). A guest
+// broadcasts ROOMS to NET_DISCOVERY_PORT; only a host with an open netplay
+// room it lists on the LAN (net_access_guest_set_lan_room) answers ROOM, by
+// unicast from its game port, as for a REPLY:
+//   ROOMS  "MTAP" | type 3 | version 1 | 0 0 | nonce (u32) | 52 zero bytes       64 bytes
+//   ROOM   "MTAP" | type 4 | version 1 | 0 0 | nonce (u32)
+//          | port (u16) | key_id (8 bytes) | mode (u8) | seats free (u8) | seats (u8)
+//          | host name length (u8) | host name (UTF-8)
+//          | core length (u8) | core's library_name (printable ASCII)
+//          | version length (u8) | core's library_version (printable ASCII)
+//          | game length (u8) | game's title (UTF-8)                            29 + texts
+// The request is padded to 64 bytes so a reply (284 at most) is never more
+// than 4.5 times what asked for it (the amplification a spoofed source gets;
+// the rate limits below hold for both pairs together). `mode`: the room's
+// (NetGuestNetplayMode, net_guest.h: 1 = LINK). `key_id`: as in REPLY v3, so
+// the guest checks the host it connects to is the one that answered. The
+// texts are what the guest's list shows: the host's name as its guests see it,
+// the game's title (net_guest_title_clean), and the core, which the guest
+// looks for among its own. A version of its own: a newer one is refused by
+// this reader, as REQUEST / REPLY are.
+constexpr uint8_t NET_DISCOVERY_ROOMS_VERSION = 1;
+constexpr size_t  NET_DISCOVERY_ROOMS_REQUEST_SIZE = 64;
+constexpr size_t  NET_DISCOVERY_ROOM_HEADER_SIZE = 25;   // up to the first text's length byte
+constexpr size_t  NET_DISCOVERY_ROOM_MAX_HOST = NET_DISCOVERY_MAX_NAME;
+constexpr size_t  NET_DISCOVERY_ROOM_MAX_CORE = 64;      // NET_GUEST_MAX_CORE_NAME and _VERSION
+constexpr size_t  NET_DISCOVERY_ROOM_MAX_GAME = 64;      // NET_GUEST_MAX_TITLE
+constexpr size_t  NET_DISCOVERY_ROOM_MAX_PACKET = NET_DISCOVERY_ROOM_HEADER_SIZE + 4 + NET_DISCOVERY_ROOM_MAX_HOST +
+                                                  2 * NET_DISCOVERY_ROOM_MAX_CORE + NET_DISCOVERY_ROOM_MAX_GAME;
+
+struct NetDiscoveryRoom
+{
+    uint32_t nonce = 0;
+    uint16_t port = 0;                                  // where the host's ENet listens
+    uint8_t  key_id[NET_DISCOVERY_KEY_ID_SIZE] = {};    // the first bytes of the host's public key
+    uint8_t  mode = 0;                                  // NetGuestNetplayMode (1..)
+    uint8_t  seats_free = 0;
+    uint8_t  seats = 0;                                 // 1.., at least seats_free
+    char     host_name[NET_DISCOVERY_ROOM_MAX_HOST + 1] = {};
+    char     core_name[NET_DISCOVERY_ROOM_MAX_CORE + 1] = {};
+    char     core_version[NET_DISCOVERY_ROOM_MAX_CORE + 1] = {};
+    char     game[NET_DISCOVERY_ROOM_MAX_GAME + 1] = {};
+    // Not on the wire: the client's NetHost fills it as the reply comes in,
+    // the time since its last ROOMS request (the list's PING), in ms.
+    uint32_t round_trip_ms = 0;
+};
+
+// The same rules as above: the writers return the size (0 if it doesn't fit,
+// or a text is longer than its limit); the readers are false unless the data
+// is exactly that packet of this version. A ROOM's host name and game come
+// back cleaned (control characters replaced, as net_name_clean); a core text
+// outside printable ASCII, a mode 0, no seats or more free seats than seats
+// refuse the packet.
+size_t net_discovery_write_rooms_request(uint8_t* out, size_t capacity, uint32_t nonce);
+bool   net_discovery_read_rooms_request(const uint8_t* data, size_t size, uint32_t* nonce);
+size_t net_discovery_write_room(uint8_t* out, size_t capacity, const NetDiscoveryRoom* room);
+bool   net_discovery_read_room(const uint8_t* data, size_t size, NetDiscoveryRoom* room);
+
 // --- how many replies a host sends -------------------------------------------
 // A reply is up to 92 bytes for a 12-byte request, sent to the request's
 // source address, which nothing checks (a LAN host spoofing that address gets a

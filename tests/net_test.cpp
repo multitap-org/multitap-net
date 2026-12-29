@@ -11,6 +11,8 @@
 //     handshake;
 //   - older peers with fewer channels (4, before `link`), either side: they
 //     connect, and `link` is refused to them while the others go through.
+//   - netplay rooms on the LAN (ROOMS / ROOM): round trips, malformed packets
+//     refused, and a listener that answers ROOMS only while it has a room;
 // Broadcast isn't checked here (whether 255.255.255.255 reaches loopback
 // depends on the machine); tools/net_probe/ checks it on a real LAN.
 // Codes, capabilities, trust files and pairing are in net_access_test.cpp.
@@ -219,6 +221,195 @@ static bool pump_until(Loopback* loop, const bool* flag)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     return *flag;
+}
+
+// ROOMS and ROOM (net_discovery.h): what they carry, and what isn't them.
+static void test_room_packets()
+{
+    uint8_t packet[NET_DISCOVERY_ROOM_MAX_PACKET + 8];
+    size_t size = net_discovery_write_rooms_request(packet, sizeof(packet), 0x01020304u);
+    uint32_t nonce = 0;
+    check(size == NET_DISCOVERY_ROOMS_REQUEST_SIZE && size == 64, "rooms request: 64 bytes");
+    check(net_discovery_read_rooms_request(packet, size, &nonce) && nonce == 0x01020304u, "rooms request round trip");
+    check(!net_discovery_read_rooms_request(packet, size - 1, &nonce), "rooms request: a short one refused");
+    check(!net_discovery_read_rooms_request(packet, NET_DISCOVERY_REQUEST_SIZE, &nonce),
+          "rooms request: unpadded refused");
+    check(net_discovery_write_rooms_request(packet, 63, 1) == 0, "rooms request: small buffer");
+    check(!net_discovery_read_request(packet, size, &nonce), "a rooms request isn't a device request");
+    packet[40] = 1;
+    check(!net_discovery_read_rooms_request(packet, size, &nonce), "rooms request: padding that isn't zeros refused");
+    packet[40] = 0;
+    packet[5] = 2;
+    check(!net_discovery_read_rooms_request(packet, size, &nonce), "rooms request: another version refused");
+    uint8_t device_request[NET_DISCOVERY_REQUEST_SIZE];
+    net_discovery_write_request(device_request, sizeof(device_request), 5);
+    check(!net_discovery_read_rooms_request(device_request, sizeof(device_request), &nonce),
+          "a device request isn't a rooms request");
+
+    NetDiscoveryRoom room;
+    room.nonce = 77;
+    room.port = 25601;
+    for (uint8_t i = 0; i < NET_DISCOVERY_KEY_ID_SIZE; i++)
+    {
+        room.key_id[i] = static_cast<uint8_t>(0xA0 + i);
+    }
+    room.mode = 1;
+    room.seats_free = 2;
+    room.seats = 3;
+    std::snprintf(room.host_name, sizeof(room.host_name), "%s", "Living room");
+    std::snprintf(room.core_name, sizeof(room.core_name), "%s", "melonDS DS");
+    std::snprintf(room.core_version, sizeof(room.core_version), "%s", "1.2.0");
+    std::snprintf(room.game, sizeof(room.game), "%s", "New Super Mario Bros.");
+    size = net_discovery_write_room(packet, sizeof(packet), &room);
+    check(size == NET_DISCOVERY_ROOM_HEADER_SIZE + 4 + 11 + 10 + 5 + 21, "room: its size");
+    NetDiscoveryRoom read;
+    check(net_discovery_read_room(packet, size, &read) && read.nonce == 77 && read.port == 25601 &&
+              std::memcmp(read.key_id, room.key_id, NET_DISCOVERY_KEY_ID_SIZE) == 0 && read.mode == 1 &&
+              read.seats_free == 2 && read.seats == 3 && std::strcmp(read.host_name, "Living room") == 0 &&
+              std::strcmp(read.core_name, "melonDS DS") == 0 && std::strcmp(read.core_version, "1.2.0") == 0 &&
+              std::strcmp(read.game, "New Super Mario Bros.") == 0,
+          "room round trip");
+    check(!net_discovery_read_room(packet, size - 1, &read), "room: a short one refused");
+    check(!net_discovery_read_room(packet, size + 1, &read), "room: a long one refused");
+    NetDiscoveryReply reply;
+    check(!net_discovery_read_reply(packet, size, &reply), "a room isn't a device reply");
+    check(!net_discovery_read_room(packet, 12, &read), "room: a header alone refused");
+    check(net_discovery_write_room(packet, size - 1, &room) == 0, "room: small buffer");
+
+    // A host and a game at their longest fit; longer doesn't write.
+    NetDiscoveryRoom longest = room;
+    std::memset(longest.host_name, 'h', NET_DISCOVERY_ROOM_MAX_HOST);
+    std::memset(longest.core_name, 'c', NET_DISCOVERY_ROOM_MAX_CORE);
+    std::memset(longest.core_version, 'v', NET_DISCOVERY_ROOM_MAX_CORE);
+    std::memset(longest.game, 'g', NET_DISCOVERY_ROOM_MAX_GAME);
+    size = net_discovery_write_room(packet, sizeof(packet), &longest);
+    check(size == NET_DISCOVERY_ROOM_MAX_PACKET && net_discovery_read_room(packet, size, &read) &&
+              std::strlen(read.game) == NET_DISCOVERY_ROOM_MAX_GAME,
+          "room: every text at its longest");
+    check(NET_DISCOVERY_ROOM_MAX_PACKET <= NET_DISCOVERY_ROOMS_REQUEST_SIZE * 9 / 2, "room: at most 4.5 times the request");
+
+    // What the reader refuses: no mode, no seats, more free than seats, a
+    // core outside printable ASCII, a NUL in a text, another version.
+    NetDiscoveryRoom bad = room;
+    bad.mode = 0;
+    size = net_discovery_write_room(packet, sizeof(packet), &bad);
+    check(!net_discovery_read_room(packet, size, &read), "room: mode 0 refused");
+    bad = room;
+    bad.seats = 0;
+    bad.seats_free = 0;
+    size = net_discovery_write_room(packet, sizeof(packet), &bad);
+    check(!net_discovery_read_room(packet, size, &read), "room: no seats refused");
+    bad = room;
+    bad.seats_free = 4;
+    size = net_discovery_write_room(packet, sizeof(packet), &bad);
+    check(!net_discovery_read_room(packet, size, &read), "room: more free seats than seats refused");
+    bad = room;
+    std::snprintf(bad.core_name, sizeof(bad.core_name), "%s", "m\xC3\xA9lon");
+    size = net_discovery_write_room(packet, sizeof(packet), &bad);
+    check(!net_discovery_read_room(packet, size, &read), "room: a core that isn't printable ASCII refused");
+    size = net_discovery_write_room(packet, sizeof(packet), &room);
+    packet[NET_DISCOVERY_ROOM_HEADER_SIZE + 3] = 0;   // inside the host's name
+    check(!net_discovery_read_room(packet, size, &read), "room: a NUL in a text refused");
+    size = net_discovery_write_room(packet, sizeof(packet), &room);
+    packet[5] = 2;
+    check(!net_discovery_read_room(packet, size, &read), "room: another version refused");
+    bad = room;
+    std::snprintf(bad.game, sizeof(bad.game), "%s", "Bad\tGame\x7F");
+    std::snprintf(bad.host_name, sizeof(bad.host_name), "%s", "Kitchen\nPC");
+    size = net_discovery_write_room(packet, sizeof(packet), &bad);
+    check(net_discovery_read_room(packet, size, &read) && std::strcmp(read.game, "Bad_Game_") == 0 &&
+              std::strcmp(read.host_name, "Kitchen_PC") == 0,
+          "room: control characters in the names come back as '_'");
+}
+
+// A listener answers ROOMS only while it has a room; a client takes the
+// answer to its own last request, with the port and key id filled in.
+static void test_room_answers()
+{
+    NetHost listener;
+    NetHost client;
+    check(net_host_create_listener(&listener, 0, "Living room"), "rooms: listener created");
+    check(net_host_create_client(&client), "rooms: client created");
+    uint8_t key[NET_KEY_SIZE];
+    for (uint32_t i = 0; i < NET_KEY_SIZE; i++)
+    {
+        key[i] = static_cast<uint8_t>(i + 1);
+    }
+    net_host_set_discovery_key(&listener, key);
+    NetAddress at;
+    net_address_from_text("127.0.0.1", net_host_port(&listener), &at);
+
+    // `rounds` of polling both; the ROOM events the client got.
+    std::vector<NetEvent> rooms;
+    uint32_t other = 0;
+    for (int ask = 0; ask < 2; ask++)
+    {
+        rooms.clear();
+        if (ask == 1)
+        {
+            NetDiscoveryRoom room;
+            room.mode = 1;
+            room.seats = 3;
+            room.seats_free = 3;
+            std::snprintf(room.host_name, sizeof(room.host_name), "%s", "Living room");
+            std::snprintf(room.core_name, sizeof(room.core_name), "%s", "mGBA");
+            std::snprintf(room.core_version, sizeof(room.core_version), "%s", "0.10.3");
+            std::snprintf(room.game, sizeof(room.game), "%s", "Pokemon Emerald");
+            net_host_set_room(&listener, &room);
+        }
+        check(net_host_discover_rooms_at(&client, at), "rooms: the request goes");
+        for (int i = 0; i < 40; i++)
+        {
+            NetEvent event;
+            while (net_host_poll(&listener, &event))
+            {
+            }
+            while (net_host_poll(&client, &event))
+            {
+                if (event.type == NetEventType::room)
+                {
+                    rooms.push_back(event);
+                }
+                else
+                {
+                    other++;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        if (ask == 0)
+        {
+            check(rooms.empty() && listener.rooms_requests_answered == 0, "rooms: a host without a room doesn't answer");
+        }
+    }
+    check(rooms.size() == 1 && listener.rooms_requests_answered == 1, "rooms: a host with a room answers once");
+    if (rooms.size() == 1)
+    {
+        const NetDiscoveryRoom* got = &rooms[0].room;
+        check(got->port == net_host_port(&listener) && std::memcmp(got->key_id, key, NET_DISCOVERY_KEY_ID_SIZE) == 0 &&
+                  got->mode == 1 && got->seats == 3 && std::strcmp(got->game, "Pokemon Emerald") == 0 &&
+                  rooms[0].address.port == net_host_port(&listener),
+              "rooms: the answer carries the game port, the key id and the room");
+        check(got->round_trip_ms < 1000, "rooms: a round trip measured");
+    }
+    check(other == 0, "rooms: nothing else reached the client");
+    // A device request still gets its device reply; a room gone, no answer.
+    net_host_set_room(&listener, nullptr);
+    check(net_host_discover_rooms_at(&client, at), "rooms: asked again");
+    for (int i = 0; i < 20; i++)
+    {
+        NetEvent event;
+        while (net_host_poll(&listener, &event))
+        {
+        }
+        while (net_host_poll(&client, &event))
+        {
+            check(event.type != NetEventType::room, "rooms: a host whose room ended doesn't answer");
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    net_host_destroy(&client);
+    net_host_destroy(&listener);
 }
 
 // The reply limit (net_discovery_rate_allow), on its own clock.
@@ -997,6 +1188,7 @@ int main()
 {
     test_discovery_rate();
     test_discovery_packets();
+    test_room_packets();
     if (!net_init())
     {
         std::printf("FAIL net_init\n");
@@ -1004,6 +1196,7 @@ int main()
     }
     test_loopback();
     test_discovery_port();
+    test_room_answers();
     test_ipv6();
     test_session();
     test_older_peers();

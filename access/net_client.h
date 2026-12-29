@@ -28,6 +28,13 @@
 // guest_bye). Link frames (NetChannel::link) flow from then until
 // net_client_guest_send_stopped. A piccoletto (any app but piccolo) is
 // refused (guest_netplay_app) before the welcome.
+//
+// A room found on the LAN (net_room_list.h) is asked instead
+// (net_client_ask_room): a direct connection, the same throwaway key, and
+// netplay ask in place of the hello. The client then waits (state `waiting`)
+// until the host's user answers: the welcome and the room follow as for a
+// link, or `refused` guest_refused. With no token the host's MACs can't be
+// checked: its key must start with the room's key id instead.
 
 #include <cstddef>
 #include <cstdint>
@@ -72,6 +79,7 @@ enum class NetClientRefusal
     guest_netplay_app,     // guest: it's a netplay room, and those take piccolo only
     guest_netplay_core,    // guest: a netplay room, and our game runs another core (or version) than the host's
     guest_netplay_build,   // guest: a netplay room, our game runs another build of the host's core
+    guest_refused,         // guest: a LAN ask (net_client_ask_room) the host refused, or let wait too long
 };
 
 // A stable key per refusal ("net_refused_not_paired"; "" for none): the key
@@ -215,6 +223,8 @@ struct NetClient
     uint8_t        netplay_seat = 0;
     bool           netplay_core_ok = false;   // the host took our core: link frames flow
     bool           netplay_unverified = false;
+    bool           guest_asking = false;  // this guest connection is a LAN ask (net_client_ask_room)
+    uint8_t        ask_key_id[NET_DISCOVERY_KEY_ID_SIZE] = {};   // the room's: the host's key must start with it
     // FORGET of a host that isn't connected but answers (net_client_unpair_when_reachable).
     NetClientUnpair unpair_phase = NetClientUnpair::none;
     // The last FORGET's end, and how many have ended (an app shows "REMOVE
@@ -306,6 +316,14 @@ bool net_client_pair_beacon(NetClient* client, const NetAddress* servers, uint32
 // UDP first, else WebRTC through the signaling (net_client_set_signal), as
 // net_client_connect_beacon. `ready` (guest) or `refused` follows.
 bool net_client_join_guest(NetClient* client, const NetGuestLink* link, const NetAddress* servers, uint32_t count);
+
+// Asks to join the netplay room a ROOM reply named (net_room_list.h): a
+// direct connection to `address` (where its host listens) as a guest, with
+// our throwaway key; the host's key must start with `key_id` (else `refused`
+// unknown_host). `ready` (guest) once its user accepts, or `refused`
+// (guest_refused when it refused or let us wait too long). False if the
+// client isn't idle.
+bool net_client_ask_room(NetClient* client, NetAddress address, const uint8_t* key_id);
 
 // The same three by the beacon's name ("name" or "name:port", the frontend's
 // setting or the one a host was paired through), looked up on the client's

@@ -415,6 +415,8 @@ uint32_t net_pair_offer_take(NetPairOffer* o, const NetAccessEvent* event, doubl
     case NetAccessEventType::netplay_core_ok:
     case NetAccessEventType::netplay_stopped:
     case NetAccessEventType::netplay_refused:
+    case NetAccessEventType::guest_asking:
+    case NetAccessEventType::guest_ask_ended:
         break;
     }
     return 0;

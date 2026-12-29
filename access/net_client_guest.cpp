@@ -32,15 +32,15 @@ void net_client_guest_done(NetClient* client)
     net_keypair_wipe(&client->home_identity);
     net_guest_link_wipe(&client->guest_link);
     client->guest = false;
+    client->guest_asking = false;
+    std::memset(client->ask_key_id, 0, sizeof(client->ask_key_id));
     netplay_forget(client);
 }
 
-bool net_client_join_guest(NetClient* client, const NetGuestLink* link, const NetAddress* servers, uint32_t count)
+// The connection becomes a guest's: the throwaway key (made at the first one
+// of this run) in place of ours. False if there's no randomness.
+static bool guest_begin(NetClient* client)
 {
-    if (client->state != NetClientState::idle)
-    {
-        return false;
-    }
     net_client_forget_secrets(client);
     client->pair = false;
     if (!client->has_guest_identity)
@@ -54,10 +54,20 @@ bool net_client_join_guest(NetClient* client, const NetGuestLink* link, const Ne
     client->home_identity = client->session.identity;
     client->session.identity = client->guest_identity;
     client->guest = true;
-    client->guest_link = *link;
+    client->guest_asking = false;
     client->guest_bye = NetGuestBye::none;
     client->guest_level = NetGuestLevel::watch;
     netplay_forget(client);
+    return true;
+}
+
+bool net_client_join_guest(NetClient* client, const NetGuestLink* link, const NetAddress* servers, uint32_t count)
+{
+    if (client->state != NetClientState::idle || !guest_begin(client))
+    {
+        return false;
+    }
+    client->guest_link = *link;
     std::memset(client->meet_key, 0, NET_KEY_SIZE);
     client->meet_pairing = false;
     client->expect_key = false;
@@ -69,11 +79,46 @@ bool net_client_join_guest(NetClient* client, const NetGuestLink* link, const Ne
     return true;
 }
 
+bool net_client_ask_room(NetClient* client, NetAddress address, const uint8_t* key_id)
+{
+    if (client->state != NetClientState::idle || !guest_begin(client))
+    {
+        return false;
+    }
+    // No link: nothing to prove, and nothing to check the host's MACs with.
+    net_guest_link_wipe(&client->guest_link);
+    client->guest_asking = true;
+    std::memcpy(client->ask_key_id, key_id, sizeof(client->ask_key_id));
+    std::memset(client->meet_key, 0, NET_KEY_SIZE);
+    client->meet_pairing = false;
+    if (!net_session_connect(&client->session, address, &client->peer))
+    {
+        net_client_guest_done(client);
+        return false;
+    }
+    if (client->timeout_ms != 0 || client->timeout_ping_ms != 0)
+    {
+        net_session_set_timeout(&client->session, client->peer, client->timeout_ping_ms, client->timeout_ms);
+    }
+    client->direct_address = address;
+    client->reach_beacon.clear();
+    client->state = NetClientState::connecting;
+    client->via_beacon = false;
+    client->expect_key = false;
+    return true;
+}
+
 // --- the host's guest messages, our hello -----------------------------------
 
 // Whether `mac` is the host's proof for this connection.
 static bool guest_host_mac_ok(const NetClient* client, const uint8_t* mac)
 {
+    if (client->guest_asking)
+    {
+        // A LAN ask has no token: the host's key was checked against the
+        // room's key id instead, when the connection was secured.
+        return true;
+    }
     uint8_t expected[NET_GUEST_MAC_SIZE];
     net_guest_mac(&client->guest_link, true, client->handshake_hash, expected);
     return crypto_verify32(mac, expected) == 0;
@@ -92,6 +137,8 @@ static NetClientRefusal bye_refusal(NetGuestBye bye)
         return NetClientRefusal::guest_netplay_core;
     case NetGuestBye::netplay_build:
         return NetClientRefusal::guest_netplay_build;
+    case NetGuestBye::ask_refused:
+        return NetClientRefusal::guest_refused;
     case NetGuestBye::none:
     case NetGuestBye::ended:
         break;
@@ -206,6 +253,14 @@ void net_client_on_guest_control(NetClient* client, const uint8_t* data, size_t 
 // connection, before anything else.
 void net_client_send_guest_hello(NetClient* client)
 {
+    if (client->guest_asking)
+    {
+        // A LAN ask says which app we are in itself, with our name.
+        uint8_t ask[NET_GUEST_NETPLAY_MAX_ASK];
+        net_session_send(&client->session, client->peer, NetChannel::control, ask,
+                         net_guest_write_netplay_ask(ask, sizeof(ask), client->info.kind, client->name.c_str()));
+        return;
+    }
     uint8_t mac[NET_GUEST_MAC_SIZE];
     net_guest_mac(&client->guest_link, false, client->handshake_hash, mac);
     uint8_t hello[NET_GUEST_MAX_MESSAGE];
