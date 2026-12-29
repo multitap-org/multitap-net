@@ -29,6 +29,15 @@ bool net_address_is_ipv4(NetAddress address);
 // Same ip, port and scope.
 bool net_address_equal(NetAddress a, NetAddress b);
 
+// The broadcast address of each IPv4 network this device is on now (Ethernet,
+// Wi-Fi, a virtual machine's), with `port`: at most `capacity`, how many. None
+// where the system can't list them (Android before 7, the browser).
+constexpr uint32_t NET_ADDRESS_MAX_BROADCASTS = 8;
+uint32_t net_address_broadcasts(uint16_t port, NetAddress* out, uint32_t capacity);
+// The broadcast address of the network `ip` is on, by its mask (4 bytes each,
+// network byte order). False for one without any (/31 and /32).
+bool net_address_ipv4_broadcast(const uint8_t* ip, const uint8_t* mask, NetAddress* out);
+
 // A server name as people write it: "beacon.example.org", "beacon.example.org:55430",
 // "203.0.113.5", "[2001:db8::5]:55430". Resolves it (blocks: DNS) to at most one
 // IPv4 and one IPv6 address (`out` holds 2), `default_port` when none is given.

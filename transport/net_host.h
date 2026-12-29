@@ -268,8 +268,8 @@ bool net_host_poll(NetHost* host, NetEvent* event);
 // their packets come through libdatachannel's threads.
 void net_host_wait(NetHost* host, uint32_t milliseconds);
 
-// Client: ask every listener on the LAN (IPv4 broadcast to 255.255.255.255:`port`),
-// or one address. Replies come back as `discovered` events.
+// Client: ask every listener on the LAN (IPv4 broadcast, to 255.255.255.255:`port`
+// and on each of this device's networks), or one address. Replies come back as `discovered` events.
 bool net_host_discover(NetHost* host, uint16_t port);
 // To the discovery port every listener answers on (NET_DISCOVERY_PORT), and
 // to NET_PICCOLINO_PORT for piccolino; one request (the same nonce).

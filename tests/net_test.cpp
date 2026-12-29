@@ -1128,6 +1128,36 @@ static bool wait_reply(NetHost* client, NetHost* a, NetHost* b, NetDiscoveryRepl
     return false;
 }
 
+// The networks a question to the LAN goes to.
+static void test_broadcasts()
+{
+    const uint8_t ip[4] = { 192, 168, 70, 110 };
+    const uint8_t mask_24[4] = { 255, 255, 255, 0 };
+    const uint8_t mask_22[4] = { 255, 255, 252, 0 };
+    const uint8_t mask_32[4] = { 255, 255, 255, 255 };
+    NetAddress broadcast;
+    char text[64];
+    check(net_address_ipv4_broadcast(ip, mask_24, &broadcast), "broadcasts: a /24 has one");
+    net_address_to_text(broadcast, text, sizeof(text));
+    check(std::strcmp(text, "192.168.70.255:0") == 0, "broadcasts: the /24's");
+    check(net_address_ipv4_broadcast(ip, mask_22, &broadcast), "broadcasts: a /22 has one");
+    net_address_to_text(broadcast, text, sizeof(text));
+    check(std::strcmp(text, "192.168.71.255:0") == 0, "broadcasts: the /22's");
+    check(!net_address_ipv4_broadcast(ip, mask_32, &broadcast), "broadcasts: one address alone has none");
+
+    NetAddress networks[NET_ADDRESS_MAX_BROADCASTS];
+    uint32_t count = net_address_broadcasts(NET_DISCOVERY_PORT, networks, NET_ADDRESS_MAX_BROADCASTS);
+    check(count <= NET_ADDRESS_MAX_BROADCASTS, "broadcasts: no more than fit");
+    for (uint32_t i = 0; i < count; i++)
+    {
+        net_address_to_text(networks[i], text, sizeof(text));
+        std::printf("broadcasts: this device's network %s\n", text);
+        check(net_address_is_ipv4(networks[i]) && networks[i].port == NET_DISCOVERY_PORT && networks[i].ip[12] != 127,
+              "broadcasts: IPv4, the port asked for, not the loopback");
+    }
+    check(net_address_broadcasts(NET_DISCOVERY_PORT, networks, 0) == 0, "broadcasts: none without room");
+}
+
 static void test_discovery_port()
 {
     static_assert(NET_DISCOVERY_PORT < 32768 && NET_DEFAULT_PORT < 32768,
@@ -1336,6 +1366,7 @@ int main()
         return 1;
     }
     test_loopback();
+    test_broadcasts();
     test_discovery_port();
     test_room_answers();
     test_ipv6();

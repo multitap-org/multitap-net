@@ -12,6 +12,16 @@
 #include "host_log.h"
 #include "net_host_internal.h"
 
+// Which systems list their interfaces, and how (net_address_broadcasts).
+#if defined(_WIN32)
+#include <winsock2.h>
+#include <ws2tcpip.h>   // INTERFACE_INFO, SIO_GET_INTERFACE_LIST
+#elif !defined(_WIN32) && !defined(__EMSCRIPTEN__) && (!defined(__ANDROID__) || __ANDROID_API__ >= 24)
+#define NET_HAVE_GETIFADDRS 1
+#include <ifaddrs.h>
+#include <net/if.h>
+#endif
+
 // --- ENet's addresses -------------------------------------------------------
 
 static_assert(sizeof(in6_addr) == sizeof(NetAddress::ip), "NetAddress holds an IPv6 address");
@@ -214,5 +224,103 @@ uint32_t net_address_resolve(const char* text, uint16_t default_port, NetAddress
         out[count++] = address;
     }
     freeaddrinfo(list);
+    return count;
+}
+
+// --- this device's networks -------------------------------------------------
+
+bool net_address_ipv4_broadcast(const uint8_t* ip, const uint8_t* mask, NetAddress* out)
+{
+    if (mask[3] >= 0xFE)
+    {
+        return false;   // /31 and /32: no broadcast
+    }
+    *out = NetAddress{};
+    out->ip[10] = 0xFF;   // IPv4-mapped
+    out->ip[11] = 0xFF;
+    for (uint32_t i = 0; i < 4; i++)
+    {
+        out->ip[12 + i] = static_cast<uint8_t>(ip[i] | static_cast<uint8_t>(~mask[i]));
+    }
+    return true;
+}
+
+#if defined(_WIN32) || defined(NET_HAVE_GETIFADDRS)
+// One interface's network into `out`, unless it's there already (two
+// interfaces on one network). The new count.
+static uint32_t broadcast_add(const sockaddr_in* address, const sockaddr_in* netmask, uint16_t port, NetAddress* out,
+                              uint32_t count, uint32_t capacity)
+{
+    uint8_t ip[4];
+    uint8_t mask[4];
+    std::memcpy(ip, &address->sin_addr, sizeof(ip));
+    std::memcpy(mask, &netmask->sin_addr, sizeof(mask));
+    NetAddress broadcast;
+    if (count == capacity || !net_address_ipv4_broadcast(ip, mask, &broadcast))
+    {
+        return count;
+    }
+    broadcast.port = port;
+    for (uint32_t i = 0; i < count; i++)
+    {
+        if (net_address_equal(out[i], broadcast))
+        {
+            return count;
+        }
+    }
+    out[count] = broadcast;
+    return count + 1;
+}
+#endif
+
+uint32_t net_address_broadcasts(uint16_t port, NetAddress* out, uint32_t capacity)
+{
+    uint32_t count = 0;
+#if defined(_WIN32)
+    SOCKET any = socket(AF_INET, SOCK_DGRAM, 0);
+    if (any == INVALID_SOCKET)
+    {
+        return 0;
+    }
+    INTERFACE_INFO found[32];
+    DWORD size = 0;
+    if (WSAIoctl(any, SIO_GET_INTERFACE_LIST, nullptr, 0, found, sizeof(found), &size, nullptr, nullptr) == 0)
+    {
+        for (size_t i = 0; i < size / sizeof(found[0]); i++)
+        {
+            // (Its iiBroadcastAddress is always 255.255.255.255.)
+            if ((found[i].iiFlags & IFF_UP) != 0 && (found[i].iiFlags & IFF_BROADCAST) != 0 &&
+                (found[i].iiFlags & IFF_LOOPBACK) == 0 && found[i].iiAddress.Address.sa_family == AF_INET)
+            {
+                count = broadcast_add(&found[i].iiAddress.AddressIn, &found[i].iiNetmask.AddressIn, port, out, count, capacity);
+            }
+        }
+    }
+    closesocket(any);
+#elif defined(NET_HAVE_GETIFADDRS)
+    ifaddrs* found = nullptr;
+    if (getifaddrs(&found) != 0)
+    {
+        return 0;
+    }
+    for (const ifaddrs* entry = found; entry != nullptr; entry = entry->ifa_next)
+    {
+        if (entry->ifa_addr != nullptr && entry->ifa_netmask != nullptr && entry->ifa_addr->sa_family == AF_INET &&
+            (entry->ifa_flags & IFF_UP) != 0 && (entry->ifa_flags & IFF_BROADCAST) != 0 &&
+            (entry->ifa_flags & IFF_LOOPBACK) == 0)
+        {
+            sockaddr_in address;
+            sockaddr_in netmask;
+            std::memcpy(&address, entry->ifa_addr, sizeof(address));
+            std::memcpy(&netmask, entry->ifa_netmask, sizeof(netmask));
+            count = broadcast_add(&address, &netmask, port, out, count, capacity);
+        }
+    }
+    freeifaddrs(found);
+#else
+    (void)port;
+    (void)out;
+    (void)capacity;
+#endif
     return count;
 }

@@ -823,8 +823,52 @@ void net_host_wait(NetHost* host, uint32_t milliseconds)
 
 // --- discovery requests -----------------------------------------------------
 
+// Where a question to the whole LAN goes. 255.255.255.255 leaves by one
+// interface, the system's choice: it can be a virtual adapter's or a VPN's,
+// and then nobody on the LAN hears it (Andrés's Windows, 2026-12-29). So it goes to
+// each network's own broadcast address too; a device that hears both answers
+// twice, which the lists take as one.
+struct LanTargets
+{
+    ENetAddress to[1 + NET_ADDRESS_MAX_BROADCASTS];
+    uint32_t    count = 0;
+};
+
+static void lan_targets(uint16_t port, LanTargets* targets)
+{
+    // 255.255.255.255 as ::ffff:255.255.255.255: the dual-stack socket sends
+    // it as an IPv4 broadcast (ENet's own mapping turns 255.255.255.255 into
+    // all-ones IPv6, which isn't one).
+    NetAddress everyone;
+    for (uint32_t i = 10; i < 16; i++)
+    {
+        everyone.ip[i] = 0xFF;
+    }
+    everyone.port = port;
+    targets->to[0] = net_address_to_enet(everyone);
+    targets->count = 1;
+    NetAddress networks[NET_ADDRESS_MAX_BROADCASTS];
+    uint32_t count = net_address_broadcasts(port, networks, NET_ADDRESS_MAX_BROADCASTS);
+    for (uint32_t i = 0; i < count; i++)
+    {
+        targets->to[targets->count] = net_address_to_enet(networks[i]);
+        targets->count++;
+    }
+}
+
+// True if it left for one of them at least.
+static bool send_to_each(NetHost* host, const ENetAddress* to, uint32_t count, uint8_t* packet, size_t size)
+{
+    bool sent = false;
+    for (uint32_t i = 0; i < count; i++)
+    {
+        sent = send_raw(host->enet, &to[i], packet, size) || sent;
+    }
+    return sent;
+}
+
 // `fresh`: a new request (a new nonce; replies to an older one are stale).
-static bool discover_to(NetHost* host, const ENetAddress* to, bool fresh)
+static bool discover_to(NetHost* host, const ENetAddress* to, uint32_t count, bool fresh)
 {
     if (host->enet == nullptr)
     {
@@ -837,7 +881,7 @@ static bool discover_to(NetHost* host, const ENetAddress* to, bool fresh)
     }
     uint8_t packet[NET_DISCOVERY_REQUEST_SIZE];
     size_t size = net_discovery_write_request(packet, sizeof(packet), host->discovery_nonce);
-    if (!send_raw(host->enet, to, packet, size))
+    if (!send_to_each(host, to, count, packet, size))
     {
         host_log(LogLevel::warning, "Network: discovery request could not be sent");
         return false;
@@ -845,26 +889,14 @@ static bool discover_to(NetHost* host, const ENetAddress* to, bool fresh)
     return true;
 }
 
-static ENetAddress broadcast_to(uint16_t port)
-{
-    // 255.255.255.255 as ::ffff:255.255.255.255: the dual-stack socket sends
-    // it as an IPv4 broadcast (ENet's own mapping turns 255.255.255.255 into
-    // all-ones IPv6, which isn't one).
-    NetAddress broadcast;
-    for (uint32_t i = 10; i < 16; i++)
-    {
-        broadcast.ip[i] = 0xFF;
-    }
-    broadcast.port = port;
-    return net_address_to_enet(broadcast);
-}
-
 bool net_host_discover_devices(NetHost* host)
 {
-    ENetAddress first = broadcast_to(NET_DISCOVERY_PORT);
-    ENetAddress second = broadcast_to(NET_PICCOLINO_PORT);
-    bool sent = discover_to(host, &first, true);
-    return discover_to(host, &second, false) || sent;
+    LanTargets first;
+    LanTargets second;
+    lan_targets(NET_DISCOVERY_PORT, &first);
+    lan_targets(NET_PICCOLINO_PORT, &second);
+    bool sent = discover_to(host, first.to, first.count, true);
+    return discover_to(host, second.to, second.count, false) || sent;
 }
 
 void net_host_set_discovery_info(NetHost* host, uint8_t kind, uint32_t offers, bool signed_build)
@@ -882,14 +914,15 @@ void net_host_set_discovery_key(NetHost* host, const uint8_t* public_key)
 
 bool net_host_discover(NetHost* host, uint16_t port)
 {
-    ENetAddress to = broadcast_to(port);
-    return discover_to(host, &to, true);
+    LanTargets lan;
+    lan_targets(port, &lan);
+    return discover_to(host, lan.to, lan.count, true);
 }
 
 bool net_host_discover_at(NetHost* host, NetAddress address)
 {
     ENetAddress to = net_address_to_enet(address);
-    return discover_to(host, &to, true);
+    return discover_to(host, &to, 1, true);
 }
 
 void net_host_set_room(NetHost* host, const NetDiscoveryRoom* room)
@@ -899,7 +932,7 @@ void net_host_set_room(NetHost* host, const NetDiscoveryRoom* room)
 }
 
 // `fresh`: as in discover_to.
-static bool discover_rooms_to(NetHost* host, const ENetAddress* to, bool fresh)
+static bool discover_rooms_to(NetHost* host, const ENetAddress* to, uint32_t count, bool fresh)
 {
     if (host->enet == nullptr)
     {
@@ -913,7 +946,7 @@ static bool discover_rooms_to(NetHost* host, const ENetAddress* to, bool fresh)
     }
     uint8_t packet[NET_DISCOVERY_ROOMS_REQUEST_SIZE];
     size_t size = net_discovery_write_rooms_request(packet, sizeof(packet), host->rooms_nonce);
-    if (!send_raw(host->enet, to, packet, size))
+    if (!send_to_each(host, to, count, packet, size))
     {
         host_log(LogLevel::warning, "Network: rooms request could not be sent");
         return false;
@@ -923,20 +956,21 @@ static bool discover_rooms_to(NetHost* host, const ENetAddress* to, bool fresh)
 
 bool net_host_discover_rooms(NetHost* host)
 {
-    ENetAddress to = broadcast_to(NET_DISCOVERY_PORT);
-    return discover_rooms_to(host, &to, true);
+    LanTargets lan;
+    lan_targets(NET_DISCOVERY_PORT, &lan);
+    return discover_rooms_to(host, lan.to, lan.count, true);
 }
 
 bool net_host_discover_rooms_at(NetHost* host, NetAddress address)
 {
     ENetAddress to = net_address_to_enet(address);
-    return discover_rooms_to(host, &to, true);
+    return discover_rooms_to(host, &to, 1, true);
 }
 
 bool net_host_discover_rooms_also(NetHost* host, NetAddress address)
 {
     ENetAddress to = net_address_to_enet(address);
-    return discover_rooms_to(host, &to, false);
+    return discover_rooms_to(host, &to, 1, false);
 }
 
 bool net_host_send_datagram(NetHost* host, NetAddress to, const uint8_t* data, size_t size)
