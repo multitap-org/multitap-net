@@ -20,6 +20,7 @@
 #include "net_access.h"
 #include "net_beacon.h"
 #include "net_client.h"
+#include "net_guest.h"
 #include "net_client_internal.h"   // net_client_on_presence, fed by hand
 #include "test_check.h"
 
@@ -462,6 +463,28 @@ static void test_never_ourselves(const std::string& dir)
     beacon_server_destroy(&world.server);
 }
 
+// Andrés, 2026-12-29: a guest that left a room while it met (CANCEL, never
+// refused) and opened a link again got "couldn't be joined" each time: the
+// client kept its old state. Stopped and created again, it joins.
+static void test_join_again_after_stop()
+{
+    NetKeypair key;
+    net_keypair_generate(&key);
+    NetDeviceInfo info = test_device("GUEST", false);
+    NetGuestLink link;
+    net_guest_link_make(&link);
+    NetClient* client = new NetClient();
+    check(net_client_create(client, &key, &info, ""), "guest client created");
+    check(net_client_join_guest_named(client, "127.0.0.1", &link), "the first join starts");
+    check(client->state != NetClientState::idle, "it is meeting");
+    net_client_destroy(client);
+    check(client->state == NetClientState::idle, "stopped, it is back at idle");
+    check(net_client_create(client, &key, &info, ""), "guest client created again");
+    check(net_client_join_guest_named(client, "127.0.0.1", &link), "a second join starts");
+    net_client_destroy(client);
+    delete client;
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2)
@@ -477,6 +500,7 @@ int main(int argc, char** argv)
     }
     test_peer_reflexive();
     test_meeting_ids();
+    test_join_again_after_stop();
     test_end_to_end(argv[1]);
     test_never_ourselves(argv[1]);
     net_shutdown();

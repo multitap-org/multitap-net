@@ -111,7 +111,14 @@ void net_client_destroy(NetClient* client)
     net_keypair_wipe(&client->guest_identity);
     net_client_forget_secrets(client);
     net_signal_stop(&client->signal);
+    net_beacon_client_stop(&client->beacon);
     net_session_destroy(&client->session);
+    // Back at the start: a client stopped halfway (a guest that left while it
+    // met or waited, never refused) can join again after net_client_create.
+    client->peer = NET_NO_PEER;
+    client->via_beacon = false;
+    client->via_signal = false;
+    client->state = NetClientState::idle;
 }
 
 // --- refusals ---------------------------------------------------------------
