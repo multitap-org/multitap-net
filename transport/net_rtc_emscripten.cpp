@@ -58,7 +58,12 @@ constexpr uint32_t SOCKET_RING_SIZE = 64u * 1024;         // signaling messages 
 // (light links in the browser, 2026-12-17), each with its signaling socket.
 // A ring is allocated the first time an instance is used.
 constexpr uint32_t MAX_INSTANCES = 8;
-constexpr uint32_t MAX_SOCKETS = 12;
+constexpr uint32_t MAX_SOCKETS = 13;     // (one of them the pings a list of rooms sends)
+// The instances after those are for pings (net_rtc_create_ping): answering
+// them, sending them, and one still closing. Their rings are small, so they
+// aren't mixed with the others.
+constexpr uint32_t MAX_PING_INSTANCES = 3;
+constexpr uint32_t PING_RING_SIZE = 64u * 1024;
 // Peers x channels: net_webrtc.js's CHANNELS is NET_CHANNEL_COUNT too (keep
 // them in step), and indexes the buffered / queued words the same way.
 constexpr uint32_t SLOTS = NET_RTC_MAX_PEERS * NET_CHANNEL_COUNT;
@@ -68,7 +73,7 @@ static_assert(NET_RTC_MAX_PEERS <= 255, "a peer index is one byte in a record");
 // Commands (C++ -> JS).
 enum class Command : uint8_t
 {
-    instance_open = 1,   // payload: u32 ring, u32 buffered, u32 queued, the STUN URL
+    instance_open = 1,   // channel: 1 = for pings (one channel per peer); payload: u32 ring, u32 buffered, u32 queued, the STUN URL
     instance_close = 2,
     peer_open = 3,       // channel: 1 = offers, 0 = answers
     peer_signal = 4,     // payload: a blob
@@ -300,7 +305,7 @@ struct NetRtc
 };
 
 static std::mutex g_slots_lock;   // g_instances below and g_sockets (signaling socket section): create / destroy / open / close
-static NetRtc g_instances[MAX_INSTANCES];
+static NetRtc g_instances[MAX_INSTANCES + MAX_PING_INSTANCES];
 
 bool net_rtc_only()
 {
@@ -329,11 +334,13 @@ static bool try_reclaim(Ring* ring, SlotState* state)
     return false;
 }
 
-NetRtc* net_rtc_create(const char* stun)
+static NetRtc* create(const char* stun, bool ping)
 {
     std::lock_guard<std::mutex> guard(g_slots_lock);
     NetRtc* rtc = nullptr;
-    for (uint32_t i = 0; i < MAX_INSTANCES && rtc == nullptr; i++)
+    uint32_t first = ping ? MAX_INSTANCES : 0;
+    uint32_t end = ping ? MAX_INSTANCES + MAX_PING_INSTANCES : MAX_INSTANCES;
+    for (uint32_t i = first; i < end && rtc == nullptr; i++)
     {
         NetRtc* candidate = &g_instances[i];
         if (candidate->state == SlotState::closing && !candidate->close_sent)
@@ -349,12 +356,12 @@ NetRtc* net_rtc_create(const char* stun)
     }
     if (rtc == nullptr)
     {
-        host_log(LogLevel::warning, "Network: no free WebRTC instance (%u in use)", MAX_INSTANCES);
+        host_log(LogLevel::warning, "Network: no free WebRTC instance (%u in use)", end - first);
         return nullptr;
     }
     if (rtc->ring == nullptr)
     {
-        rtc->ring = ring_allocate(PEER_RING_SIZE);
+        rtc->ring = ring_allocate(ping ? PING_RING_SIZE : PEER_RING_SIZE);
     }
     rtc->release = 0;
     rtc->close_sent = false;
@@ -372,13 +379,23 @@ NetRtc* net_rtc_create(const char* stun)
     put_u32(head + 4, address_of(rtc->buffered));
     put_u32(head + 8, address_of(rtc->queued));
     size_t stun_size = stun != nullptr ? std::strlen(stun) : 0;
-    if (!send_command(Command::instance_open, 0, rtc->id, 0, head, sizeof(head),
+    if (!send_command(Command::instance_open, ping ? 1 : 0, rtc->id, 0, head, sizeof(head),
                       reinterpret_cast<const uint8_t*>(stun), stun_size))
     {
         return nullptr;
     }
     rtc->state = SlotState::open;
     return rtc;
+}
+
+NetRtc* net_rtc_create(const char* stun)
+{
+    return create(stun, false);
+}
+
+NetRtc* net_rtc_create_ping(const char* stun)
+{
+    return create(stun, true);
 }
 
 void net_rtc_destroy(NetRtc* rtc)

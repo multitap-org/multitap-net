@@ -69,6 +69,11 @@ bool net_rtc_only();
 
 // `stun` = "stun:host:port" or nullptr (host candidates only: same LAN).
 NetRtc* net_rtc_create(const char* stun);
+// The same for pings (net_ping.h): its peers have one channel, NetChannel::input
+// (unordered, no retransmits), and nothing else can be sent to them. An instance
+// of its own, so that strangers' pings share no peer, queue or ring with a
+// session's peers.
+NetRtc* net_rtc_create_ping(const char* stun);
 void net_rtc_destroy(NetRtc* rtc);
 
 // Starts a connection as the side that offers (the client): the offer comes

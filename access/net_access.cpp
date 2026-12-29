@@ -145,6 +145,7 @@ bool net_access_set_signal(NetAccess* access, const char* url, const char* stun)
         return false;   // no WebRTC in this build
     }
     net_signal_host_start(&access->signal, url);
+    net_signal_host_answer_pings(&access->signal, stun);
     access->beacon.ids.clear();   // computed again: the rooms come with them
     net_access_beacon_refresh_ids(access);
     return true;

@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "beacon_wire.h"
+#include "net_ping.h"
 #include "net_rtc.h"
 #include "net_session.h"
 
@@ -139,6 +140,7 @@ struct NetSignal
     bool          failed_once = false; // the last socket closed without ever opening
     std::vector<NetSignalRoom> rooms;
     NetSignalPublic listing;           // the host's public room (the room marked `listed`)
+    NetPingHost   pings;               // the pings it answers there (net_signal_host_answer_pings)
     NetSignalFailure failure = NetSignalFailure::none;
     uint8_t       out[BEACON_SIGNALING_MAX_SIZE] = {};
     uint8_t       plain[BEACON_SIGNALING_MAX_BLOB] = {};
@@ -167,6 +169,9 @@ void net_signal_host_set_public_room(NetSignal* signal, const BeaconId* room, co
 // What the public room shows now: published at the next update when it
 // changed (NET_SIGNAL_PUBLISH_GAP_SECONDS apart), nothing when it's the same.
 void net_signal_host_set_public_info(NetSignal* signal, const uint8_t* info);
+// Answers the pings of the public room's visitors, whenever there is one
+// (`stun`: as net_session_enable_rtc's). Without this call they get no answer.
+void net_signal_host_answer_pings(NetSignal* signal, const char* stun);
 // The client: meets the host whose key is `host_key`. False if the keys
 // can't be used or there's no WebRTC in this build.
 bool net_signal_client_start(NetSignal* signal, const char* url, const NetKeypair* own, const uint8_t* host_key,

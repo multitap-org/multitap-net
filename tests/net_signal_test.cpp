@@ -29,6 +29,7 @@
 #include "net_paired_links.h"
 #include "net_public_list.h"
 #include "net_session.h"
+#include "net_ping.h"
 #include "net_signal.h"
 #include "test_check.h"
 
@@ -441,6 +442,57 @@ static void guest_leave(PublicWorld* world)
     }
 }
 
+// A visitor measures the public room while a guest plays in it, and a room
+// that isn't there.
+static void public_ping_checks(PublicWorld* world, const char* url, const BeaconId* room)
+{
+    BeaconId rooms[3] = {*room, {}, *room};
+    rooms[1].bytes[0] = 7;
+    NetPings* pings = net_pings_create(url, nullptr);
+    uint32_t milliseconds = 0;
+    check(net_pings_result(pings, room, &milliseconds) == NetPingResult::unknown, "ping: nothing asked yet");
+    net_pings_set_rooms(pings, rooms, 3);
+    check(pings->count == 2, "ping: a room given twice is one");
+    uint32_t guests = net_access_guest_count(world->host);
+    for (int i = 0; i < 2000 && (net_pings_result(pings, &rooms[0], &milliseconds) == NetPingResult::measuring ||
+                                 net_pings_result(pings, &rooms[1], &milliseconds) == NetPingResult::measuring);
+         i++)
+    {
+        net_pings_poll(pings, net_seconds());
+        public_pump(world);
+    }
+    check(net_pings_result(pings, &rooms[0], &milliseconds) == NetPingResult::measured && milliseconds >= 1 &&
+              milliseconds < 1000,
+          "ping: the public room is measured");
+    check(net_pings_result(pings, &rooms[1], &milliseconds) == NetPingResult::no_answer, "ping: a closed room has no answer");
+    check(world->asked == 0 && net_access_guest_count(world->host) == guests && world->ready && !world->refused,
+          "ping: nobody is asked, no seat is taken, the guest plays on");
+    for (int i = 0; i < 200 && pings->socket != nullptr; i++)
+    {
+        net_pings_poll(pings, net_seconds());
+        public_pump(world);
+    }
+    check(pings->socket == nullptr, "ping: all measured, the socket closes");
+    net_pings_set_rooms(pings, &rooms[0], 1);
+    check(net_pings_result(pings, &rooms[0], &milliseconds) == NetPingResult::measured &&
+              net_pings_result(pings, &rooms[1], &milliseconds) == NetPingResult::unknown,
+          "ping: a refreshed list keeps the result of a room that stays");
+    net_pings_destroy(pings);
+
+    // No beacon there: an answer all the same.
+    pings = net_pings_create("ws://127.0.0.1:9/signal", nullptr);
+    net_pings_set_rooms(pings, room, 1);
+    double now = 1.0;
+    for (int i = 0; i < 400 && net_pings_result(pings, room, &milliseconds) == NetPingResult::measuring; i++)
+    {
+        now += 0.1;
+        net_pings_poll(pings, now);
+        public_pump(world);
+    }
+    check(net_pings_result(pings, room, &milliseconds) == NetPingResult::no_answer, "ping: no beacon, no answer");
+    net_pings_destroy(pings);
+}
+
 static void public_room_checks(const std::string& dir, const char* url, uint16_t udp_port, uint16_t http_port)
 {
     std::string nobody = dir + "/public_devices.cfg";
@@ -495,6 +547,7 @@ static void public_room_checks(const std::string& dir, const char* url, uint16_t
     check(net_client_join_guest(world.guest, &link, nullptr, 0), "public: a friend joins by the private link");
     public_join_pump(&world, 15000);
     check(world.ready && world.asked == 0, "public: nobody is asked about the link's guest");
+    public_ping_checks(&world, url, &room.meeting);
     guest_leave(&world);
 
     // Refused by the host's user.

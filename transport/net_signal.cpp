@@ -283,6 +283,7 @@ static void listing_forget(NetSignal* signal)
 {
     crypto_wipe(signal->listing.owner_key, sizeof(signal->listing.owner_key));
     signal->listing = {};
+    net_ping_host_clear(&signal->pings);   // pings are for that room only
 }
 
 void net_signal_host_set_public_room(NetSignal* signal, const BeaconId* room, const uint8_t* key,
@@ -303,6 +304,11 @@ void net_signal_host_set_public_room(NetSignal* signal, const BeaconId* room, co
         net_signal_host_set_public_info(signal, info);
     }
     set_guest_room(signal, true, room, key);
+}
+
+void net_signal_host_answer_pings(NetSignal* signal, const char* stun)
+{
+    net_ping_host_start(&signal->pings, stun);
 }
 
 void net_signal_host_set_public_info(NetSignal* signal, const uint8_t* info)
@@ -670,6 +676,12 @@ void net_signal_receive(NetSignal* signal, NetSession* session, const uint8_t* d
             on_guest_signal(signal, session, room, message.guest, message.blob, message.blob_size);
         }
         break;
+    case BeaconSignalingType::PING_SIGNAL:
+        if (!client && room->listed)
+        {
+            net_ping_host_signal(&signal->pings, message.ping, message.blob, message.blob_size);
+        }
+        break;
     case BeaconSignalingType::GUEST_LEFT:
         // The guest's socket to the beacon went: its peer, if it got through,
         // lives on (the connection is direct); its index can be taken again.
@@ -717,12 +729,35 @@ void net_signal_receive(NetSignal* signal, NetSession* session, const uint8_t* d
     case BeaconSignalingType::JOIN:
     case BeaconSignalingType::LEAVE:
     case BeaconSignalingType::PUBLISH:
-    case BeaconSignalingType::PING_SIGNAL:
         break;
     }
 }
 
 // --- update and status ------------------------------------------------------
+
+// Echoes the pings of the public room's visitors and sends them our side of
+// the connection. Not sealed: the room's token is on the list anyway.
+static void pings_step(NetSignal* signal, double now)
+{
+    uint32_t place = 0;
+    const uint8_t* blob = nullptr;
+    size_t size = 0;
+    while (net_ping_host_poll(&signal->pings, now, &place, &blob, &size))
+    {
+        const NetSignalRoom* room = listed_room(signal);
+        if (room == nullptr || !signal->open)
+        {
+            continue;
+        }
+        BeaconSignalingMessage message;
+        message.type = BeaconSignalingType::PING_SIGNAL;
+        message.room = room->room;
+        message.ping = static_cast<uint8_t>(place);
+        message.blob = blob;
+        message.blob_size = static_cast<uint32_t>(size);
+        send_message(signal, &message);
+    }
+}
 
 void net_signal_update(NetSignal* signal, NetSession* session, double now)
 {
@@ -730,6 +765,7 @@ void net_signal_update(NetSignal* signal, NetSession* session, double now)
     {
         return;
     }
+    pings_step(signal, now);
     // The host keeps a socket open, opening a new one after a failure.
     if (signal->socket == nullptr)
     {

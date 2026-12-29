@@ -19,6 +19,12 @@ NetRtc* net_rtc_create(const char* stun)
     return nullptr;
 }
 
+NetRtc* net_rtc_create_ping(const char* stun)
+{
+    (void)stun;
+    return nullptr;
+}
+
 void net_rtc_destroy(NetRtc* rtc)
 {
     (void)rtc;
