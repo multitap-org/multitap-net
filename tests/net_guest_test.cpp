@@ -58,6 +58,15 @@ static void test_links()
               std::string(url) == "https://beacon.get-piccolo.app/join/7hqelxhbgx2e3#abcdefghijklmnopqrstuvwxyz",
           "the link");
     check(net_guest_link_url(&link, "beacon.get-piccolo.app", url, 20) == 0 && url[0] == '\0', "a link that doesn't fit");
+    // A LINK room's link names its mode and core for the join page.
+    check(net_guest_link_url_link_room(&link, "beacon.get-piccolo.app", "lotusgba", url, sizeof(url)) > 0 &&
+              std::string(url) ==
+                  "https://beacon.get-piccolo.app/join/7hqelxhbgx2e3#abcdefghijklmnopqrstuvwxyz&m=link&c=lotusgba",
+          "a LINK room's link");
+    check(net_guest_link_url_link_room(&link, "beacon.get-piccolo.app", "LotusGBA", url, sizeof(url)) == 0 &&
+              net_guest_link_url_link_room(&link, "beacon.get-piccolo.app", "", url, sizeof(url)) == 0 &&
+              net_guest_link_url_link_room(&link, "beacon.get-piccolo.app", "a&b", url, sizeof(url)) == 0,
+          "a LINK room's link needs a plain core name");
 
     struct Case
     {
@@ -68,6 +77,7 @@ static void test_links()
         {"https://beacon.get-piccolo.app/join/7hqelxhbgx2e3#abcdefghijklmnopqrstuvwxyz", "beacon.get-piccolo.app"},
         {"https://beacon.get-piccolo.app/join/7hqelxhbgx2e3/#abcdefghijklmnopqrstuvwxyz", "beacon.get-piccolo.app"},
         {"https://my.beacon:8443/join/7hqelxhbgx2e3#abcdefghijklmnopqrstuvwxyz", "my.beacon:8443"},
+        {"https://beacon.get-piccolo.app/join/7hqelxhbgx2e3#abcdefghijklmnopqrstuvwxyz&m=link&c=lotusgba", "beacon.get-piccolo.app"},
         {"piccoletto://join/7hqelxhbgx2e3?t=abcdefghijklmnopqrstuvwxyz", ""},
         {"piccoletto://join/7hqelxhbgx2e3?t=abcdefghijklmnopqrstuvwxyz&b=my.beacon", "my.beacon"},
         {"piccolo://join/7hqelxhbgx2e3#abcdefghijklmnopqrstuvwxyz", ""},

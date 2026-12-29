@@ -112,6 +112,16 @@ void net_guest_link_wipe(NetGuestLink* link);
 // "https://<beacon>/join/<room>#<token>". Returns the length, 0 if it doesn't fit.
 size_t net_guest_link_url(const NetGuestLink* link, const char* beacon, char* out, size_t capacity);
 
+// A LINK room's link: the same, with "&m=link&c=<core>" after the token, so
+// the beacon's join page offers piccolo (and piccolo in the browser with that
+// core) instead of piccoletto. Like the token, it never reaches a server.
+// `core`: the core's file name without "_libretro" and its extension
+// ("lotusgba"), 1 to NET_GUEST_MAX_CORE_ID of a-z, 0-9, '_' and '-'. Returns
+// the length, 0 if it doesn't fit or `core` isn't one.
+constexpr size_t NET_GUEST_MAX_CORE_ID = 32;
+size_t net_guest_link_url_link_room(const NetGuestLink* link, const char* beacon, const char* core, char* out,
+                                    size_t capacity);
+
 // Any form of the link (above), in either case (typed from piccolo's
 // capitals: read in lowercase). `beacon` gets the beacon's host name when the
 // link names one ("" when it doesn't: the default). False unless the room

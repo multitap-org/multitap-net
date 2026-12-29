@@ -107,6 +107,30 @@ size_t net_guest_link_url(const NetGuestLink* link, const char* beacon, char* ou
     return static_cast<size_t>(written);
 }
 
+size_t net_guest_link_url_link_room(const NetGuestLink* link, const char* beacon, const char* core, char* out,
+                                    size_t capacity)
+{
+    size_t length = std::strlen(core);
+    bool valid = length >= 1 && length <= NET_GUEST_MAX_CORE_ID;
+    for (size_t i = 0; valid && i < length; i++)
+    {
+        char c = core[i];
+        valid = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+    }
+    int written = valid ? std::snprintf(out, capacity, "https://%s/join/%s#%s&m=link&c=%s", beacon, link->room,
+                                        link->token, core)
+                        : 0;
+    if (written <= 0 || static_cast<size_t>(written) >= capacity)
+    {
+        if (capacity > 0)
+        {
+            out[0] = '\0';
+        }
+        return 0;
+    }
+    return static_cast<size_t>(written);
+}
+
 // A beacon host name as links carry it: letters, digits, '-', '.', ':' and
 // IPv6 brackets.
 static bool valid_beacon(const char* text, size_t size)
@@ -238,7 +262,8 @@ bool net_guest_link_parse(const char* typed, NetGuestLink* link, char* beacon, s
         }
         const char* room_text = path + 6;
         char joined[NET_GUEST_ROOM_SIZE + 1 + NET_GUEST_TOKEN_SIZE + 1] = {};
-        // "<room>#<token>", or "<room>/#<token>".
+        // "<room>#<token>", or "<room>/#<token>"; a LINK room's has
+        // "&m=link&c=<core>" after the token (for the join page: not read here).
         if (std::strlen(room_text) > NET_GUEST_ROOM_SIZE && room_text[NET_GUEST_ROOM_SIZE] == '/')
         {
             std::memcpy(joined, room_text, NET_GUEST_ROOM_SIZE);
@@ -246,7 +271,7 @@ bool net_guest_link_parse(const char* typed, NetGuestLink* link, char* beacon, s
                           room_text + NET_GUEST_ROOM_SIZE + 1);
             room_text = joined;
         }
-        found = read_room_token(room_text, '#', room, token, &rest) && *rest == '\0';
+        found = read_room_token(room_text, '#', room, token, &rest);   // ends there or at '&'
         if (found)
         {
             std::memcpy(beacon, host, static_cast<size_t>(path - host));
