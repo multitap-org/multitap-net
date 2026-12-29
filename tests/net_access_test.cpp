@@ -25,6 +25,7 @@
 #include "net_client_internal.h"   // net_client_on_guest_control: a guest's events without a beacon
 #include "net_discovery_list.h"
 #include "net_room_list.h"
+#include "net_rollback.h"
 #include "net_share_link.h"
 #include "net_trust.h"
 #include "host_fs.h"
@@ -157,7 +158,7 @@ struct PairLoop
     bool host_got_stream_message = false;
     uint8_t host_last_key[NET_KEY_SIZE] = {};   // the key of the last pad packet's event
     uint32_t host_messages[NET_CHANNEL_COUNT] = {};   // message events that reached the frontend, per channel
-    bool host_got_pad_packet = false;   // an input-channel packet of 2 bytes {5, 'p'} reached the frontend
+    bool host_got_pad_packet = false;   // an input-channel packet of 2 bytes {1, 'p'} reached the frontend
     bool client_got_message = false;
     bool client_got_caps = false;
     bool client_closed = false;
@@ -249,7 +250,7 @@ static void pair_pump(PairLoop* loop)
             loop->host_messages[static_cast<size_t>(host_event.channel)]++;
         }
         if (host_event.type == NetAccessEventType::message && host_event.channel == NetChannel::input &&
-            host_event.size == 2 && host_event.data[0] == 5 && host_event.data[1] == 'p')
+            host_event.size == 2 && host_event.data[0] == 1 && host_event.data[1] == 'p')
         {
             loop->host_got_pad_packet = true;
             std::memcpy(loop->host_last_key, host_event.key, NET_KEY_SIZE);
@@ -794,7 +795,7 @@ static void test_pairing(const char* folder)
     loop->client_got_caps = false;
     net_access_set_grants(&loop->host, 0, NET_CAP_SETTINGS | NET_CAP_STREAM);
     pump_while(loop, &loop->client_got_caps, true);
-    const uint8_t pad_packet[] = {5, 'p'};
+    const uint8_t pad_packet[] = {1, 'p'};
     loop->host_got_pad_packet = false;
     check(net_client_send(&loop->client, NetChannel::input, pad_packet, sizeof(pad_packet)), "pad packet sent");
     pump_for(loop, 200);
@@ -2163,6 +2164,7 @@ struct RawGuest
     uint8_t    handshake_hash[NET_HASH_SIZE] = {};
     std::vector<std::vector<uint8_t>> control;   // every control message, in order
     std::vector<std::vector<uint8_t>> link;      // every link frame
+    std::vector<std::vector<uint8_t>> fast;      // every one on input
 };
 
 struct NetplayLoop
@@ -2173,6 +2175,7 @@ struct NetplayLoop
     RawGuest* guests[12] = {};
     std::vector<NetAccessEvent> events;   // the host's (their data not kept)
     std::vector<std::vector<uint8_t>> host_link;   // link frames that reached the host
+    std::vector<std::vector<uint8_t>> host_fast;   // and the unreliable ones
 };
 
 static void netplay_pump(NetplayLoop* loop, int milliseconds)
@@ -2185,6 +2188,10 @@ static void netplay_pump(NetplayLoop* loop, int milliseconds)
             if (event.type == NetAccessEventType::message && event.channel == NetChannel::link)
             {
                 loop->host_link.push_back(std::vector<uint8_t>(event.data, event.data + event.size));
+            }
+            else if (event.type == NetAccessEventType::message && event.channel == NetChannel::input)
+            {
+                loop->host_fast.push_back(std::vector<uint8_t>(event.data, event.data + event.size));
             }
             event.data = nullptr;
             loop->events.push_back(event);
@@ -2214,6 +2221,10 @@ static void netplay_pump(NetplayLoop* loop, int milliseconds)
                     else if (session_event.channel == NetChannel::link)
                     {
                         guest->link.push_back(data);
+                    }
+                    else if (session_event.channel == NetChannel::input)
+                    {
+                        guest->fast.push_back(data);
                     }
                 }
                 else if (session_event.type == NetSessionEventType::closed)
@@ -2534,6 +2545,63 @@ static void test_netplay_host(const char* folder)
     check(!one->link.empty() && one->link.back().size() == frame_size, "netplay: seat 1 gets it on link");
     check(!net_access_send(&loop->host, peer1, NetChannel::link, frame, 3), "netplay: never less than a frame's header");
 
+    // The unreliable frames, both ways: the same seat, and only for a checked one.
+    uint8_t fast[32];
+    size_t fast_size = net_guest_write_netplay_fast(fast, sizeof(fast), 9, 0, reinterpret_cast<const uint8_t*>("pads"), 4);
+    raw_send(one, NetChannel::input, fast, fast_size);
+    netplay_pump(loop, 100);
+    check(loop->host_fast.size() == 1 &&
+              net_guest_read_netplay_fast(loop->host_fast.back().data(), loop->host_fast.back().size(), &frame_from,
+                                          &frame_to, &packet, &packet_size) &&
+              frame_from == 1 && frame_to == 0 && packet_size == 4 && std::memcmp(packet, "pads", 4) == 0,
+          "netplay: an unreliable frame reaches the host, its from rewritten");
+    check(net_access_send(&loop->host, peer1, NetChannel::input, fast, fast_size) &&
+              !net_access_send(&loop->host, peer2, NetChannel::input, fast, fast_size) &&
+              !net_access_send(&loop->host, peer1, NetChannel::input, fast, NET_GUEST_NETPLAY_FAST_HEADER - 1),
+          "netplay: the host sends one to a checked seat only");
+    netplay_pump(loop, 100);
+    check(one->fast.size() == 1 && one->fast.back().size() == fast_size, "netplay: seat 1 gets it on input");
+
+    // ROLLBACK's state, in chunks over link: whole, in order.
+    std::vector<uint8_t> state(300 * 1000 + 7);
+    for (size_t i = 0; i < state.size(); i++)
+    {
+        state[i] = static_cast<uint8_t>(i * 7 + i / 251);
+    }
+    NetRollbackStart round;
+    round.epoch = 4;
+    round.state_size = static_cast<uint32_t>(state.size());
+    round.packed_size = static_cast<uint32_t>(state.size());
+    NetRollbackReceive receive;
+    net_rollback_receive_begin(&receive, &round);
+    size_t link_before = one->link.size();
+    std::vector<uint8_t> chunk(NET_ROLLBACK_CHUNK + 64);
+    std::vector<uint8_t> chunk_frame(chunk.size() + NET_GUEST_NETPLAY_FRAME_HEADER);
+    for (size_t at = 0; at < state.size(); at += NET_ROLLBACK_CHUNK)
+    {
+        size_t count = state.size() - at < NET_ROLLBACK_CHUNK ? state.size() - at : NET_ROLLBACK_CHUNK;
+        size_t size = net_rollback_write_chunk(chunk.data(), chunk.size(), 4, static_cast<uint32_t>(at),
+                                               state.data() + at, count);
+        size = net_guest_write_netplay_frame(chunk_frame.data(), chunk_frame.size(), 0, 1, chunk.data(), size);
+        check(net_access_send(&loop->host, peer1, NetChannel::link, chunk_frame.data(), size), "rollback: a chunk goes out");
+    }
+    netplay_pump(loop, 1000);
+    NetRollbackReceived received = NetRollbackReceived::more;
+    for (size_t i = link_before; i < one->link.size(); i++)
+    {
+        uint32_t epoch = 0;
+        uint32_t offset = 0;
+        const uint8_t* bytes = nullptr;
+        size_t count = 0;
+        if (net_guest_read_netplay_frame(one->link[i].data(), one->link[i].size(), &frame_from, &frame_to, &packet,
+                                         &packet_size) &&
+            net_rollback_read_chunk(packet, packet_size, &epoch, &offset, &bytes, &count))
+        {
+            received = net_rollback_receive_chunk(&receive, epoch, offset, bytes, count);
+        }
+    }
+    check(received == NetRollbackReceived::done && receive.packed == state, "rollback: the state arrives whole");
+
     // A bad frame (less than its header): closed. Seat 3 is that one; seat 2
     // gets the other build.
     raw_send_core(two, "mGBA", "0.10.3", "ffff");
@@ -2669,6 +2737,8 @@ static void test_netplay_client(const char* folder)
           "netplay client: the room and its seat");
     const uint8_t frame[4] = {2, 0, 0, 0};
     check(!net_client_send(client, NetChannel::link, frame, sizeof(frame)), "netplay client: no link before core_ok");
+    const uint8_t fast[5] = {NET_GUEST_NETPLAY_FAST_TYPE, 2, 0, 0, 0};
+    check(!net_client_send(client, NetChannel::input, fast, sizeof(fast)), "netplay client: nor an unreliable frame");
     event = {};
     net_client_on_guest_control(client, message, net_guest_write_netplay_core_ok(message, sizeof(message), true), &event);
     check(event.type == NetClientEventType::netplay_core_ok && event.netplay_unverified && client->netplay_core_ok,

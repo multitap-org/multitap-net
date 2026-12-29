@@ -213,14 +213,19 @@ static void test_links()
           "the link");
     check(net_guest_link_url(&link, "beacon.get-piccolo.app", url, 20) == 0 && url[0] == '\0', "a link that doesn't fit");
     // A LINK room's link names its mode and core for the join page.
-    check(net_guest_link_url_link_room(&link, "beacon.get-piccolo.app", "lotusgba", url, sizeof(url)) > 0 &&
+    check(net_guest_link_url_netplay(&link, "beacon.get-piccolo.app", NetGuestNetplayMode::link, "lotusgba", url, sizeof(url)) > 0 &&
               std::string(url) ==
                   "https://beacon.get-piccolo.app/join/7hqelxhbgx2e3#abcdefghijklmnopqrstuvwxyz&m=link&c=lotusgba",
           "a LINK room's link");
-    check(net_guest_link_url_link_room(&link, "beacon.get-piccolo.app", "LotusGBA", url, sizeof(url)) == 0 &&
-              net_guest_link_url_link_room(&link, "beacon.get-piccolo.app", "", url, sizeof(url)) == 0 &&
-              net_guest_link_url_link_room(&link, "beacon.get-piccolo.app", "a&b", url, sizeof(url)) == 0,
+    check(net_guest_link_url_netplay(&link, "beacon.get-piccolo.app", NetGuestNetplayMode::link, "LotusGBA", url, sizeof(url)) == 0 &&
+              net_guest_link_url_netplay(&link, "beacon.get-piccolo.app", NetGuestNetplayMode::link, "", url, sizeof(url)) == 0 &&
+              net_guest_link_url_netplay(&link, "beacon.get-piccolo.app", NetGuestNetplayMode::link, "a&b", url, sizeof(url)) == 0,
           "a LINK room's link needs a plain core name");
+    check(net_guest_link_url_netplay(&link, "beacon.get-piccolo.app", NetGuestNetplayMode::rollback, "snes9x", url,
+                                     sizeof(url)) > 0 &&
+              std::string(url) ==
+                  "https://beacon.get-piccolo.app/join/7hqelxhbgx2e3#abcdefghijklmnopqrstuvwxyz&m=rollback&c=snes9x",
+          "a ROLLBACK room's link");
 
     struct Case
     {
@@ -453,6 +458,12 @@ static void test_may_send()
           "netplay, checked: link frames");
     check(!net_access_guest_may_send(NetGuestLevel::play, true, false, NetChannel::link, frame, sizeof(frame)),
           "not seated or not checked: no link");
+    const uint8_t fast[7] = {NET_GUEST_NETPLAY_FAST_TYPE, 1, 0, 0xff, 0xff, 'h', 'i'};
+    check(net_access_guest_may_send(NetGuestLevel::watch, true, true, NetChannel::input, fast, sizeof(fast)) &&
+              !net_access_guest_may_send(NetGuestLevel::watch, true, false, NetChannel::input, fast, sizeof(fast)),
+          "an unreliable frame: like link's");
+    check(!net_access_guest_may_send(NetGuestLevel::watch, true, true, NetChannel::input, pad, sizeof(pad)),
+          "netplay: still no pad");
 }
 
 static void test_netplay_messages()
@@ -506,14 +517,46 @@ static void test_netplay_messages()
     bad[4] = NET_GUEST_NETPLAY_MAX_SEATS + 1;
     check(!net_guest_read_netplay_room(bad, size, &read, &seat), "netplay room: at most NET_GUEST_NETPLAY_MAX_SEATS");
     std::memcpy(bad, out, size);
-    bad[2] = 2;
+    bad[2] = 3;
     check(!net_guest_read_netplay_room(bad, size, &read, &seat), "netplay room: a mode we don't know");
+    bad[2] = 2;
+    check(!net_guest_read_netplay_room(bad, size, &read, &seat), "netplay room: ROLLBACK without its game");
     std::memcpy(bad, out, size);
     bad[5] = 200;   // the name's length runs past the end
     check(!net_guest_read_netplay_room(bad, size, &read, &seat), "netplay room: a length past the end");
     std::memcpy(bad, out, size);
     bad[size - 1] = 'z';   // the build's last digit
     check(!net_guest_read_netplay_room(bad, size, &read, &seat), "netplay room: a build that isn't hex");
+
+    // ROLLBACK: the game too.
+    NetGuestNetplayRoom rollback = room;
+    rollback.mode = NetGuestNetplayMode::rollback;
+    net_guest_game_set(&rollback.game, 0x89abcdef, 0x100000002ull, "Tobu\tTobu Girl");
+    check(std::strcmp(rollback.game.name, "TobuTobu Girl") == 0, "a game's name has no control characters");
+    size = net_guest_write_netplay_room(out, sizeof(out), &rollback, 1);
+    check(size == 24 + 4 + 8 + 1 + 13 && net_guest_read_netplay_room(out, size, &read, &seat) &&
+              read.mode == NetGuestNetplayMode::rollback && read.game.crc == 0x89abcdef &&
+              read.game.size == 0x100000002ull && std::strcmp(read.game.name, "TobuTobu Girl") == 0 &&
+              net_guest_game_same(&read.game, &rollback.game),
+          "rollback room: round trip");
+    check(!net_guest_read_netplay_room(out, size + 1, &read, &seat), "rollback room: nothing after it");
+    for (size_t cut = 0; cut < size; cut++)
+    {
+        check(!net_guest_read_netplay_room(out, cut, &read, &seat), "rollback room: never a cut one");
+    }
+    NetGuestGame other = rollback.game;
+    other.size++;
+    check(!net_guest_game_same(&other, &rollback.game), "another size is another game");
+    std::string long_game(NET_GUEST_MAX_TITLE + 20, 'g');
+    net_guest_game_set(&rollback.game, 1, 2, long_game.c_str());
+    std::string long_version(NET_GUEST_MAX_CORE_VERSION, 'v');
+    check(net_guest_core_set(&rollback.core, long_name.substr(1).c_str(), long_version.c_str(),
+                             long_build.substr(1).c_str()),
+          "the longest core");
+    size = net_guest_write_netplay_room(out, NET_GUEST_NETPLAY_MAX_MESSAGE, &rollback, 1);
+    check(size == NET_GUEST_NETPLAY_MAX_MESSAGE && net_guest_read_netplay_room(out, size, &read, &seat) &&
+              std::strlen(read.game.name) == NET_GUEST_MAX_TITLE,
+          "the longest room fits NET_GUEST_NETPLAY_MAX_MESSAGE");
 
     NetGuestCore got;
     net_guest_core_set(&core, "Snes9x", "1.62.3 abc", "");
@@ -566,6 +609,23 @@ static void test_netplay_messages()
           "frame: a packet up to NET_GUEST_NETPLAY_MAX_PACKET");
     check(net_guest_write_netplay_frame(big.data(), big.size(), 0, 0, big.data(), NET_GUEST_NETPLAY_MAX_PACKET + 1) == 0,
           "frame: a writer won't make a bigger one");
+
+    // Unreliable ones.
+    size = net_guest_write_netplay_fast(out, sizeof(out), 2, 0, packet, sizeof(packet));
+    check(size == 8 && out[0] == NET_GUEST_NETPLAY_FAST_TYPE &&
+              net_guest_read_netplay_fast(out, size, &from, &to, &got_packet, &got_size) && from == 2 && to == 0 &&
+              got_size == 3 && got_packet == out + 5,
+          "fast frame: round trip");
+    check(!net_guest_read_netplay_fast(out, 4, &from, &to, &got_packet, &got_size), "fast frame: less than a header");
+    out[0] = 1;
+    check(!net_guest_read_netplay_fast(out, size, &from, &to, &got_packet, &got_size), "fast frame: not a pad");
+    big[0] = NET_GUEST_NETPLAY_FAST_TYPE;
+    check(net_guest_read_netplay_fast(big.data(), NET_GUEST_NETPLAY_FAST_HEADER + NET_GUEST_NETPLAY_MAX_FAST, &from, &to,
+                                      &got_packet, &got_size) &&
+              !net_guest_read_netplay_fast(big.data(), NET_GUEST_NETPLAY_FAST_HEADER + NET_GUEST_NETPLAY_MAX_FAST + 1,
+                                           &from, &to, &got_packet, &got_size) &&
+              net_guest_write_netplay_fast(big.data(), big.size(), 0, 0, packet, NET_GUEST_NETPLAY_MAX_FAST + 1) == 0,
+          "fast frame: a packet up to NET_GUEST_NETPLAY_MAX_FAST");
 }
 
 static void test_netplay_check()

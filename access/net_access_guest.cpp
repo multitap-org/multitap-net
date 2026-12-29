@@ -404,6 +404,10 @@ bool net_access_guest_may_send(NetGuestLevel level, bool room, bool netplay, Net
     }
     if (channel == NetChannel::input)
     {
+        if (netplay && net_message_type(data, size) == NET_GUEST_NETPLAY_FAST_TYPE)
+        {
+            return true;   // an unreliable frame: read and its `from` rewritten as link's
+        }
         // A pad packet (a type below NET_MESSAGE_FIRST_APP): an application
         // message here (share requests ...) is not a pad.
         return level == NetGuestLevel::play && net_message_type(data, size) < NET_MESSAGE_FIRST_APP;
@@ -474,6 +478,24 @@ bool net_access_on_guest_message(NetAccess* access, uint32_t index, const NetSes
                                                     peer->netplay_seat, to, packet, packet_size);
         event->data = access->netplay_in.data();
         event->size = size;
+        event->netplay_seat = peer->netplay_seat;
+    }
+    else if (session_event->channel == NetChannel::input &&
+             net_message_type(session_event->data, session_event->size) == NET_GUEST_NETPLAY_FAST_TYPE)
+    {
+        // The same for an unreliable one.
+        uint16_t from = 0;
+        uint16_t to = 0;
+        const uint8_t* packet = nullptr;
+        size_t packet_size = 0;
+        if (!net_guest_read_netplay_fast(session_event->data, session_event->size, &from, &to, &packet, &packet_size))
+        {
+            guest_protocol_error(access, index, "a bad fast frame");
+            return false;
+        }
+        event->size = net_guest_write_netplay_fast(access->netplay_in.data(), access->netplay_in.size(),
+                                                   peer->netplay_seat, to, packet, packet_size);
+        event->data = access->netplay_in.data();
         event->netplay_seat = peer->netplay_seat;
     }
     return true;
@@ -754,7 +776,6 @@ void net_access_guest_set_netplay(NetAccess* access, const NetGuestNetplayRoom* 
         return;
     }
     access->netplay_room = *room;
-    access->netplay_room.mode = NetGuestNetplayMode::link;
     if (access->netplay_room.seats == 0)
     {
         access->netplay_room.seats = 1;

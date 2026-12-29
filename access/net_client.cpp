@@ -966,7 +966,9 @@ bool net_client_send(NetClient* client, NetChannel channel, const uint8_t* data,
     {
         return false;
     }
-    if (channel == NetChannel::link && (!client->guest || !client->netplay_core_ok))
+    bool netplay_frame = channel == NetChannel::link ||
+                         (channel == NetChannel::input && net_message_type(data, size) == NET_GUEST_NETPLAY_FAST_TYPE);
+    if (netplay_frame && (!client->guest || !client->netplay_core_ok))
     {
         return false;   // the host would drop it
     }

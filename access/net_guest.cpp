@@ -136,8 +136,8 @@ size_t net_guest_link_url(const NetGuestLink* link, const char* beacon, char* ou
     return static_cast<size_t>(written);
 }
 
-size_t net_guest_link_url_link_room(const NetGuestLink* link, const char* beacon, const char* core, char* out,
-                                    size_t capacity)
+size_t net_guest_link_url_netplay(const NetGuestLink* link, const char* beacon, NetGuestNetplayMode mode,
+                                  const char* core, char* out, size_t capacity)
 {
     size_t length = std::strlen(core);
     bool valid = length >= 1 && length <= NET_GUEST_MAX_CORE_ID;
@@ -146,8 +146,9 @@ size_t net_guest_link_url_link_room(const NetGuestLink* link, const char* beacon
         char c = core[i];
         valid = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
     }
-    int written = valid ? std::snprintf(out, capacity, "https://%s/join/%s#%s&m=link&c=%s", beacon, link->room,
-                                        link->token, core)
+    const char* mode_name = mode == NetGuestNetplayMode::rollback ? "rollback" : "link";
+    int written = valid ? std::snprintf(out, capacity, "https://%s/join/%s#%s&m=%s&c=%s", beacon, link->room,
+                                        link->token, mode_name, core)
                         : 0;
     if (written <= 0 || static_cast<size_t>(written) >= capacity)
     {
@@ -763,13 +764,13 @@ static bool get_text(const uint8_t* data, size_t size, size_t* at, size_t limit,
     return ok;
 }
 
-// The core from `at` to the very end of the message.
-static bool get_core(const uint8_t* data, size_t size, size_t at, NetGuestCore* core)
+// The core at `*at`, moving it on.
+static bool get_core(const uint8_t* data, size_t size, size_t* at, NetGuestCore* core)
 {
     *core = {};
-    bool ok = get_text(data, size, &at, NET_GUEST_MAX_CORE_NAME, false, core->library_name) &&
-              get_text(data, size, &at, NET_GUEST_MAX_CORE_VERSION, false, core->version) &&
-              get_text(data, size, &at, NET_GUEST_MAX_CORE_BUILD, true, core->build) && at == size;
+    bool ok = get_text(data, size, at, NET_GUEST_MAX_CORE_NAME, false, core->library_name) &&
+              get_text(data, size, at, NET_GUEST_MAX_CORE_VERSION, false, core->version) &&
+              get_text(data, size, at, NET_GUEST_MAX_CORE_BUILD, true, core->build);
     if (!ok)
     {
         *core = {};
@@ -777,11 +778,44 @@ static bool get_core(const uint8_t* data, size_t size, size_t at, NetGuestCore* 
     return ok;
 }
 
-// Writers trust the core: it came through net_guest_core_set (or a reader),
-// so its texts are within their limits.
+// A game's name as both sides keep it: cut at a UTF-8 boundary, control
+// characters dropped (it is shown). Returns its bytes.
+static size_t game_name(const char* text, size_t size, char* out)
+{
+    size_t used = 0;
+    size_t cut = host_utf8_cut(text, size, NET_GUEST_MAX_TITLE);
+    for (size_t i = 0; i < cut; i++)
+    {
+        uint8_t c = static_cast<uint8_t>(text[i]);
+        if (c >= 0x20 && c != 0x7f)
+        {
+            out[used++] = text[i];
+        }
+    }
+    out[used] = '\0';
+    return used;
+}
+
+void net_guest_game_set(NetGuestGame* game, uint32_t crc, uint64_t size, const char* name)
+{
+    *game = {};
+    game->crc = crc;
+    game->size = size;
+    game_name(name, std::strlen(name), game->name);
+}
+
+bool net_guest_game_same(const NetGuestGame* a, const NetGuestGame* b)
+{
+    return a->crc == b->crc && a->size == b->size;
+}
+
+// Writers trust the core and the game: they came through net_guest_core_set
+// and net_guest_game_set (or a reader), so their texts are within their limits.
 size_t net_guest_write_netplay_room(uint8_t* out, size_t capacity, const NetGuestNetplayRoom* room, uint8_t seat)
 {
-    size_t size = 5 + core_size(&room->core);
+    bool rollback = room->mode == NetGuestNetplayMode::rollback;
+    size_t game_at = 5 + core_size(&room->core);
+    size_t size = game_at + (rollback ? 4 + 8 + 1 + std::strlen(room->game.name) : 0);
     if (capacity < size)
     {
         return 0;
@@ -791,21 +825,47 @@ size_t net_guest_write_netplay_room(uint8_t* out, size_t capacity, const NetGues
     out[3] = seat;
     out[4] = room->seats;
     put_core(out + 5, &room->core);
+    if (rollback)
+    {
+        net_wire_store_u32(out + game_at, room->game.crc);
+        net_wire_store_u64(out + game_at + 4, room->game.size);
+        put_text(out + game_at + 12, room->game.name);
+    }
     return size;
 }
 
 bool net_guest_read_netplay_room(const uint8_t* data, size_t size, NetGuestNetplayRoom* room, uint8_t* seat)
 {
-    if (size < 5 || !netplay_is(data, size, NetGuestNetplay::room) ||
-        data[2] != static_cast<uint8_t>(NetGuestNetplayMode::link) || data[4] == 0 ||
+    if (size < 5 || !netplay_is(data, size, NetGuestNetplay::room) || data[4] == 0 ||
         data[4] > NET_GUEST_NETPLAY_MAX_SEATS || data[3] == 0 || data[3] > data[4])
     {
         return false;
     }
+    bool rollback = data[2] == static_cast<uint8_t>(NetGuestNetplayMode::rollback);
+    if (!rollback && data[2] != static_cast<uint8_t>(NetGuestNetplayMode::link))
+    {
+        return false;   // a mode newer than us
+    }
     NetGuestNetplayRoom read;
-    read.mode = NetGuestNetplayMode::link;
+    read.mode = rollback ? NetGuestNetplayMode::rollback : NetGuestNetplayMode::link;
     read.seats = data[4];
-    if (!get_core(data, size, 5, &read.core))
+    size_t at = 5;
+    if (!get_core(data, size, &at, &read.core))
+    {
+        return false;
+    }
+    if (rollback)
+    {
+        if (size - at < 13 || data[at + 12] > NET_GUEST_MAX_TITLE || size - at != 13u + data[at + 12])
+        {
+            return false;
+        }
+        read.game.crc = net_wire_load_u32(data + at);
+        read.game.size = net_wire_load_u64(data + at + 4);
+        game_name(reinterpret_cast<const char*>(data + at + 13), data[at + 12], read.game.name);
+        at = size;
+    }
+    if (at != size)
     {
         return false;
     }
@@ -828,7 +888,15 @@ size_t net_guest_write_netplay_core(uint8_t* out, size_t capacity, const NetGues
 
 bool net_guest_read_netplay_core(const uint8_t* data, size_t size, NetGuestCore* core)
 {
-    return netplay_is(data, size, NetGuestNetplay::core) && get_core(data, size, 2, core);
+    size_t at = 2;
+    NetGuestCore read;
+    if (!netplay_is(data, size, NetGuestNetplay::core) || !get_core(data, size, &at, &read) || at != size)
+    {
+        *core = {};
+        return false;
+    }
+    *core = read;
+    return true;
 }
 
 size_t net_guest_write_netplay_stopped(uint8_t* out, size_t capacity)
@@ -895,6 +963,25 @@ bool net_guest_read_netplay_frame(const uint8_t* data, size_t size, uint16_t* fr
     *packet = data + NET_GUEST_NETPLAY_FRAME_HEADER;
     *packet_size = size - NET_GUEST_NETPLAY_FRAME_HEADER;
     return true;
+}
+
+size_t net_guest_write_netplay_fast(uint8_t* out, size_t capacity, uint16_t from, uint16_t to, const uint8_t* packet,
+                                    size_t packet_size)
+{
+    if (packet_size > NET_GUEST_NETPLAY_MAX_FAST || capacity < NET_GUEST_NETPLAY_FAST_HEADER + packet_size)
+    {
+        return 0;
+    }
+    out[0] = NET_GUEST_NETPLAY_FAST_TYPE;
+    return 1 + net_guest_write_netplay_frame(out + 1, capacity - 1, from, to, packet, packet_size);
+}
+
+bool net_guest_read_netplay_fast(const uint8_t* data, size_t size, uint16_t* from, uint16_t* to,
+                                 const uint8_t** packet, size_t* packet_size)
+{
+    return size >= NET_GUEST_NETPLAY_FAST_HEADER && data[0] == NET_GUEST_NETPLAY_FAST_TYPE &&
+           size - NET_GUEST_NETPLAY_FAST_HEADER <= NET_GUEST_NETPLAY_MAX_FAST &&
+           net_guest_read_netplay_frame(data + 1, size - 1, from, to, packet, packet_size);
 }
 
 static bool seat_listed(const uint16_t* seated, uint32_t count, uint16_t seat)

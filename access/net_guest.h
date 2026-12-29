@@ -135,15 +135,17 @@ void net_guest_host_check(const BeaconId* meeting, const uint8_t* host_public_ke
 // "https://<beacon>/join/<room>#<token>". Returns the length, 0 if it doesn't fit.
 size_t net_guest_link_url(const NetGuestLink* link, const char* beacon, char* out, size_t capacity);
 
-// A LINK room's link: the same, with "&m=link&c=<core>" after the token, so
+// A netplay room's link: the same, with "&m=<mode>&c=<core>" after the token
+// (mode: "link" or "rollback"), so
 // the beacon's join page offers piccolo (and piccolo in the browser with that
 // core) instead of piccoletto. Like the token, it never reaches a server.
 // `core`: the core's file name without "_libretro" and its extension
 // ("lotusgba"), 1 to NET_GUEST_MAX_CORE_ID of a-z, 0-9, '_' and '-'. Returns
 // the length, 0 if it doesn't fit or `core` isn't one.
 constexpr size_t NET_GUEST_MAX_CORE_ID = 32;
-size_t net_guest_link_url_link_room(const NetGuestLink* link, const char* beacon, const char* core, char* out,
-                                    size_t capacity);
+enum class NetGuestNetplayMode : uint8_t;
+size_t net_guest_link_url_netplay(const NetGuestLink* link, const char* beacon, NetGuestNetplayMode mode,
+                                  const char* core, char* out, size_t capacity);
 
 // Any form of the link (above), in either case (typed from piccolo's
 // capitals: read in lowercase). `beacon` gets the beacon's host name when the
@@ -185,13 +187,20 @@ bool   net_guest_read_port(const uint8_t* data, size_t size, uint8_t* port);
 // its own console. The host is netpacket client 0; each guest gets a seat,
 // its client id 1..seats, and the host relays between guests (a star).
 //
+// ROLLBACK mode (Andrés, 2026-12-29): the same core and game on every device,
+// only the pads cross. The same seats, core check and frames; a seat is a
+// player, the packets are net_rollback.h's instead of the core's, and the room
+// says which game it is, so a guest can pick the same one.
+//
 // The messages, all on control, all NetGuestMessage::netplay (14) and a
 // second byte (NetGuestNetplay); every one has an exact size:
 //   guest -> host  app      [14][1][NetAppKind]: sent right after the hello, in
 //                           any room (an older host drops it). A netplay room
 //                           waits for it before it answers the hello; any other
 //                           app is told bye netplay_app and closed.
-//   host -> guest  room     [14][2][mode][seat][seats][core]: right after the
+//   host -> guest  room     [14][2][mode][seat][seats][core], in a ROLLBACK room
+//                           + [crc32 u32][size u64][name length][name], the game
+//                           (net_guest_game_set): right after the
 //                           welcome (which stays as it was). A full room
 //                           answers with guest_full instead of the welcome, as
 //                           any full guest session does.
@@ -220,8 +229,11 @@ bool   net_guest_read_port(const uint8_t* data, size_t size, uint8_t* port);
 // the packet (little-endian). `to` NET_GUEST_NETPLAY_BROADCAST is
 // everybody else (RETRO_NETPACKET_BROADCAST). The host writes the sender's
 // own seat into `from` of anything a guest sends: it is never trusted.
-// Everything on link is reliable for now; RETRO_NETPACKET_UNRELIABLE would
-// want an unreliable channel of its own (see net_access_send).
+// Everything on link is reliable. A packet that is only worth something now
+// (ROLLBACK's inputs, each repeating what wasn't acknowledged) goes on
+// NetChannel::input instead: [NET_GUEST_NETPLAY_FAST_TYPE] + the same frame, at
+// most NET_GUEST_NETPLAY_MAX_FAST bytes of packet (under a network's MTU). It
+// may be lost or overtaken; the seats, the check and `from` are link's.
 
 enum class NetGuestNetplay : uint8_t
 {
@@ -235,7 +247,8 @@ enum class NetGuestNetplay : uint8_t
 
 enum class NetGuestNetplayMode : uint8_t
 {
-    link = 1,   // netpacket between the cores (the only mode so far)
+    link = 1,       // netpacket between the cores
+    rollback = 2,   // the same game everywhere, only the pads cross (net_rollback.h)
 };
 
 constexpr size_t   NET_GUEST_MAX_CORE_NAME = 64;      // library_name
@@ -248,7 +261,12 @@ constexpr uint16_t NET_GUEST_NETPLAY_BROADCAST = 0xffff;
 constexpr size_t   NET_GUEST_NETPLAY_FRAME_HEADER = 4;
 constexpr size_t   NET_GUEST_NETPLAY_MAX_PACKET = 60 * 1024;   // a frame stays under one message (NET_LINK_MAX_PAYLOAD)
 constexpr size_t   NET_GUEST_NETPLAY_MAX_MESSAGE = 2 + 3 + 3 + NET_GUEST_MAX_CORE_NAME + NET_GUEST_MAX_CORE_VERSION +
-                                                   NET_GUEST_MAX_CORE_BUILD;
+                                                   NET_GUEST_MAX_CORE_BUILD + 4 + 8 + 1 + NET_GUEST_MAX_TITLE;
+// The unreliable frames, on NetChannel::input: their type there (1, 2 and 4 are
+// pads and pointers, net_input.h; 3 the speed test's) and their limits.
+constexpr uint8_t  NET_GUEST_NETPLAY_FAST_TYPE = 5;
+constexpr size_t   NET_GUEST_NETPLAY_FAST_HEADER = 1 + NET_GUEST_NETPLAY_FRAME_HEADER;
+constexpr size_t   NET_GUEST_NETPLAY_MAX_FAST = 1100;
 
 // A core as both sides say it.
 struct NetGuestCore
@@ -258,6 +276,21 @@ struct NetGuestCore
     char build[NET_GUEST_MAX_CORE_BUILD + 1] = {};   // "" = unknown (a core installed by hand)
 };
 
+// A game as both sides of a ROLLBACK room say it: its content's CRC-32 and size
+// (what a zip and the games' databases already have), and its name to show.
+struct NetGuestGame
+{
+    uint32_t crc = 0;
+    uint64_t size = 0;   // 0 = no content (a core that runs without a game)
+    char     name[NET_GUEST_MAX_TITLE + 1] = {};
+};
+
+// Fills a game, its name cut to NET_GUEST_MAX_TITLE bytes at a UTF-8 boundary,
+// without control characters.
+void net_guest_game_set(NetGuestGame* game, uint32_t crc, uint64_t size, const char* name);
+// The same content (the names are only shown: a file can be called anything).
+bool net_guest_game_same(const NetGuestGame* a, const NetGuestGame* b);
+
 // A netplay room, as the host sets it (net_access_guest_set_netplay) and the
 // guest learns it.
 struct NetGuestNetplayRoom
@@ -265,6 +298,7 @@ struct NetGuestNetplayRoom
     NetGuestNetplayMode mode = NetGuestNetplayMode::link;
     uint8_t      seats = NET_GUEST_NETPLAY_SEATS;   // 1..NET_GUEST_NETPLAY_MAX_SEATS
     NetGuestCore core;                              // the host's
+    NetGuestGame game;                              // the host's (ROLLBACK only: a LINK room doesn't say it)
 };
 
 // Fills a core, each text cut to its limit. False if a text doesn't fit, has
@@ -306,6 +340,14 @@ size_t net_guest_write_netplay_frame(uint8_t* out, size_t capacity, uint16_t fro
                                      size_t packet_size);
 bool   net_guest_read_netplay_frame(const uint8_t* data, size_t size, uint16_t* from, uint16_t* to,
                                     const uint8_t** packet, size_t* packet_size);
+
+// The same frame for NetChannel::input, its type in front. The reader is false
+// for another type (a pad), a short one, or a packet over
+// NET_GUEST_NETPLAY_MAX_FAST.
+size_t net_guest_write_netplay_fast(uint8_t* out, size_t capacity, uint16_t from, uint16_t to, const uint8_t* packet,
+                                    size_t packet_size);
+bool   net_guest_read_netplay_fast(const uint8_t* data, size_t size, uint16_t* from, uint16_t* to,
+                                   const uint8_t** packet, size_t* packet_size);
 
 // Where a frame goes, on the host (a pure function: the relay asks, then
 // sends). `from`: the sender's seat (NET_GUEST_NETPLAY_HOST for the host's own
