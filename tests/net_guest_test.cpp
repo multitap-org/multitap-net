@@ -470,14 +470,16 @@ static void test_netplay_messages()
 {
     uint8_t out[NET_GUEST_NETPLAY_MAX_MESSAGE + 8];
     NetAppKind kind = NetAppKind::piccolino;
-    size_t size = net_guest_write_netplay_app(out, sizeof(out), NetAppKind::piccoletto);
-    check(size == 3 && out[0] == 14 && out[1] == 1 && net_guest_read_netplay_app(out, size, &kind) &&
-              kind == NetAppKind::piccoletto,
-          "netplay app: round trip");
-    check(!net_guest_read_netplay_app(out, 2, &kind) && !net_guest_read_netplay_app(out, 4, &kind),
+    NetGuestGame said;
+    net_guest_game_set(&said, 0x01020304u, 5, "stale");
+    size_t size = net_guest_write_netplay_app(out, sizeof(out), NetAppKind::piccoletto, nullptr);
+    check(size == 3 && out[0] == 14 && out[1] == 1 && net_guest_read_netplay_app(out, size, &kind, &said) &&
+              kind == NetAppKind::piccoletto && said.crc == 0 && said.size == 0 && said.name[0] == '\0',
+          "netplay app: the published piccoletto's 3 bytes, no game");
+    check(!net_guest_read_netplay_app(out, 2, &kind, &said) && !net_guest_read_netplay_app(out, 4, &kind, &said),
           "netplay app: exactly its size");
     out[2] = NET_APP_KIND_COUNT;
-    check(!net_guest_read_netplay_app(out, 3, &kind), "netplay app: no app we don't know");
+    check(!net_guest_read_netplay_app(out, 3, &kind, &said), "netplay app: no app we don't know");
     check(net_guest_netplay_kind(out, 3) == 1 && net_guest_netplay_kind(out, 1) == 0, "netplay: its kind byte");
 
     NetGuestCore core;
@@ -499,7 +501,7 @@ static void test_netplay_messages()
     size = net_guest_write_netplay_room(out, sizeof(out), &room, 2);
     NetGuestNetplayRoom read;
     uint8_t seat = 0;
-    check(size == 5 + 3 + 4 + 6 + 6 && net_guest_read_netplay_room(out, size, &read, &seat) && seat == 2 &&
+    check(size == 5 + 3 + 4 + 6 + 6 + 13 && net_guest_read_netplay_room(out, size, &read, &seat) && seat == 2 &&
               read.seats == 3 && read.mode == NetGuestNetplayMode::link &&
               std::strcmp(read.core.library_name, "mGBA") == 0 && std::strcmp(read.core.version, "0.10.3") == 0 &&
               std::strcmp(read.core.build, "00ff7a") == 0,
@@ -519,16 +521,28 @@ static void test_netplay_messages()
     std::memcpy(bad, out, size);
     bad[2] = 3;
     check(!net_guest_read_netplay_room(bad, size, &read, &seat), "netplay room: a mode we don't know");
-    bad[2] = 2;
-    check(!net_guest_read_netplay_room(bad, size, &read, &seat), "netplay room: ROLLBACK without its game");
+    for (uint8_t mode = 1; mode <= 2; mode++)
+    {
+        bad[2] = mode;
+        check(net_guest_read_netplay_room(bad, size, &read, &seat) && !net_guest_read_netplay_room(bad, size - 13, &read, &seat),
+              "netplay room: always with its game, in every mode");
+    }
     std::memcpy(bad, out, size);
     bad[5] = 200;   // the name's length runs past the end
     check(!net_guest_read_netplay_room(bad, size, &read, &seat), "netplay room: a length past the end");
     std::memcpy(bad, out, size);
-    bad[size - 1] = 'z';   // the build's last digit
+    bad[size - 14] = 'z';   // the build's last digit
     check(!net_guest_read_netplay_room(bad, size, &read, &seat), "netplay room: a build that isn't hex");
 
-    // ROLLBACK: the game too.
+    // LINK: the host's game, as in ROLLBACK.
+    NetGuestNetplayRoom linked = room;
+    net_guest_game_set(&linked.game, 7, 8, "Lotus Racer");
+    size = net_guest_write_netplay_room(out, sizeof(out), &linked, 1);
+    check(net_guest_read_netplay_room(out, size, &read, &seat) && read.mode == NetGuestNetplayMode::link &&
+              read.game.crc == 7 && read.game.size == 8 && std::strcmp(read.game.name, "Lotus Racer") == 0,
+          "link room: its game");
+
+    // ROLLBACK.
     NetGuestNetplayRoom rollback = room;
     rollback.mode = NetGuestNetplayMode::rollback;
     net_guest_game_set(&rollback.game, 0x89abcdef, 0x100000002ull, "Tobu\tTobu Girl");
@@ -628,6 +642,112 @@ static void test_netplay_messages()
           "fast frame: a packet up to NET_GUEST_NETPLAY_MAX_FAST");
 }
 
+// app with the guest's game: a stranger's bytes, shown on the host.
+static void test_netplay_app_game()
+{
+    uint8_t out[NET_GUEST_NETPLAY_MAX_APP + 8] = {};
+    NetGuestGame game;
+    net_guest_game_set(&game, 0x89abcdefu, 0x100000002ull, "Tobu");
+    NetAppKind kind = NetAppKind::piccoletto;
+    NetGuestGame read;
+    size_t size = net_guest_write_netplay_app(out, sizeof(out), NetAppKind::piccolo, &game);
+    check(size == 3 + 4 + 8 + 1 + 4 && net_guest_read_netplay_app(out, size, &kind, &read) &&
+              kind == NetAppKind::piccolo && read.crc == 0x89abcdefu && read.size == 0x100000002ull &&
+              std::strcmp(read.name, "Tobu") == 0,
+          "app with a game: round trip");
+    check(net_guest_write_netplay_app(out, size - 1, NetAppKind::piccolo, &game) == 0, "app: a writer that doesn't fit");
+    for (size_t cut = 0; cut < size; cut++)
+    {
+        // 3 bytes is the form without a game.
+        check(net_guest_read_netplay_app(out, cut, &kind, &read) == (cut == 3), "app: never a cut one");
+    }
+    check(!net_guest_read_netplay_app(out, size + 1, &kind, &read), "app: nothing after it");
+    out[15] = 200;
+    check(!net_guest_read_netplay_app(out, size, &kind, &read), "app: a name's length past the end");
+    uint8_t too_long[3 + 13 + NET_GUEST_MAX_TITLE + 1] = {14, 1, 0};
+    too_long[15] = NET_GUEST_MAX_TITLE + 1;
+    check(!net_guest_read_netplay_app(too_long, sizeof(too_long), &kind, &read), "app: a name longer than its limit");
+    size = net_guest_write_netplay_app(out, sizeof(out), NetAppKind::piccolo, &game);
+    out[16] = '\n';
+    out[17] = 0;
+    out[19] = 0xC3;   // the first half of a character
+    check(net_guest_read_netplay_app(out, size, &kind, &read) && std::strcmp(read.name, "b") == 0,
+          "app: control characters and a cut character dropped");
+    std::string long_name(NET_GUEST_MAX_TITLE - 1, 'g');
+    long_name += "\xC3\xA9";
+    net_guest_game_set(&game, 1, 2, long_name.c_str());
+    check(std::strlen(game.name) == NET_GUEST_MAX_TITLE - 1, "a game's name is cut between characters");
+    long_name.assign(NET_GUEST_MAX_TITLE, 'g');
+    net_guest_game_set(&game, 1, 2, long_name.c_str());
+    size = net_guest_write_netplay_app(out, NET_GUEST_NETPLAY_MAX_APP, NetAppKind::piccolo, &game);
+    check(size == NET_GUEST_NETPLAY_MAX_APP && net_guest_read_netplay_app(out, size, &kind, &read) &&
+              std::strcmp(read.name, long_name.c_str()) == 0,
+          "app: the longest fits NET_GUEST_NETPLAY_MAX_APP");
+}
+
+static void test_netplay_players()
+{
+    uint8_t out[NET_GUEST_NETPLAY_MAX_PLAYERS_MESSAGE + 8] = {};
+    NetGuestPlayers players;
+    players.count = 3;
+    players.players[0].ready = true;
+    std::snprintf(players.players[0].name, sizeof(players.players[0].name), "%s", "Lively Lynx");
+    players.players[1].seat = 1;
+    players.players[2].seat = 3;
+    players.players[2].ready = true;
+    std::snprintf(players.players[2].name, sizeof(players.players[2].name), "%s", "Mom");
+    NetGuestPlayers read;
+    size_t size = net_guest_write_netplay_players(out, sizeof(out), &players);
+    check(size == 3 + 3 * 3 + 11 + 0 + 3 && out[0] == 14 && out[1] == 7 && out[2] == 3 &&
+              net_guest_read_netplay_players(out, size, &read) && read.count == 3 && read.players[0].seat == 0 &&
+              read.players[0].ready && std::strcmp(read.players[0].name, "Lively Lynx") == 0 &&
+              read.players[1].seat == 1 && !read.players[1].ready && read.players[1].name[0] == '\0' &&
+              read.players[2].seat == 3 && read.players[2].ready && std::strcmp(read.players[2].name, "Mom") == 0,
+          "players: round trip");
+    for (size_t cut = 0; cut < size; cut++)
+    {
+        check(!net_guest_read_netplay_players(out, cut, &read), "players: never a cut one");
+        check(net_guest_write_netplay_players(out, cut, &players) == 0, "players: a writer that doesn't fit");
+    }
+    size = net_guest_write_netplay_players(out, sizeof(out), &players);
+    check(!net_guest_read_netplay_players(out, size + 1, &read), "players: nothing after it");
+
+    // Hostile ones. Offsets: the host at 3, seat 1 at 17, seat 3 at 20.
+    uint8_t bad[sizeof(out)];
+    const size_t at[8] = {2, 2, 3, 17, 20, 20, 4, 5};
+    const uint8_t value[8] = {0, NET_GUEST_NETPLAY_MAX_SEATS + 2, 1, 0, 1, NET_GUEST_NETPLAY_MAX_SEATS + 1, 2, 200};
+    const char* what[8] = {"players: nobody", "players: more than the seats", "players: the host isn't first",
+                           "players: the host twice", "players: a seat twice", "players: a seat past the last",
+                           "players: ready is 0 or 1", "players: a name's length past the end"};
+    for (size_t i = 0; i < 8; i++)
+    {
+        std::memcpy(bad, out, sizeof(bad));
+        bad[at[i]] = value[i];
+        check(!net_guest_read_netplay_players(bad, size, &read), what[i]);
+    }
+    std::memcpy(bad, out, sizeof(bad));
+    bad[size - 3] = 0x07;
+    bad[size - 1] = 0xC3;
+    check(net_guest_read_netplay_players(bad, size, &read) && std::strcmp(read.players[2].name, "o") == 0,
+          "players: control characters and a cut character dropped");
+    players.players[2].seat = 1;
+    check(net_guest_write_netplay_players(out, sizeof(out), &players) == 0, "players: the writer refuses a seat twice");
+    players.count = 0;
+    check(net_guest_write_netplay_players(out, sizeof(out), &players) == 0, "players: and nobody");
+
+    players.count = NET_GUEST_NETPLAY_MAX_SEATS + 1;
+    for (uint8_t i = 0; i <= NET_GUEST_NETPLAY_MAX_SEATS; i++)
+    {
+        players.players[i].seat = i;
+        std::memset(players.players[i].name, 'n', NET_GUEST_MAX_NAME);
+    }
+    size = net_guest_write_netplay_players(out, NET_GUEST_NETPLAY_MAX_PLAYERS_MESSAGE, &players);
+    check(size == NET_GUEST_NETPLAY_MAX_PLAYERS_MESSAGE && net_guest_read_netplay_players(out, size, &read) &&
+              read.count == NET_GUEST_NETPLAY_MAX_SEATS + 1 &&
+              std::strlen(read.players[NET_GUEST_NETPLAY_MAX_SEATS].name) == NET_GUEST_MAX_NAME,
+          "players: a full room with the longest names fits");
+}
+
 static void test_netplay_check()
 {
     NetGuestCore host;
@@ -712,6 +832,8 @@ int main()
     test_card();
     test_may_send();
     test_netplay_messages();
+    test_netplay_app_game();
+    test_netplay_players();
     test_netplay_check();
     test_netplay_route();
     return test_result("net guest");

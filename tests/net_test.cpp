@@ -231,18 +231,20 @@ static void test_room_packets()
     uint8_t packet[NET_DISCOVERY_ROOM_MAX_PACKET + 8];
     size_t size = net_discovery_write_rooms_request(packet, sizeof(packet), 0x01020304u);
     uint32_t nonce = 0;
-    check(size == NET_DISCOVERY_ROOMS_REQUEST_SIZE && size == 64, "rooms request: 64 bytes");
+    check(size == NET_DISCOVERY_ROOMS_REQUEST_SIZE && size == 84, "rooms request: 84 bytes");
     check(net_discovery_read_rooms_request(packet, size, &nonce) && nonce == 0x01020304u, "rooms request round trip");
     check(!net_discovery_read_rooms_request(packet, size - 1, &nonce), "rooms request: a short one refused");
     check(!net_discovery_read_rooms_request(packet, NET_DISCOVERY_REQUEST_SIZE, &nonce),
           "rooms request: unpadded refused");
-    check(net_discovery_write_rooms_request(packet, 63, 1) == 0, "rooms request: small buffer");
+    check(net_discovery_write_rooms_request(packet, 83, 1) == 0, "rooms request: small buffer");
     check(!net_discovery_read_request(packet, size, &nonce), "a rooms request isn't a device request");
     packet[40] = 1;
     check(!net_discovery_read_rooms_request(packet, size, &nonce), "rooms request: padding that isn't zeros refused");
     packet[40] = 0;
-    packet[5] = 2;
-    check(!net_discovery_read_rooms_request(packet, size, &nonce), "rooms request: another version refused");
+    packet[5] = 1;
+    check(!net_discovery_read_rooms_request(packet, size, &nonce), "rooms request: version 1 refused");
+    packet[5] = 3;
+    check(!net_discovery_read_rooms_request(packet, size, &nonce), "rooms request: a newer version refused");
     uint8_t device_request[NET_DISCOVERY_REQUEST_SIZE];
     net_discovery_write_request(device_request, sizeof(device_request), 5);
     check(!net_discovery_read_rooms_request(device_request, sizeof(device_request), &nonce),
@@ -261,17 +263,24 @@ static void test_room_packets()
     std::snprintf(room.host_name, sizeof(room.host_name), "%s", "Living room");
     std::snprintf(room.core_name, sizeof(room.core_name), "%s", "melonDS DS");
     std::snprintf(room.core_version, sizeof(room.core_version), "%s", "1.2.0");
+    std::snprintf(room.core_build, sizeof(room.core_build), "%s", "a1B2c3");
     std::snprintf(room.game, sizeof(room.game), "%s", "New Super Mario Bros.");
+    room.game_crc = 0x89abcdefu;
+    room.game_size = 0x100000002ull;
     size = net_discovery_write_room(packet, sizeof(packet), &room);
-    check(size == NET_DISCOVERY_ROOM_HEADER_SIZE + 4 + 11 + 10 + 5 + 21, "room: its size");
+    check(size == 37 + 5 + 11 + 10 + 5 + 6 + 21, "room: its size");
     NetDiscoveryRoom read;
     check(net_discovery_read_room(packet, size, &read) && read.nonce == 77 && read.port == 25601 &&
               std::memcmp(read.key_id, room.key_id, NET_DISCOVERY_KEY_ID_SIZE) == 0 && read.mode == 1 &&
               read.seats_free == 2 && read.seats == 3 && std::strcmp(read.host_name, "Living room") == 0 &&
               std::strcmp(read.core_name, "melonDS DS") == 0 && std::strcmp(read.core_version, "1.2.0") == 0 &&
-              std::strcmp(read.game, "New Super Mario Bros.") == 0,
+              std::strcmp(read.core_build, "a1B2c3") == 0 && read.game_crc == 0x89abcdefu &&
+              read.game_size == 0x100000002ull && std::strcmp(read.game, "New Super Mario Bros.") == 0,
           "room round trip");
-    check(!net_discovery_read_room(packet, size - 1, &read), "room: a short one refused");
+    for (size_t cut = 0; cut < size; cut++)
+    {
+        check(!net_discovery_read_room(packet, cut, &read), "room: a short one refused");
+    }
     check(!net_discovery_read_room(packet, size + 1, &read), "room: a long one refused");
     NetDiscoveryReply reply;
     check(!net_discovery_read_reply(packet, size, &reply), "a room isn't a device reply");
@@ -283,9 +292,10 @@ static void test_room_packets()
     std::memset(longest.host_name, 'h', NET_DISCOVERY_ROOM_MAX_HOST);
     std::memset(longest.core_name, 'c', NET_DISCOVERY_ROOM_MAX_CORE);
     std::memset(longest.core_version, 'v', NET_DISCOVERY_ROOM_MAX_CORE);
+    std::memset(longest.core_build, 'f', NET_DISCOVERY_ROOM_MAX_CORE);
     std::memset(longest.game, 'g', NET_DISCOVERY_ROOM_MAX_GAME);
     size = net_discovery_write_room(packet, sizeof(packet), &longest);
-    check(size == NET_DISCOVERY_ROOM_MAX_PACKET && net_discovery_read_room(packet, size, &read) &&
+    check(size == NET_DISCOVERY_ROOM_MAX_PACKET && size == 361 && net_discovery_read_room(packet, size, &read) &&
               std::strlen(read.game) == NET_DISCOVERY_ROOM_MAX_GAME,
           "room: every text at its longest");
     check(NET_DISCOVERY_ROOM_MAX_PACKET <= NET_DISCOVERY_ROOMS_REQUEST_SIZE * 9 / 2, "room: at most 4.5 times the request");
@@ -309,12 +319,24 @@ static void test_room_packets()
     std::snprintf(bad.core_name, sizeof(bad.core_name), "%s", "m\xC3\xA9lon");
     size = net_discovery_write_room(packet, sizeof(packet), &bad);
     check(!net_discovery_read_room(packet, size, &read), "room: a core that isn't printable ASCII refused");
+    bad = room;
+    std::snprintf(bad.core_build, sizeof(bad.core_build), "%s", "a1b2g3");
+    size = net_discovery_write_room(packet, sizeof(packet), &bad);
+    check(!net_discovery_read_room(packet, size, &read), "room: a build that isn't hex digits refused");
+    bad.core_build[0] = '\0';
+    size = net_discovery_write_room(packet, sizeof(packet), &bad);
+    check(net_discovery_read_room(packet, size, &read) && read.core_build[0] == '\0', "room: an empty build reads");
+    size = net_discovery_write_room(packet, sizeof(packet), &room);
+    packet[NET_DISCOVERY_ROOM_HEADER_SIZE] = 200;
+    check(!net_discovery_read_room(packet, size, &read), "room: a text longer than its limit refused");
     size = net_discovery_write_room(packet, sizeof(packet), &room);
     packet[NET_DISCOVERY_ROOM_HEADER_SIZE + 3] = 0;   // inside the host's name
     check(!net_discovery_read_room(packet, size, &read), "room: a NUL in a text refused");
     size = net_discovery_write_room(packet, sizeof(packet), &room);
-    packet[5] = 2;
-    check(!net_discovery_read_room(packet, size, &read), "room: another version refused");
+    packet[5] = 1;
+    check(!net_discovery_read_room(packet, size, &read), "room: version 1 refused");
+    packet[5] = 3;
+    check(!net_discovery_read_room(packet, size, &read), "room: a newer version refused");
     bad = room;
     std::snprintf(bad.game, sizeof(bad.game), "%s", "Bad\tGame\x7F");
     std::snprintf(bad.host_name, sizeof(bad.host_name), "%s", "Kitchen\nPC");
