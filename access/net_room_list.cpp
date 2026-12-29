@@ -4,6 +4,7 @@
 #include "net_room_list.h"
 
 #include <cstring>
+#include "host_log.h"
 
 void net_room_list_set_own_key(NetRoomList* list, const uint8_t* public_key)
 {
@@ -19,6 +20,12 @@ bool net_room_list_take(NetRoomList* list, const NetEvent* event, double now)
     }
     if (list->own_known && std::memcmp(event->room.key_id, list->own_key_id, NET_DISCOVERY_KEY_ID_SIZE) == 0)
     {
+        if (!list->own_said)
+        {
+            // Said once: two copies of piccolo with one data folder share a key.
+            list->own_said = true;
+            host_log(LogLevel::info, "Network: a room with this device's own key answered; it isn't listed");
+        }
         return false;   // this device's own room: a device doesn't list itself
     }
     NetAddress address = event->address;
@@ -39,6 +46,12 @@ bool net_room_list_take(NetRoomList* list, const NetEvent* event, double now)
         list->count++;
         *slot = NetFoundRoom{};
         slot->address = address;
+        char where[64];
+        net_address_to_text(address, where, sizeof(where));
+        host_log(LogLevel::info, "Network: found \"%s\"'s room at %s on the local network (%s %s, mode %u, %u of %u seats free)",
+                 event->room.host_name, where, event->room.core_name, event->room.core_version,
+                 static_cast<unsigned>(event->room.mode), static_cast<unsigned>(event->room.seats_free),
+                 static_cast<unsigned>(event->room.seats));
     }
     slot->room = event->room;
     slot->seen_at = now;

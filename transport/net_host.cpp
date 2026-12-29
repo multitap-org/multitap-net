@@ -122,6 +122,13 @@ static void answer_rooms_request(NetHost* host, const ENetAddress* from, uint32_
     if (packet_size > 0 && send_raw(host->enet, from, packet, packet_size))
     {
         host->rooms_requests_answered++;
+        if (host->rooms_requests_answered == 1 || host->rooms_requests_answered % 100 == 0)
+        {
+            char where[64];
+            net_address_to_text(net_address_from_enet(from), where, sizeof(where));
+            host_log(LogLevel::info, "Network: told %s about our room on the local network (%llu asked so far)", where,
+                     static_cast<unsigned long long>(host->rooms_requests_answered));
+        }
     }
 }
 

@@ -34,6 +34,7 @@ struct NetRoomList
     double       next_ask = 0.0;
     uint8_t      own_key_id[NET_DISCOVERY_KEY_ID_SIZE] = {};   // this device's (its own room is dropped)
     bool         own_known = false;
+    bool         own_said = false;    // the own room's answer was logged
     uint32_t     revision = 0;   // moves on whenever `found` changes (a room refreshed too)
 };
 
