@@ -59,7 +59,15 @@ void net_access_netplay_refuse_app(NetAccess* access, uint32_t index, NetAccessE
 bool net_access_on_guest_message(NetAccess* access, uint32_t index, const NetSessionEvent* session_event,
                                  NetAccessEvent* event);
 
+// net_access_guest.cpp: public rooms
+// Guests may come: the private link, the public room or both are open.
+bool net_access_guest_way_open(const NetAccess* access);
+// The public room as it stands now (seats), handed to the signaling.
+void net_access_public_refresh(NetAccess* access);
+
 // net_access_guest.cpp: LAN asks
+// Whether a message from an asking peer is allowed (then it's taken here).
+bool net_access_on_asking_message(NetAccess* access, uint32_t index, const NetSessionEvent* session_event);
 // netplay ask from an unpaired peer.
 void net_access_on_guest_ask(NetAccess* access, uint32_t index, const uint8_t* data, size_t size,
                              NetAccessEvent* event, bool* filled);

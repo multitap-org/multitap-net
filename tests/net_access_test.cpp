@@ -1609,7 +1609,7 @@ static void test_link_events(const char* folder)
 // Every refusal has its own key and English words; none has none.
 static void test_refusal_keys()
 {
-    const uint32_t count = static_cast<uint32_t>(NetClientRefusal::guest_refused) + 1;
+    const uint32_t count = static_cast<uint32_t>(NetClientRefusal::guest_other_host) + 1;
     bool all = true;
     bool distinct = true;
     for (uint32_t i = 1; i < count; i++)
@@ -2230,13 +2230,18 @@ static void raw_send(RawGuest* guest, NetChannel channel, const uint8_t* data, s
     net_session_send(&guest->session, guest->peer, channel, data, size);
 }
 
-// Connects guest `index` with the link's token; says `app` after its hello
-// unless `say_app` is false. Waits a little for the answer.
-static RawGuest* raw_join(NetplayLoop* loop, uint32_t index, NetAppKind app, bool say_app)
+// Connects guest `index` with `link`'s token, as `key` (nullptr: a new one);
+// says `app` after its hello unless `say_app` is false. Waits a little for the answer.
+static RawGuest* raw_join_link(NetplayLoop* loop, uint32_t index, const NetGuestLink* link, const NetKeypair* key,
+                               NetAppKind app, bool say_app)
 {
     RawGuest* guest = new RawGuest();
     loop->guests[index] = guest;
     net_keypair_generate(&guest->key);
+    if (key != nullptr)
+    {
+        guest->key = *key;
+    }
     net_session_create_client(&guest->session, &guest->key);
     net_session_connect(&guest->session, loop->address, &guest->peer);
     for (int i = 0; i < 200 && !guest->secured && !guest->closed; i++)
@@ -2244,7 +2249,7 @@ static RawGuest* raw_join(NetplayLoop* loop, uint32_t index, NetAppKind app, boo
         netplay_pump(loop, 5);
     }
     uint8_t mac[NET_GUEST_MAC_SIZE];
-    net_guest_mac(&loop->link, false, guest->handshake_hash, mac);
+    net_guest_mac(link, false, guest->handshake_hash, mac);
     uint8_t hello[NET_GUEST_MAX_MESSAGE];
     raw_send(guest, NetChannel::control, hello, net_guest_write_hello(hello, sizeof(hello), mac, "Guest"));
     if (say_app)
@@ -2254,6 +2259,12 @@ static RawGuest* raw_join(NetplayLoop* loop, uint32_t index, NetAppKind app, boo
     }
     netplay_pump(loop, 150);
     return guest;
+}
+
+// The same with the loop's own link.
+static RawGuest* raw_join(NetplayLoop* loop, uint32_t index, NetAppKind app, bool say_app)
+{
+    return raw_join_link(loop, index, &loop->link, nullptr, app, say_app);
 }
 
 static void raw_leave(NetplayLoop* loop, uint32_t index)
@@ -2969,6 +2980,211 @@ static void test_netplay_lan(const char* folder)
     delete loop;
 }
 
+// Whether the welcome `guest` got proves `link` (what a guest checks).
+static bool raw_welcomed_by(const RawGuest* guest, const NetGuestLink* link)
+{
+    uint8_t expected[NET_GUEST_MAC_SIZE];
+    net_guest_mac(link, true, guest->handshake_hash, expected);
+    for (size_t i = 0; i < guest->control.size(); i++)
+    {
+        uint8_t mac[NET_GUEST_MAC_SIZE];
+        NetGuestLevel level = NetGuestLevel::watch;
+        if (net_guest_read_welcome(guest->control[i].data(), guest->control[i].size(), mac, &level))
+        {
+            return std::memcmp(mac, expected, sizeof(mac)) == 0;
+        }
+    }
+    return false;
+}
+
+// Answers the ask at `peer` and lets it act.
+static bool public_answer(NetplayLoop* loop, uint32_t peer, bool accept)
+{
+    const NetAccessPeer* asking = net_access_guest_asking(&loop->host, peer);
+    bool answered = asking != nullptr && net_access_guest_answer(&loop->host, peer, asking->key, accept);
+    netplay_pump(loop, 150);
+    return answered;
+}
+
+// A public room beside the private link (net_access_public_open): its guests
+// are asked about, the link's join at once, and everything else is one for both.
+static void test_public_room(const char* folder)
+{
+    std::string host_trust = std::string(folder) + "/public_host_devices.cfg";
+    std::remove(host_trust.c_str());
+    NetKeypair host_key;
+    net_keypair_generate(&host_key);
+    NetDeviceInfo host_info = make_info("Living room", NetAppKind::piccolo, NET_CAPS_ALL, NET_CAP_SHARE);
+    NetplayLoop* loop = new NetplayLoop();
+    NetAccess* host = &loop->host;
+    check(net_access_create(host, 0, &host_info, &host_key, host_trust.c_str()), "public: host created");
+    net_address_from_text("127.0.0.1", net_host_port(&host->session.host), &loop->address);
+    uint8_t owner[NET_GUEST_OWNER_KEY_SIZE];
+    NetGuestLink listed;
+    check(net_guest_link_make(&loop->link) && net_guest_public_link_make(owner, &listed), "public: both links");
+
+    // What the list says: only what the beacon takes.
+    BeaconRoomInfo info;
+    std::snprintf(info.title, sizeof(info.title), "%s", "Lotus Racer");
+    check(!net_access_public_open(host, owner, &info, 2, 1) && !host->public_open, "public: a room with no core isn't one");
+    std::snprintf(info.core_name, sizeof(info.core_name), "%s", "lotus");
+    std::snprintf(info.title, sizeof(info.title), "%s", "get it at example.com/x");
+    check(!net_access_public_open(host, owner, &info, 2, 1), "public: a title with an address is refused here already");
+    std::snprintf(info.title, sizeof(info.title), "%s", "Lotus Racer");
+    check(net_access_public_open(host, owner, &info, 2, 1), "public: a room with no private link");
+    uint8_t want_check[NET_GUEST_HOST_CHECK_SIZE];
+    net_guest_host_check(&listed.meeting, host_key.public_key, want_check);
+    BeaconRoomInfo shown;
+    check(beacon_room_info_decode(host->signal.listing.info, &shown) && shown.player_seats == 2 &&
+              shown.spectator_seats == 1 && shown.players_in == 0 &&
+              std::memcmp(shown.host_check, want_check, sizeof(want_check)) == 0,
+          "public: the seats and the host check are filled in");
+
+    // The private link's token isn't one here yet.
+    RawGuest* early = raw_join(loop, 0, NetAppKind::piccoletto, true);
+    netplay_pump(loop, 100);
+    check(early->closed && early->control.size() <= 1, "public: a link that isn't open is closed without a word");
+    raw_leave(loop, 0);
+    net_access_guest_open(host, &loop->link, 2, 1);
+    check(host->signal.rooms.size() == 2 && host->beacon.ids.size() == 2, "public: two guest rooms side by side");
+
+    // A stream's guest from the list is asked about, and says its app while it waits.
+    size_t from = loop->events.size();
+    RawGuest* asker = raw_join_link(loop, 1, &listed, nullptr, NetAppKind::piccoletto, true);
+    NetAccessEvent asked;
+    check(host_count(loop, NetAccessEventType::guest_asking, from, &asked) == 1 && asked.guest_public && asked.guest &&
+              host_count(loop, NetAccessEventType::guest_joined, from, nullptr) == 0 &&
+              !raw_got_type(asker, static_cast<uint8_t>(NetGuestMessage::welcome)) && !asker->closed,
+          "public: a guest from the list waits for the host's answer");
+    const NetAccessPeer* asking = net_access_guest_asking(host, asked.peer);
+    check(asking != nullptr && asking->has_guest_app && asking->guest_app == NetAppKind::piccoletto,
+          "public: its app right behind the hello is taken");
+    // Meanwhile the link's guest joins at once.
+    from = loop->events.size();
+    RawGuest* friend_guest = raw_join(loop, 2, NetAppKind::piccoletto, true);
+    NetAccessEvent joined;
+    check(host_count(loop, NetAccessEventType::guest_joined, from, &joined) == 1 && !joined.guest_public &&
+              joined.guest_level == NetGuestLevel::play && raw_welcomed_by(friend_guest, &loop->link) &&
+              host_count(loop, NetAccessEventType::guest_asking, from, nullptr) == 0,
+          "public: the link's guest joins at once, unasked");
+    netplay_pump(loop, 20);
+    check(beacon_room_info_decode(host->signal.listing.info, &shown) && shown.players_in == 1,
+          "public: the list hears of the seat taken");
+    from = loop->events.size();
+    check(public_answer(loop, asked.peer, true) && host_count(loop, NetAccessEventType::guest_joined, from, &joined) == 1 &&
+              joined.guest_public && joined.peer == asked.peer && raw_welcomed_by(asker, &listed),
+          "public: accepted, it joins, and the welcome proves its own link");
+
+    // Kick works on it as on any guest, and its closed says where it came from.
+    from = loop->events.size();
+    net_access_guest_kick(host, joined.peer);
+    netplay_pump(loop, 150);
+    NetAccessEvent closed;
+    check(raw_got_bye(asker, NetGuestBye::kicked) && host_count(loop, NetAccessEventType::closed, from, &closed) == 1 &&
+              closed.guest_public,
+          "public: kicked");
+    raw_leave(loop, 1);
+
+    // Refused: told so, and not shown again for a while.
+    NetKeypair stranger;
+    net_keypair_generate(&stranger);
+    from = loop->events.size();
+    asker = raw_join_link(loop, 1, &listed, &stranger, NetAppKind::piccoletto, true);
+    host_count(loop, NetAccessEventType::guest_asking, from, &asked);
+    NetAccessEvent ended;
+    check(public_answer(loop, asked.peer, false) && raw_got_bye(asker, NetGuestBye::ask_refused) &&
+              host_count(loop, NetAccessEventType::guest_ask_ended, from, &ended) == 1 && ended.guest_public,
+          "public: refused");
+    raw_leave(loop, 1);
+    from = loop->events.size();
+    asker = raw_join_link(loop, 1, &listed, &stranger, NetAppKind::piccoletto, true);
+    check(raw_got_bye(asker, NetGuestBye::ask_refused) &&
+              host_count(loop, NetAccessEventType::guest_asking, from, nullptr) == 0,
+          "public: refused a moment ago, the host isn't asked again");
+    raw_leave(loop, 1);
+    // ... by the list. With the private link it's a friend again.
+    from = loop->events.size();
+    raw_join_link(loop, 1, &loop->link, &stranger, NetAppKind::piccoletto, true);
+    check(host_count(loop, NetAccessEventType::guest_joined, from, &joined) == 1 && !joined.guest_public,
+          "public: the same device joins with the private link");
+    // Banned: neither way.
+    net_access_ban_guest(host, joined.peer);
+    netplay_pump(loop, 150);
+    raw_leave(loop, 1);
+    from = loop->events.size();
+    asker = raw_join_link(loop, 1, &listed, &stranger, NetAppKind::piccoletto, true);
+    check(raw_got_bye(asker, NetGuestBye::kicked) && loop->events.size() == from, "public: a banned guest is out by both ways");
+    raw_leave(loop, 1);
+
+    // Two asks at once and no more; anything else said while asking ends it.
+    from = loop->events.size();
+    raw_join_link(loop, 3, &listed, nullptr, NetAppKind::piccolo, true);
+    raw_join_link(loop, 4, &listed, nullptr, NetAppKind::piccolo, true);
+    RawGuest* third = raw_join_link(loop, 5, &listed, nullptr, NetAppKind::piccolo, true);
+    check(host_count(loop, NetAccessEventType::guest_asking, from, nullptr) == NET_ACCESS_MAX_ASKING &&
+              raw_got_bye(third, NetGuestBye::ask_refused),
+          "public: only so many asks wait");
+    from = loop->events.size();
+    const uint8_t start[1] = {70};
+    raw_send(loop->guests[3], NetChannel::control, start, sizeof(start));
+    netplay_pump(loop, 150);
+    check(host_count(loop, NetAccessEventType::guest_ask_ended, from, &ended) == 1 && loop->guests[3]->closed &&
+              ended.guest_bye == NetGuestBye::none,
+          "public: anything but its app while it asks ends the ask");
+
+    // Off the list: the one still asking hears it ended, the link's guest stays.
+    from = loop->events.size();
+    net_access_public_close(host);
+    check(host->signal.rooms.size() == 1 && host->beacon.ids.size() == 1, "public: closed, its room goes");
+    netplay_pump(loop, 150);
+    check(raw_got_bye(loop->guests[4], NetGuestBye::ended) &&
+              host_count(loop, NetAccessEventType::guest_ask_ended, from, &ended) == 1 &&
+              ended.guest_bye == NetGuestBye::ended && net_access_guest_count(host) == 1 && !friend_guest->closed,
+          "public: its ask ends with it, the guests who are in stay");
+    asker = raw_join_link(loop, 6, &listed, nullptr, NetAppKind::piccolo, true);
+    netplay_pump(loop, 100);
+    check(asker->closed, "public: its token is nobody's now");
+    for (uint32_t i = 2; i < 7; i++)
+    {
+        raw_leave(loop, i);
+    }
+    net_access_guest_close(host);
+    netplay_pump(loop, 100);
+
+    // A netplay room: the app first (piccolo only), then the ask, then the seat and the room.
+    check(net_guest_public_link_make(owner, &listed) && net_access_public_open(host, owner, &info, 1, 0),
+          "public: a netplay room");
+    NetGuestNetplayRoom room;
+    net_guest_core_set(&room.core, "mGBA", "0.10.3", "a1b2c3");
+    net_access_guest_set_netplay(host, &room);
+    netplay_pump(loop, 20);
+    check(beacon_room_info_decode(host->signal.listing.info, &shown) && shown.player_seats == 3 &&
+              shown.spectator_seats == 0,
+          "public: the netplay room's seats are listed");
+    from = loop->events.size();
+    RawGuest* phone = raw_join_link(loop, 0, &listed, nullptr, NetAppKind::piccoletto, true);
+    NetAccessEvent refused;
+    check(raw_got_bye(phone, NetGuestBye::netplay_app) &&
+              host_count(loop, NetAccessEventType::netplay_refused, from, &refused) == 1 && refused.guest_public &&
+              host_count(loop, NetAccessEventType::guest_asking, from, nullptr) == 0,
+          "public: a piccoletto never gets to ask in a netplay room");
+    raw_leave(loop, 0);
+    from = loop->events.size();
+    asker = raw_join_link(loop, 0, &listed, nullptr, NetAppKind::piccolo, true);
+    check(host_count(loop, NetAccessEventType::guest_asking, from, &asked) == 1 && asked.guest_public &&
+              raw_seat(asker) == 0,
+          "public: a piccolo asks for a netplay seat");
+    check(public_answer(loop, asked.peer, true) && raw_seat(asker) == 1 && raw_welcomed_by(asker, &listed),
+          "public: accepted, it gets its seat and the room");
+    net_access_guest_close(host);
+    netplay_pump(loop, 150);
+    check(raw_got_bye(asker, NetGuestBye::ended) && !host->public_open && host->signal.rooms.empty(),
+          "public: the session's end is the public room's too");
+    raw_leave(loop, 0);
+    net_access_destroy(host);
+    delete loop;
+}
+
 // The ask message (net_guest.h): exact, its name cleaned.
 static void test_ask_message()
 {
@@ -3030,6 +3246,7 @@ int main(int argc, char** argv)
         test_netplay_host(argv[1]);
         test_netplay_client(argv[1]);
         test_netplay_lan(argv[1]);
+        test_public_room(argv[1]);
     }
     else
     {
