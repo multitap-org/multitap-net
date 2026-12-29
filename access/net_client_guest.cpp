@@ -31,6 +31,8 @@ void net_client_guest_done(NetClient* client)
     client->session.identity = client->home_identity;
     net_keypair_wipe(&client->home_identity);
     net_guest_link_wipe(&client->guest_link);
+    client->has_host_check = false;
+    std::memset(client->host_check, 0, sizeof(client->host_check));
     client->guest = false;
     client->guest_asking = false;
     std::memset(client->ask_key_id, 0, sizeof(client->ask_key_id));
@@ -78,6 +80,54 @@ bool net_client_join_guest(NetClient* client, const NetGuestLink* link, const Ne
     }
     return true;
 }
+
+// --- public rooms -----------------------------------------------------------
+
+bool net_client_join_public(NetClient* client, const NetGuestLink* link, const uint8_t* host_check,
+                            const NetAddress* servers, uint32_t count)
+{
+    // (Without WebRTC to go on to, or with it, the check is the same: it is
+    // looked at once the handshake says who answered.)
+    if (!net_client_join_guest(client, link, servers, count))
+    {
+        return false;
+    }
+    client->has_host_check = true;
+    std::memcpy(client->host_check, host_check, sizeof(client->host_check));
+    return true;
+}
+
+bool net_client_other_public_host(const NetClient* client, const uint8_t* remote_key)
+{
+    if (!client->guest || !client->has_host_check)
+    {
+        return false;
+    }
+    uint8_t met[NET_GUEST_HOST_CHECK_SIZE];
+    net_guest_host_check(&client->guest_link.meeting, remote_key, met);
+    return crypto_verify32(met, client->host_check) != 0;
+}
+
+bool net_client_leave_other_host(NetClient* client, NetClientEvent* event)
+{
+    if (!client->via_signal)
+    {
+        // Over UDP anybody can have registered the room's meeting id. The
+        // signaling room is the owner key's alone, so the host is there.
+        host_log(LogLevel::warning, "Network: another device answered for the public room over UDP");
+        net_session_close(&client->session, client->peer);   // its `closed` is no one's: the peer changes below
+        net_beacon_client_stop(&client->beacon);
+        if (net_client_start_signal(client))
+        {
+            return false;
+        }
+        client->peer = NET_NO_PEER;   // closed already
+    }
+    net_client_refuse(client, NetClientRefusal::guest_other_host, true, event);
+    return true;
+}
+
+// --- asking on the LAN ------------------------------------------------------
 
 bool net_client_ask_room(NetClient* client, NetAddress address, const uint8_t* key_id)
 {
