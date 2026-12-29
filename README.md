@@ -45,6 +45,11 @@ What each part is:
   channels (`net_rtc_*`, signaling in `net_signal`) carry the same channels:
   libdatachannel natively, the browser's own WebRTC in Emscripten builds
   (`net_webrtc.js`).
+- **Public rooms**: a host's second guest room, listed by the beacon
+  (`net_access_public_open`; opened with PUBLISH in `net_signal`), whose guests
+  are always asked about. A visitor reads the list with `net_public_list`,
+  measures the latency to each host with `net_ping`, and joins with
+  `net_client_join_public`, which checks that it met the listed host.
 - **SHARE** (FILE TRANSFER in the apps): listing and copying files between
   devices granted SHARE. The messages are in `net_share`; the shared folders and
   the rules that keep every path inside them in `net_share_folders` (CONFIG

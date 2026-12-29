@@ -216,6 +216,7 @@ void net_signal_host_start(NetSignal* signal, const char* url)
     signal->listing.dropped = 0;
     signal->listing.refused = false;
     signal->listing.name[0] = '\0';
+    net_ping_host_clear(&signal->pings);
 }
 
 static void keep_peer(const NetSignal* signal, NetSignalRoom* room)
