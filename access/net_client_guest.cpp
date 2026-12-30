@@ -332,7 +332,9 @@ void net_client_send_guest_hello(NetClient* client)
     uint8_t mac[NET_GUEST_MAC_SIZE];
     net_guest_mac(&client->guest_link, false, client->handshake_hash, mac);
     uint8_t hello[NET_GUEST_MAX_MESSAGE];
-    size_t hello_size = net_guest_write_hello(hello, sizeof(hello), mac, client->name.c_str());
+    // (A public room from the list: strangers, its host makes a name up for us.)
+    const char* name = client->has_host_check ? "" : client->name.c_str();
+    size_t hello_size = net_guest_write_hello(hello, sizeof(hello), mac, name);
     net_session_send(&client->session, client->peer, NetChannel::control, hello, hello_size);
     // Which app we are and our game, right behind it: a netplay room waits for
     // it (an older host drops it).

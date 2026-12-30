@@ -2874,6 +2874,11 @@ static void test_netplay_who(const char* folder)
     check(host_count(loop, NetAccessEventType::guest_asking, from, &asked) == 1 && asked.guest_public &&
               asked.guest_game.crc == 33 && std::strcmp(asked.guest_game.name, "Ruby") == 0,
           "who: a public guest asks with its game");
+    const char* made_up = net_access_guest_asking(host, asked.peer)->guest_name;
+    const char* space = std::strchr(made_up, ' ');
+    check(std::strcmp(made_up, "Guest") != 0 && std::strcmp(made_up, "Lively Lynx") != 0 && space != nullptr &&
+              space[1] == made_up[0] && std::strcmp(asked.info.name, made_up) == 0,
+          "who: by a made-up name, not its own nor the room's");
     check(raw_count(stranger, NetGuestNetplay::players, nullptr) == 0, "who: asking, it isn't told who is in");
     check(net_access_guest_answer(host, asked.peer, asked.key, true), "who: ACCEPT");
     netplay_pump(loop, 150);
@@ -3402,6 +3407,7 @@ static void test_public_room(const char* folder)
               joined.guest_level == NetGuestLevel::play && raw_welcomed_by(friend_guest, &loop->link) &&
               host_count(loop, NetAccessEventType::guest_asking, from, nullptr) == 0,
           "public: the link's guest joins at once, unasked");
+    check(std::strcmp(joined.info.name, "Guest") == 0, "public: and by its own name");
     netplay_pump(loop, 20);
     check(beacon_room_info_decode(host->signal.listing.info, &shown) && shown.players_in == 1,
           "public: the list hears of the seat taken");

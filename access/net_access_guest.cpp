@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "beacon_room_names.h"
 #include "host_log.h"
 #include "host_utf8.h"
 #include "monocypher.h"
@@ -163,6 +164,42 @@ static void guest_enter(NetAccess* access, uint32_t index, NetAccessEvent* event
     guest_admit(access, index, event, filled);
 }
 
+static bool name_in_room(const NetAccess* access, uint32_t index, const char* name)
+{
+    if (std::strcmp(access->signal.listing.name, name) == 0)
+    {
+        return true;   // the host's
+    }
+    for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
+    {
+        const NetAccessPeer* other = &access->peers[i];
+        bool there = guest_in(other) || other->state == NetAccessPeerState::asking;
+        if (i != index && there && std::strcmp(other->guest_name, name) == 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A stranger's name in a public room: made up as the room's, from its key (the
+// same one when the same key comes back), and nobody else's in the room.
+static void make_up_name(NetAccess* access, uint32_t index)
+{
+    NetAccessPeer* peer = &access->peers[index];
+    uint32_t first = static_cast<uint32_t>(peer->key[0]) | static_cast<uint32_t>(peer->key[1]) << 8;
+    char name[BEACON_ROOM_MAX_NAME + 1];
+    for (uint32_t i = 0; i <= NET_MAX_PEERS + 1; i++)   // (more names than can be taken)
+    {
+        beacon_room_name(first + i, name);
+        if (!name_in_room(access, index, name))
+        {
+            break;
+        }
+    }
+    std::snprintf(peer->guest_name, sizeof(peer->guest_name), "%s", name);
+}
+
 // guest_hello from a device we don't know: the link's token, for this very
 // connection. Anything wrong is closed without a word (no dialog, no reply).
 void net_access_on_guest_hello(NetAccess* access, uint32_t index, const uint8_t* data, size_t size,
@@ -194,6 +231,10 @@ void net_access_on_guest_hello(NetAccess* access, uint32_t index, const uint8_t*
         return;
     }
     std::snprintf(peer->guest_name, sizeof(peer->guest_name), "%s", name);
+    if (peer->guest_public)
+    {
+        make_up_name(access, index);
+    }
     if (access->netplay)
     {
         // A netplay room takes piccolo only: the answer waits for its app

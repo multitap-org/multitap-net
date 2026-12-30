@@ -244,7 +244,7 @@ bool   net_guest_read_port(const uint8_t* data, size_t size, uint8_t* port);
 //                           room, and to all of them whenever a seat is taken,
 //                           freed or changes ready (its core passed the check:
 //                           link traffic flows). A guest's name is the one it
-//                           gave. The host's is the one its guests may already
+//                           gave (a public room's: made up by the host). The host's is the one its guests may already
 //                           know, "" if there's none (net_access.h, "Netplay
 //                           rooms").
 // [core] = [name length][library_name][version length][version][build length]

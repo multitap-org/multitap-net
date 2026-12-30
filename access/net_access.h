@@ -90,6 +90,9 @@
 // as a LAN ask is, with the same answers, waits and refusals (net_access_guest_answer,
 // NET_ACCESS_ASK_SECONDS, NET_ACCESS_REFUSED_SECONDS), and its events say
 // `guest_public`. A banned one gets the kicked bye, as by the private link.
+// Whatever it calls itself, everybody in the room sees a made-up name like the
+// room's own ("Lively Lynx"; Andrés, 2026-12-30: real nicknames only on the
+// local network and in private rooms).
 // While it is open, an unpaired connection from outside the local network is a
 // stranger: it never learns this device's name (pairing_needed says pairing is
 // closed and carries the public room's name, or none; discovery and ROOMS

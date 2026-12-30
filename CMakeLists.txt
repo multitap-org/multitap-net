@@ -250,6 +250,9 @@ find_package(Threads REQUIRED)   # the share engine's copy thread, the RTC callb
 target_link_libraries(multitap_net PUBLIC host_common Threads::Threads multitap_dep_beacon_wire
                       PRIVATE multitap_dep_enet multitap_dep_monocypher)
 multitap_set_project_flags(multitap_net)
+# A public room's guests get made-up names from the same words as the rooms (net_access_guest.cpp).
+target_sources(multitap_net PRIVATE "${MULTITAP_BEACON}/server/beacon_room_names.cpp")
+target_include_directories(multitap_net PRIVATE "${MULTITAP_BEACON}/server")
 
 # What frontends-common (added after this folder) needs to know: which
 # transports are built, for its own tests.
