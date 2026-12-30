@@ -15,13 +15,13 @@
 void net_access_send_refusal(NetAccess* access, uint32_t index)
 {
     net_access_send_control(access, index, net_message_write_pair_result(access->out.data(), access->out.size(), false));
-    net_session_close(&access->session, index);
+    net_access_close_peer(access, index);
 }
 
 void net_access_send_full(NetAccess* access, uint32_t index)
 {
     net_access_send_control(access, index, net_message_write_full(access->out.data(), access->out.size()));
-    net_session_close(&access->session, index);
+    net_access_close_peer(access, index);
 }
 
 // What a device would get here by default: what it uses and we offer; for an
@@ -42,9 +42,7 @@ static NetCaps default_grants(const NetAccess* access, const NetAccessPeer* peer
 // `requested` or `pairing` with shown_code) ends with that code: cancelled,
 // expired, replaced or used by another device, the code is gone and so must be
 // what would finish with it, or a device that saw it could still pair with the
-// old ticks for the rest of its request time. Told it was refused; the state
-// goes to none at once so that nothing it sends while the connection closes can
-// finish the pairing.
+// old ticks for the rest of its request time. Told it was refused, and closed.
 static void end_shown_pairings(NetAccess* access)
 {
     for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
@@ -60,7 +58,7 @@ static void end_shown_pairings(NetAccess* access)
         crypto_wipe(peer->code, sizeof(peer->code));
         peer->shown_code = false;
         net_access_send_refusal(access, i);
-        peer->state = NetAccessPeerState::none;
+        peer->state = NetAccessPeerState::none;   // its `closed` isn't reported: the code's end says it
     }
 }
 
@@ -259,7 +257,7 @@ void net_access_refuse_pairing(NetAccess* access, uint32_t index)
         return;
     }
     NetAccessPeer* peer = &access->peers[index];
-    if (peer->state != NetAccessPeerState::requested && peer->state != NetAccessPeerState::pairing)
+    if (peer->closing || (peer->state != NetAccessPeerState::requested && peer->state != NetAccessPeerState::pairing))
     {
         return;
     }
@@ -267,6 +265,8 @@ void net_access_refuse_pairing(NetAccess* access, uint32_t index)
     {
         access->refused_keys.insert(access->refused_keys.end(), peer->key, peer->key + NET_KEY_SIZE);
     }
+    crypto_wipe(peer->isk, sizeof(peer->isk));
+    crypto_wipe(peer->code, sizeof(peer->code));
     net_access_send_refusal(access, index);
 }
 

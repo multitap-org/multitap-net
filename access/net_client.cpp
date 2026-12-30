@@ -255,6 +255,7 @@ bool net_client_connect(NetClient* client, NetAddress address, bool pair)
     {
         net_session_set_timeout(&client->session, client->peer, client->timeout_ping_ms, client->timeout_ms);
     }
+    client->closing = false;
     client->direct_address = address;   // kept in the host's record once it's ready
     client->reach_beacon.clear();
     client->state = NetClientState::connecting;
@@ -657,7 +658,7 @@ static void on_closed(NetClient* client, bool timed_out, NetClientEvent* event)
     bool via_beacon = client->via_beacon;
     // UDP punched but ENet never connected: WebRTC through the
     // signaling before giving up (the same flow, another transport).
-    if (via_beacon && !client->via_signal && state == NetClientState::connecting)
+    if (via_beacon && !client->via_signal && state == NetClientState::connecting && !client->closing)
     {
         net_beacon_client_stop(&client->beacon);
         if (net_client_start_signal(client))
@@ -991,6 +992,7 @@ void net_client_close(NetClient* client)
     }
     if (client->state != NetClientState::idle)
     {
+        client->closing = true;
         net_session_close(&client->session, client->peer);
     }
 }

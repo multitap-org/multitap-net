@@ -848,7 +848,7 @@ static void test_slots(const char* folder)
     net_paired_links_sync(links, nullptr, 0);
     pump_for(loop, 150);
     check(made_count(links) == 1, "slots: let go, its client stays a moment");
-    pump_for(loop, static_cast<int>((NET_LINK_DROP_SECONDS + NET_LINK_DROP_LATE_SECONDS) * 1000.0) + 300);
+    pump_for(loop, static_cast<int>(NET_LINK_DROP_SECONDS * 1000.0) + 300);
     check(made_count(links) == 0, "slots: then it's destroyed");
 
     // A new device takes the slot whose client is still there.
@@ -871,7 +871,7 @@ static void test_slots(const char* folder)
     check(first < NET_PAIRED_LINKS_MAX && second == first && made_count(links) == 1,
           "slots: a new device reuses the made slot (no second client)");
     net_paired_links_sync(links, nullptr, 0);
-    pump_for(loop, static_cast<int>((NET_LINK_DROP_SECONDS + NET_LINK_DROP_LATE_SECONDS) * 1000.0) + 300);
+    pump_for(loop, static_cast<int>(NET_LINK_DROP_SECONDS * 1000.0) + 300);
 
     // WebRTC instances: four slots hold one each and are still closing; a
     // fifth device through the beacon waits until one goes.
@@ -893,9 +893,12 @@ static void test_slots(const char* folder)
                 if (link->made)
                 {
                     // As if each had tried through the beacon (an instance
-                    // each) and were still connecting when let go.
+                    // each), still connecting to nobody when let go.
                     net_session_enable_rtc(&link->client.session, nullptr);
-                    link->client.state = NetClientState::connecting;
+                    link->client.state = NetClientState::idle;
+                    NetAddress nobody;
+                    net_address_from_text("127.0.0.1", 9, &nobody);
+                    check(net_client_connect(&link->client, nobody, false), "slots: a try nobody answers");
                 }
             }
         }
@@ -920,7 +923,7 @@ static void test_slots(const char* folder)
               "slots: a fifth link through the beacon waits while four instances are held");
         bool tried = false;
         start = net_seconds();
-        while (!tried && net_seconds() - start < 2.0 * (NET_LINK_DROP_SECONDS + NET_LINK_DROP_LATE_SECONDS))
+        while (!tried && net_seconds() - start < 2.0 * (NET_LINK_DROP_SECONDS + 1.0))
         {
             pump_once(loop);
             std::lock_guard<std::mutex> guard(links->lock);

@@ -33,6 +33,10 @@ bool net_access_on_link_message(NetAccess* access, uint32_t index, const NetSess
 // net_access.cpp: counts, and what paired links say
 void net_access_session_timers(NetAccess* access, uint32_t peer);
 
+// Closes a peer once what was sent to it left (ENet delivers queued messages
+// before disconnecting); nothing that still comes from it is taken.
+void net_access_close_peer(NetAccess* access, uint32_t index);
+
 // net_access_pairing.cpp: refusals and default grants
 void net_access_send_refusal(NetAccess* access, uint32_t index);
 // full, then closes: no place for another session or link (NET_MAX_SESSIONS / NET_MAX_LINKS).

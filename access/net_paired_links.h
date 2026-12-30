@@ -51,9 +51,8 @@
 // NET_PAIRED_LINKS_REMOTE_MAX of them (a browser has a few WebRTC instances:
 // net_rtc_emscripten.cpp). A link's client holds its WebRTC instance until
 // the client goes: a slot let go has its client destroyed once its close is
-// done (NET_LINK_DROP_SECONDS at the earliest, NET_LINK_DROP_LATE_SECONDS
-// more at the latest), a new device takes a slot whose client is still there
-// first, and no link starts a try through the beacon while
+// done (NET_LINK_DROP_SECONDS at the earliest), a new device takes a slot whose
+// client is still there first, and no link starts a try through the beacon while
 // NET_PAIRED_LINKS_REMOTE_MAX clients hold one, so the links never hold more
 // instances than that and the app's own clients always find one.
 //

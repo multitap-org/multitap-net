@@ -19,8 +19,8 @@
 
 var LibraryNetWebRtc = {
   $NetWebRtc: {
-    instances: [],   // NetRtc id -> {ring, buffered, queued, stun, ping, peers: [], pending: []}
-    sockets: [],     // socket id -> {ring, ws, pending: [], closed}
+    instances: [],   // NetRtc id -> {ring, buffered, queued, stun, ping, peers: [], pending: [], pendingBytes}
+    sockets: [],     // socket id -> {ring, ws, pending: [], pendingBytes, closed}
     timer: 0,
     encoder: null,
     decoder: null,
@@ -30,6 +30,8 @@ var LibraryNetWebRtc = {
     INPUT: 1,           // NetChannel::input, a ping's only channel
     LINK: 4,            // NetChannel::link
     LOST_SECONDS: 10,   // 'disconnected' this long = gone
+    MAX_MESSAGE: 70 * 1024,          // NET_RTC_MAX_MESSAGE (net_rtc.h)
+    MAX_PENDING: 32 * 1024 * 1024,   // what may wait for room in one ring: far more than a slow moment leaves
 
     // Ring offsets (bytes) and record header.
     HEAD: 0, TAIL: 4, SIZE: 8, DROPPED: 12, RELEASED: 16, DATA: 32,
@@ -122,14 +124,15 @@ var LibraryNetWebRtc = {
 
     // An event for C++. Data on an unreliable channel that doesn't fit is
     // dropped (as the network would); anything else waits in `pending`, in
-    // order, and the timer retries it.
+    // order, and the timer retries it. What comes from a peer is limited
+    // before it gets here (onmessage), so every record fits the ring.
     emit: function(owner, holder, kind, channel, index, bytes, droppable) {
-      if (holder.pending.length === 0 && NetWebRtc.write(holder.ring, kind, channel, owner, index, bytes)) return true;
-      if (droppable) return false;
+      if (holder.pending.length === 0 && NetWebRtc.write(holder.ring, kind, channel, owner, index, bytes)) return;
+      if (droppable) return;
       if (bytes && bytes.buffer === HEAPU8.buffer) bytes = bytes.slice();
       holder.pending.push([kind, channel, index, bytes]);
+      holder.pendingBytes += bytes ? bytes.length : 0;
       NetWebRtc.startTimer();
-      return true;
     },
 
     flush: function(owner, holder) {
@@ -137,6 +140,7 @@ var LibraryNetWebRtc = {
         var event = holder.pending[0];
         if (!NetWebRtc.write(holder.ring, event[0], event[1], owner, event[2], event[3])) return;
         holder.pending.shift();
+        holder.pendingBytes -= event[3] ? event[3].length : 0;
       }
     },
 
@@ -265,9 +269,15 @@ var LibraryNetWebRtc = {
           channel.onmessage = function(event) {
             if (peer.closed || !(event.data instanceof ArrayBuffer)) return;   // text: never ours
             var bytes = new Uint8Array(event.data);
-            if (!NetWebRtc.emit(id, instance, NetWebRtc.EV_RECEIVED, number, index, bytes, droppable) && !droppable) {
-              fail('no room for a reliable message');
+            if (bytes.length > NetWebRtc.MAX_MESSAGE) {
+              fail('a message of ' + bytes.length + ' bytes, more than ' + NetWebRtc.MAX_MESSAGE);
+              return;
             }
+            if (!droppable && instance.pendingBytes > NetWebRtc.MAX_PENDING) {
+              fail('no room for a reliable message');
+              return;
+            }
+            NetWebRtc.emit(id, instance, NetWebRtc.EV_RECEIVED, number, index, bytes, droppable);
           };
           channel.onbufferedamountlow = function() {
             if (!peer.closed) NetWebRtc.updateBuffered(instance, index, peer);
@@ -373,7 +383,7 @@ var LibraryNetWebRtc = {
     },
 
     openSocket: function(id, ring, url) {
-      var socket = {ring: ring, ws: null, pending: [], closed: false, reported: false};
+      var socket = {ring: ring, ws: null, pending: [], pendingBytes: 0, closed: false, reported: false};
       NetWebRtc.sockets[id] = socket;
       var closed = function() {
         if (socket.closed || socket.reported) return;
@@ -427,6 +437,7 @@ var LibraryNetWebRtc = {
           ping: channel === 1,
           peers: [],
           pending: [],
+          pendingBytes: 0,
         };
         NetWebRtc.startTimer();
         break;

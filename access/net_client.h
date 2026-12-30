@@ -205,6 +205,7 @@ struct NetClient
     std::vector<uint8_t> out;
     NetBeaconClient beacon;
     bool           via_beacon = false;   // this connection went through the beacon
+    bool           closing = false;      // net_client_close asked for this connection's end: nothing else is tried
     // WebRTC through the beacon's signaling (net_signal.h): the hosts that
     // are browsers, or when UDP didn't get through.
     NetSignal      signal;

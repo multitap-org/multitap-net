@@ -32,8 +32,7 @@
 //     NET_LINK_REMOTE_QUICK_TRIES, then at a wait that doubles up to
 //     NET_LINK_REMOTE_RETRY_MAX_SECONDS (the beacon is asked at each try:
 //     Andrés OK'd spacing them out). A slot let go keeps its client (its
-//     WebRTC instance) NET_LINK_DROP_SECONDS, NET_LINK_DROP_LATE_SECONDS more
-//     at most when its close hasn't finished.
+//     WebRTC instance) NET_LINK_DROP_SECONDS, or until its close is done.
 //   - presence through the beacon asked every NET_LINK_PRESENCE_SECONDS.
 //
 // Sessions (GAMEPAD, REMOTE PLAY, a guest's PLAY, file transfers: every
@@ -59,7 +58,6 @@ constexpr double   NET_LINK_REMOTE_RETRY_SECONDS = 0.25;
 constexpr uint32_t NET_LINK_REMOTE_QUICK_TRIES = 4;
 constexpr double   NET_LINK_REMOTE_RETRY_MAX_SECONDS = 3.0;
 constexpr double   NET_LINK_DROP_SECONDS = 5.0;
-constexpr double   NET_LINK_DROP_LATE_SECONDS = 1.0;
 constexpr double   NET_LINK_PRESENCE_SECONDS = 2.0;
 
 // Below the sessions and links (net_host.cpp): every peer's silence is
@@ -69,8 +67,8 @@ constexpr double   NET_LINK_PRESENCE_SECONDS = 2.0;
 // clock the screens' countdowns use. ENet's own timeout is set
 // NET_HOST_ENET_TIMEOUT_MARGIN_MS later (a backstop that never fires
 // first). A peer we close (net_host_disconnect) gets NET_HOST_CLOSE_GRACE_MS
-// for its goodbye: on a dead path it's let go then, never after the
-// session's hold.
+// from that moment for its goodbye, however long it was silent: on a dead
+// path it's let go then, never after the session's hold.
 constexpr uint32_t NET_HOST_ENET_TIMEOUT_MARGIN_MS = 2000;
 constexpr uint32_t NET_HOST_CLOSE_GRACE_MS = 1000;
 // net_host_destroy waits this long at most (it blocks) for the peers being

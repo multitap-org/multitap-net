@@ -221,13 +221,9 @@ static void step_link(NetPairedLinks* links, NetPairedLink* link, double now)
         {
             link->drop_at = now + NET_LINK_DROP_SECONDS;
         }
-        else if (now >= link->drop_at &&
-                 (client->state == NetClientState::idle || now >= link->drop_at + NET_LINK_DROP_LATE_SECONDS))
+        else if (now >= link->drop_at && client->state == NetClientState::idle)
         {
-            // Idle: its close went out (or it timed out). A try closed
-            // before it connected never says so (ENet resets it without an
-            // event): it goes a moment later all the same.
-            drop_client(link);
+            drop_client(link);   // idle: its close went out (or it timed out)
         }
         return;
     }

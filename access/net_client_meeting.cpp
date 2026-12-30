@@ -60,6 +60,7 @@ bool net_client_start_meeting(NetClient* client, const NetAddress* servers, uint
     client->reach_beacon.clear();   // a *_named call sets it once this started
     client->via_signal = false;
     client->udp_host_offline = false;
+    client->closing = false;
     client->peer = NET_NO_PEER;
     client->via_beacon = true;   // the beacon either way: UDP or its signaling
     if (count > 0 && net_beacon_client_start(&client->beacon, servers, count, id, net_seconds()))

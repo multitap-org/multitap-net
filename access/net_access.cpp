@@ -20,6 +20,12 @@ static void peer_reset(NetAccessPeer* peer)
     *peer = {};
 }
 
+void net_access_close_peer(NetAccess* access, uint32_t index)
+{
+    access->peers[index].closing = true;
+    net_session_close(&access->session, index);
+}
+
 void net_access_send_control(NetAccess* access, uint32_t peer, size_t size)
 {
     if (size > 0)
@@ -333,8 +339,7 @@ static void enforce_waiting_slot(NetAccess* access)
     }
     host_log(LogLevel::info, "Network: no place left: an unpaired device (peer %u) is closed to keep one for paired ones",
              static_cast<unsigned>(oldest));
-    access->peers[oldest].closing = true;
-    net_session_close(&access->session, oldest);
+    net_access_close_peer(access, oldest);
 }
 
 static void on_secured(NetAccess* access, const NetSessionEvent* session_event)
@@ -371,9 +376,8 @@ static void on_secured(NetAccess* access, const NetSessionEvent* session_event)
         // then closed. The ones before it keep their places.
         host_log(LogLevel::info, "Network: %u devices are already waiting: a new unpaired one is refused",
                  static_cast<unsigned>(places));
-        peer->closing = true;
         send_pairing_needed(access, index, false);
-        net_session_close(&access->session, index);   // sent first: ENet delivers queued messages before disconnecting
+        net_access_close_peer(access, index);
         return;
     }
     bool open = access->accept_pairing && waiting <= NET_MAX_WAITING_PEERS && !peer_stranger(access, peer) &&
@@ -387,8 +391,7 @@ static void on_secured(NetAccess* access, const NetSessionEvent* session_event)
     }
     else if (!open)
     {
-        // Sent first: ENet delivers queued messages before disconnecting.
-        net_session_close(&access->session, index);
+        net_access_close_peer(access, index);
     }
 }
 
@@ -467,7 +470,7 @@ static bool on_message(NetAccess* access, const NetSessionEvent* session_event, 
         return false;
     }
     NetAccessPeer* peer = &access->peers[index];
-    if (peer->state == NetAccessPeerState::none)
+    if (peer->closing || peer->state == NetAccessPeerState::none)
     {
         // Closed already, and this was on its way (a guest's app, sent right
         // behind the hello we refused): an answer would be a second refusal.
@@ -547,8 +550,7 @@ static bool on_message(NetAccess* access, const NetSessionEvent* session_event, 
     else if (peer->guest_only)
     {
         // Pairing is closed: only a guest_hello could have come.
-        net_session_close(&access->session, index);
-        peer->state = NetAccessPeerState::none;
+        net_access_close_peer(access, index);
     }
     else if (peer_stranger(access, peer))
     {
@@ -595,6 +597,10 @@ static bool check_timers(NetAccess* access, NetAccessEvent* event)
     for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
     {
         NetAccessPeer* peer = &access->peers[i];
+        if (peer->closing)
+        {
+            continue;
+        }
         bool waiting = peer->state == NetAccessPeerState::unpaired || peer->state == NetAccessPeerState::pairing ||
                        peer->state == NetAccessPeerState::hello_wait;
         bool requested = peer->state == NetAccessPeerState::requested;
@@ -619,8 +625,7 @@ static bool check_timers(NetAccess* access, NetAccessEvent* event)
         if ((waiting && now - peer->since > NET_ACCESS_PAIRING_STEP_SECONDS) || expired ||
             (hello && now - peer->since > NET_ACCESS_GUEST_HELLO_SECONDS))
         {
-            net_session_close(&access->session, i);
-            peer->since = now;   // closing takes a moment; don't repeat every frame
+            net_access_close_peer(access, i);
             if (expired && !peer->shown_code)
             {
                 // A request the frontend shows (one that took the shown code

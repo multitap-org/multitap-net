@@ -159,6 +159,7 @@ bool net_client_ask_room(NetClient* client, NetAddress address, const uint8_t* k
     {
         net_session_set_timeout(&client->session, client->peer, client->timeout_ping_ms, client->timeout_ms);
     }
+    client->closing = false;
     client->direct_address = address;
     client->reach_beacon.clear();
     client->state = NetClientState::connecting;

@@ -218,16 +218,14 @@ void net_access_on_guest_hello(NetAccess* access, uint32_t index, const uint8_t*
     }
     if (!ok)
     {
-        net_session_close(&access->session, index);
-        peer->state = NetAccessPeerState::none;
+        net_access_close_peer(access, index);
         return;
     }
     if (net_access_key_listed(&access->guest_banned, peer->key))
     {
         // Banned this session: the kicked bye (no words of its own).
         send_guest_bye(access, index, NetGuestBye::kicked);
-        net_session_close(&access->session, index);
-        peer->state = NetAccessPeerState::none;
+        net_access_close_peer(access, index);
         return;
     }
     std::snprintf(peer->guest_name, sizeof(peer->guest_name), "%s", name);
@@ -680,7 +678,7 @@ void net_access_public_close(NetAccess* access)
         }
         else if (peer->guest_app_wait)
         {
-            net_session_close(&access->session, i);
+            net_access_close_peer(access, i);
         }
     }
     access->public_open = false;
@@ -779,7 +777,7 @@ void net_access_guest_close(NetAccess* access)
         }
         else if (peer->guest_only || peer->guest_app_wait)
         {
-            net_session_close(&access->session, i);
+            net_access_close_peer(access, i);
         }
     }
     bool was = access->guest_open;
@@ -1237,6 +1235,7 @@ bool net_access_take_answers(NetAccess* access, NetAccessEvent* event)
         bool filled = false;
         guest_admit(access, i, event, &filled);
         event->peer = i;
+        event->address = access->session.peers[i].address;
         return filled;
     }
     return false;

@@ -663,6 +663,50 @@ static void test_pairing(const char* folder)
     loop->host_refuses = false;
     loop->host.refused_keys.clear();   // as a new NetAccess (restart) would be
 
+    // Refused after the code was typed: the client's answer, already on its
+    // way when the refusal leaves, pairs nothing.
+    loop->client_got = false;
+    check(net_client_connect(&loop->client, address, true), "connect to pair, refused late");
+    uint32_t late = NET_NO_PEER;
+    for (int i = 0; i < 400 && late == NET_NO_PEER; i++)
+    {
+        pair_pump(loop);
+        for (uint32_t p = 0; p < NET_MAX_PEERS && late == NET_NO_PEER; p++)
+        {
+            late = loop->host.peers[p].state == NetAccessPeerState::pairing ? p : NET_NO_PEER;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    check(late != NET_NO_PEER, "refused late: the code was typed");
+    if (late != NET_NO_PEER)
+    {
+        net_access_refuse_pairing(&loop->host, late);
+    }
+    pump_for(loop, 1500);
+    check(!loop->host_paired && loop->host.paired.trust.devices.empty() && loop->client.state == NetClientState::idle,
+          "refused late: nothing is paired");
+    loop->host.refused_keys.clear();
+    loop->client_got = false;
+
+    // Closed by us while it connected through the beacon: it ends there, no
+    // WebRTC through the signaling.
+    NetAddress nobody;
+    net_address_from_text("127.0.0.1", 9, &nobody);
+    check(net_client_connect(&loop->client, nobody, false), "cancelled: connecting");
+    loop->client.via_beacon = true;
+    net_client_set_signal(&loop->client, "ws://127.0.0.1:9/", "");
+    net_client_close(&loop->client);
+    bool signaled = false;
+    for (int i = 0; i < 20; i++)
+    {
+        NetClientEvent event;
+        net_client_poll(&loop->client, &event);
+        signaled = signaled || loop->client.via_signal;
+    }
+    check(loop->client.state == NetClientState::idle && !signaled, "cancelled: it stays cancelled");
+    net_client_set_signal(&loop->client, "", "");
+    loop->client_got = false;
+
     // Nobody types: the request waits, with the default ticks; going away closes it.
     loop->client_types = false;
     loop->client_got = false;

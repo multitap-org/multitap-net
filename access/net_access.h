@@ -217,7 +217,9 @@ struct NetAccessPeer
     uint8_t  netplay_seat = 0;        // netplay room: its seat (netpacket client id), 0 = none
     bool     netplay_core_ok = false; // its game's core passed the check: link traffic flows
     bool     netplay_unverified = false;   // passed without being the same build (the app warns)
-    bool     closing = false;         // closed by the waiting limits: it no longer counts as waiting, its slot is as good as free
+    // net_access_close_peer: its last messages are still leaving. Nothing more
+    // from it counts, it no longer waits, and its slot is as good as free.
+    bool     closing = false;
     bool     link = false;            // a paired link (said link_hello): its `closed` isn't reported either
     NetAccessAnswer ask_answer = NetAccessAnswer::none;   // asking: what the user said, for the next poll
 };

@@ -387,7 +387,10 @@ void net_host_slot_free(NetHost* host, uint32_t slot)
         return;
     }
     uint32_t* map = host->slots[slot].transport == NetTransport::enet ? host->enet_slot : host->rtc_slot;
-    map[host->slots[slot].index] = NET_NO_PEER;
+    if (map[host->slots[slot].index] == slot)   // (a cancelled one's ENet peer may be another slot's already)
+    {
+        map[host->slots[slot].index] = NET_NO_PEER;
+    }
     host->slots[slot] = {};
 }
 
@@ -748,12 +751,20 @@ static bool take_beacon(NetHost* host, NetEvent* event)
 // Our own timeout on ENet peers (net_timing.h): one connected (or closing)
 // whose silence, counted from its last datagram, reached its timeout is let
 // go now: `disconnected`, timed out unless we were closing it.
-static bool take_enet_timeout(NetHost* host, NetEvent* event)
+// And one closed before it was connected: ENet says nothing of those.
+static bool take_enet_gone(NetHost* host, NetEvent* event)
 {
     double now = net_seconds();
     for (uint32_t i = 0; i < NET_MAX_PEERS; i++)
     {
         NetHostSlot* slot = &host->slots[i];
+        if (slot->cancelled)
+        {
+            event->peer = i;
+            event->type = NetEventType::disconnected;
+            net_host_slot_free(host, i);
+            return true;
+        }
         if (!slot->used || slot->transport != NetTransport::enet || slot->timeout_seconds <= 0.0 ||
             slot->heard_at < 0.0 || now - slot->heard_at < slot->timeout_seconds || slot->index >= host->enet->peerCount)
         {
@@ -794,7 +805,7 @@ bool net_host_poll(NetHost* host, NetEvent* event)
         return true;
     }
 
-    if (take_enet_timeout(host, event))
+    if (take_enet_gone(host, event))
     {
         return true;
     }
@@ -1097,7 +1108,7 @@ const char* net_channel_name(NetChannel channel)
 static ENetPeer* enet_peer_of(const NetHost* host, uint32_t peer)
 {
     const NetHostSlot* slot = slot_get(host, peer);
-    if (host->enet == nullptr || slot == nullptr || slot->transport != NetTransport::enet ||
+    if (host->enet == nullptr || slot == nullptr || slot->transport != NetTransport::enet || slot->cancelled ||
         slot->index >= host->enet->peerCount)
     {
         return nullptr;
@@ -1294,18 +1305,25 @@ void net_host_disconnect(NetHost* host, uint32_t peer)
     ENetPeer* enet_peer = enet_peer_of(host, peer);
     if (enet_peer != nullptr)
     {
-        // Its goodbye gets NET_HOST_CLOSE_GRACE_MS: on a dead path (a
-        // session silent in its hold) it's let go then, not after the hold,
-        // so a new connection never waits on it.
+        // Its goodbye gets NET_HOST_CLOSE_GRACE_MS from now, however long
+        // the peer was silent: on a dead path it's let go then, not after
+        // the session's hold, so a new connection never waits on it.
         NetHostSlot* slot = &host->slots[peer];
+        if (!slot->said_bye)
+        {
+            slot->heard_at = net_seconds();   // (once: it may be closed again every frame)
+        }
         slot->said_bye = true;
         slot->timeout_seconds = static_cast<double>(NET_HOST_CLOSE_GRACE_MS) / 1000.0;
-        if (slot->heard_at < 0.0 || net_seconds() - slot->heard_at < 0.0)
-        {
-            slot->heard_at = net_seconds();
-        }
         enet_peer_timeout(enet_peer, 0, NET_HOST_CLOSE_GRACE_MS, NET_HOST_CLOSE_GRACE_MS);
         enet_peer_disconnect_later(enet_peer, 0);
+        if (enet_peer->state == ENET_PEER_STATE_DISCONNECTED)
+        {
+            // It was still connecting: ENet let go of it at once, without an
+            // event, and may use it again before the next poll says so.
+            host->enet_slot[slot->index] = NET_NO_PEER;
+            slot->cancelled = true;
+        }
     }
 }
 

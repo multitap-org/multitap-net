@@ -671,6 +671,54 @@ static void test_goodbye()
     }
 }
 
+// Closed while it was still connecting (nobody answers there): it's told as
+// closed at the next poll, and the place serves the next connection.
+static void test_cancelled()
+{
+    NetHost listener;
+    NetHost client;
+    check(net_host_create_listener(&listener, 0, "cancelled") && net_host_create_client(&client), "cancelled: two hosts");
+    uint32_t free_slots = net_host_free_slots(&client);
+    NetAddress nobody;
+    net_address_from_text("127.0.0.1", 9, &nobody);
+    uint32_t first = NET_NO_PEER;
+    check(net_host_connect(&client, nobody, &first), "cancelled: connecting to nobody");
+    NetEvent event;
+    net_host_poll(&client, &event);
+    net_host_disconnect(&client, first);
+    net_host_disconnect(&client, first);   // again: nothing more
+    // Another one right away, before the first's end was read: ENet gives it the same peer.
+    NetAddress address;
+    net_address_from_text("127.0.0.1", net_host_port(&listener), &address);
+    uint32_t second = NET_NO_PEER;
+    check(net_host_connect(&client, address, &second) && second != first, "cancelled: the next connection has its own place");
+    uint32_t ends = 0;
+    bool timed_out = false;
+    bool up = false;
+    for (int i = 0; i < 200 && !(up && ends > 0); i++)
+    {
+        while (net_host_poll(&client, &event))
+        {
+            if (event.type == NetEventType::disconnected && event.peer == first)
+            {
+                ends++;
+                timed_out = timed_out || event.timed_out;
+            }
+            up = up || (event.type == NetEventType::connected && event.peer == second);
+        }
+        NetEvent other;
+        while (net_host_poll(&listener, &other))
+        {
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    check(ends == 1 && !timed_out, "cancelled: told as closed, once, not as a silence");
+    check(up, "cancelled: the next one connects");
+    check(net_host_free_slots(&client) == free_slots - 1, "cancelled: its place is free");
+    net_host_destroy(&client);
+    net_host_destroy(&listener);
+}
+
 // IPv6: the text forms, and a connection over ::1 to the same dual-stack
 // listener that IPv4 peers reach (zpl-c's ENet).
 static void test_ipv6()
@@ -1456,6 +1504,7 @@ int main()
     }
     test_loopback();
     test_goodbye();
+    test_cancelled();
     test_broadcasts();
     test_discovery_port();
     test_room_answers();

@@ -172,6 +172,7 @@ struct NetHostSlot
     bool         timed_out = false;     // closed by that timeout
     bool         heard_bye = false;     // it said bye
     bool         said_bye = false;      // we did (net_host_disconnect)
+    bool         cancelled = false;     // closed while ENet was still connecting: its `disconnected` waits for the next poll
 };
 
 struct NetEvent
