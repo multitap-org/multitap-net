@@ -771,20 +771,20 @@ static void test_netplay_check()
     net_guest_core_set(&guest, "mGBA", "0.10.4", "a1b2");
     check(net_guest_core_check(&host, &guest) == NetGuestCoreCheck::same_build, "the build decides when both are known");
     net_guest_core_set(&guest, "mGBA", "0.10.3", "a1b3");
-    check(net_guest_core_check(&host, &guest) == NetGuestCoreCheck::other_build, "another build: refused");
+    check(net_guest_core_check(&host, &guest) == NetGuestCoreCheck::other_build, "another build");
     net_guest_core_set(&guest, "mGBA", "0.10.3", "");
     check(net_guest_core_check(&host, &guest) == NetGuestCoreCheck::unverified &&
               net_guest_core_check(&guest, &host) == NetGuestCoreCheck::unverified,
           "an empty build id on either side, the same version: unverified");
     net_guest_core_set(&guest, "mGBA", "0.11.0", "");
-    check(net_guest_core_check(&host, &guest) == NetGuestCoreCheck::other_version, "empty, another version: refused");
+    check(net_guest_core_check(&host, &guest) == NetGuestCoreCheck::other_version, "empty, another version");
     net_guest_core_set(&guest, "VBA-M", "0.10.3", "a1b2");
     check(net_guest_core_check(&host, &guest) == NetGuestCoreCheck::other_core, "another core: refused");
     check(net_guest_core_check_ok(NetGuestCoreCheck::same_build) && net_guest_core_check_ok(NetGuestCoreCheck::unverified) &&
-              !net_guest_core_check_ok(NetGuestCoreCheck::other_core) &&
-              !net_guest_core_check_ok(NetGuestCoreCheck::other_version) &&
-              !net_guest_core_check_ok(NetGuestCoreCheck::other_build),
-          "which checks pass");
+              net_guest_core_check_ok(NetGuestCoreCheck::other_version) &&
+              net_guest_core_check_ok(NetGuestCoreCheck::other_build) &&
+              !net_guest_core_check_ok(NetGuestCoreCheck::other_core),
+          "only another core is refused");
 }
 
 static bool route_is(const NetGuestNetplayRoute* route, bool local, const uint16_t* seats, uint32_t count)

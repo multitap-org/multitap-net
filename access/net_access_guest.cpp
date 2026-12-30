@@ -354,9 +354,8 @@ static bool on_guest_netplay(NetAccess* access, uint32_t index, const uint8_t* d
         net_device_info_set_name(&event->info, peer->guest_name);
         if (!net_guest_core_check_ok(check))
         {
-            // Another core, version or build: its seat is free at once.
-            NetGuestBye reason = check == NetGuestCoreCheck::other_build ? NetGuestBye::netplay_build
-                                                                         : NetGuestBye::netplay_core;
+            // Another core: its seat is free at once.
+            NetGuestBye reason = NetGuestBye::netplay_core;
             host_log(LogLevel::info, "Network: guest \"%s\" runs %s %s (build \"%s\"), not ours: closed",
                      peer->guest_name, core.library_name, core.version, core.build);
             send_guest_bye(access, index, reason);
@@ -368,7 +367,7 @@ static bool on_guest_netplay(NetAccess* access, uint32_t index, const uint8_t* d
             return true;
         }
         peer->netplay_core_ok = true;
-        peer->netplay_unverified = check == NetGuestCoreCheck::unverified;
+        peer->netplay_unverified = check != NetGuestCoreCheck::same_build;
         net_access_send_control(access, index,
                                 net_guest_write_netplay_core_ok(access->out.data(), access->out.size(),
                                                                 peer->netplay_unverified));

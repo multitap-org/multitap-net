@@ -2605,28 +2605,36 @@ static void test_netplay_host(const char* folder)
     check(received == NetRollbackReceived::done && receive.packed == state, "rollback: the state arrives whole");
 
     // A bad frame (less than its header): closed. Seat 3 is that one; seat 2
-    // gets the other build.
-    raw_send_core(two, "mGBA", "0.10.3", "ffff");
+    // gets the other core.
+    raw_send_core(two, "melonDS DS", "0.10.3", "ffff");
     netplay_pump(loop, 200);
-    NetAccessEvent build_refused;
-    check(host_count(loop, NetAccessEventType::netplay_refused, from, &build_refused) == 1 &&
-              build_refused.guest_bye == NetGuestBye::netplay_build && build_refused.netplay_seat == 2 &&
-              build_refused.netplay_check == NetGuestCoreCheck::other_build && raw_got_bye(two, NetGuestBye::netplay_build) &&
+    NetAccessEvent core_refused;
+    check(host_count(loop, NetAccessEventType::netplay_refused, from, &core_refused) == 1 &&
+              core_refused.guest_bye == NetGuestBye::netplay_core && core_refused.netplay_seat == 2 &&
+              core_refused.netplay_check == NetGuestCoreCheck::other_core && raw_got_bye(two, NetGuestBye::netplay_core) &&
               two->closed,
-          "netplay: another build is refused (bye netplay_build) and closed");
+          "netplay: another core is refused (bye netplay_core) and closed");
     check(net_access_guest_netplay_peer(&loop->host, 2) == NET_NO_PEER, "netplay: its seat is free at once");
     raw_leave(loop, 1);
-    RawGuest* other_core = raw_join(loop, 1, NetAppKind::piccolo, true);
-    raw_send_core(other_core, "melonDS DS", "0.10.3", "a1b2c3");
+    size_t builds_from = loop->events.size();
+    RawGuest* other_build = raw_join(loop, 1, NetAppKind::piccolo, true);
+    raw_send_core(other_build, "mGBA", "0.10.3", "ffff");
     netplay_pump(loop, 200);
-    check(raw_seat(other_core) == 2 && raw_got_bye(other_core, NetGuestBye::netplay_core) && other_core->closed,
-          "netplay: another core is refused (bye netplay_core)");
+    NetAccessEvent build_taken;
+    check(raw_seat(other_build) == 2 && !other_build->closed &&
+              host_count(loop, NetAccessEventType::netplay_core_ok, builds_from, &build_taken) == 1 &&
+              build_taken.netplay_check == NetGuestCoreCheck::other_build,
+          "netplay: another build of the core is let in, and the host knows");
+    net_session_close(&other_build->session, other_build->peer);
+    netplay_pump(loop, 200);
     raw_leave(loop, 1);
     RawGuest* other_version = raw_join(loop, 1, NetAppKind::piccolo, true);
     raw_send_core(other_version, "mGBA", "0.11.0", "");
     netplay_pump(loop, 200);
-    check(raw_got_bye(other_version, NetGuestBye::netplay_core) && other_version->closed,
-          "netplay: an empty build id and another version is refused (bye netplay_core)");
+    check(raw_seat(other_version) == 2 && !other_version->closed && raw_count(other_version, NetGuestNetplay::core_ok, nullptr) == 1,
+          "netplay: another version of the core is let in");
+    net_session_close(&other_version->session, other_version->peer);
+    netplay_pump(loop, 200);
     raw_leave(loop, 1);
 
     // Malformed: a core message one byte short is closed.

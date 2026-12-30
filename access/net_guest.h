@@ -217,11 +217,16 @@ bool   net_guest_read_port(const uint8_t* data, size_t size, uint8_t* port);
 //                           any full guest session does.
 //   guest -> host  core     [14][3][core]: its game runs (and again when it
 //                           runs another). The host checks it against its own
-//                           (net_guest_core_check): a refusal is bye
-//                           netplay_core / netplay_build and the close.
+//                           (net_guest_core_check): another core is bye
+//                           netplay_core and the close. Another version or
+//                           build of the same one is let in with a warning
+//                           (Andrés, 2026-12-30): a version often has the
+//                           commit it was compiled at, so the same code can
+//                           say two. Hosts before that refused those too
+//                           (netplay_core / netplay_build).
 //   guest -> host  stopped  [14][4]: its game stopped (no link traffic now).
 //   host -> guest  core_ok  [14][5][unverified]: the check passed; unverified
-//                           = 1 when a build id was empty (the app warns).
+//                           = 1 unless it is the same build (the app warns).
 //   guest -> host  ask      [14][6][NetAppKind][name length][name][game]: a LAN ask
 //                           (2026-12-29), instead of the hello: a guest that
 //                           found the room on the local network (ROOM,
@@ -351,8 +356,8 @@ enum class NetGuestCoreCheck : uint8_t
     same_build,    // the same build: OK
     unverified,    // a build id is empty, name and version match: OK, the app warns
     other_core,    // another library_name: refused (bye netplay_core)
-    other_version, // the same core, another version, a build id empty: refused (bye netplay_core)
-    other_build,   // the same core, both build ids known and different: refused (bye netplay_build)
+    other_version, // the same core, another version, a build id empty: OK, the app warns
+    other_build,   // the same core, both build ids known and different: OK, the app warns
 };
 NetGuestCoreCheck net_guest_core_check(const NetGuestCore* host, const NetGuestCore* guest);
 bool net_guest_core_check_ok(NetGuestCoreCheck check);

@@ -79,8 +79,8 @@ enum class NetClientRefusal
     guest_link,       // guest: the link doesn't work any more (the session ended, or the host made a new one)
     guest_kicked,     // guest: the host kicked us, or banned us (net_access_ban_guest: refused for the rest of its session)
     guest_netplay_app,     // guest: it's a netplay room, and those take piccolo only
-    guest_netplay_core,    // guest: a netplay room, and our game runs another core (or version) than the host's
-    guest_netplay_build,   // guest: a netplay room, our game runs another build of the host's core
+    guest_netplay_core,    // guest: a netplay room, and our game runs another core than the host's (an older host: or version)
+    guest_netplay_build,   // guest: a netplay room, an older host, and our game runs another build of its core
     guest_refused,         // guest: a LAN ask (net_client_ask_room) or a public room's guest the host refused,
                            // or let wait too long
     guest_other_host,      // guest: a public room, and the device that answered isn't the listed host
@@ -106,7 +106,7 @@ enum class NetClientEventType
     closed,       // the host went away after ready
     unpaired,     // the host unpaired us: it's gone from our list too (`closed` follows when it closes)
     netplay_room,     // guest, after `ready`: a netplay room (`netplay_room`), our seat `netplay_seat`
-    netplay_core_ok,  // guest: the host took our core (`netplay_unverified`: a build id was empty, warn)
+    netplay_core_ok,  // guest: the host took our core (`netplay_unverified`: not the same build, warn)
     netplay_players,  // guest: who is in the netplay room changed (the client's netplay_players has them)
 };
 // (A guest's `ready` and `caps` carry `guest` and `guest_level`; its `closed`

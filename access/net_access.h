@@ -48,8 +48,8 @@
 // netplay_app and closed (`netplay_refused`). A piccolo gets the lowest free
 // seat 1..seats with the welcome and the room (`guest_joined` with
 // `netplay_seat`), or guest_full when every seat is taken. Its game says its
-// core: a match passes (`netplay_core_ok`), else bye netplay_core /
-// netplay_build and the close (`netplay_refused`). Only a seated guest whose
+// core: the same core passes (`netplay_core_ok`), another is bye netplay_core
+// and the close (`netplay_refused`). Only a seated guest whose
 // check passed sends and gets NetChannel::link (frames, its seat written into
 // `from`), or the same frames unreliable on input; its game stopping (`netplay_stopped`) ends that until it says a
 // core again. Every seated guest hears who is in the room (players,
@@ -213,7 +213,7 @@ struct NetAccessPeer
     NetGuestGame guest_game;          // the game it said it has (netplay app or ask), empty if none
     uint8_t  netplay_seat = 0;        // netplay room: its seat (netpacket client id), 0 = none
     bool     netplay_core_ok = false; // its game's core passed the check: link traffic flows
-    bool     netplay_unverified = false;   // passed with an empty build id (the app warns)
+    bool     netplay_unverified = false;   // passed without being the same build (the app warns)
     bool     closing = false;         // closed by the waiting limits: it no longer counts as waiting, its slot is as good as free
     bool     link = false;            // a paired link (said link_hello): its `closed` isn't reported either
     NetAccessAnswer ask_answer = NetAccessAnswer::none;   // asking: what the user said, for the next poll
@@ -241,11 +241,11 @@ enum class NetAccessEventType
                       // closed (its `closed` follows), so the frontend says PAIRING TIMED OUT
     // Netplay rooms (net_access_guest_set_netplay). A seated guest's
     // guest_joined carries `netplay_seat`, its closed the seat it held.
-    netplay_core_ok,  // `peer`'s game runs our core: `netplay_seat`, `netplay_check` (same_build or unverified:
+    netplay_core_ok,  // `peer`'s game runs our core: `netplay_seat`, `netplay_check` (any but same_build:
                       // warn), `netplay_core` (what it said). Link traffic flows to and from it now.
     netplay_stopped,  // `peer`'s game stopped (`netplay_seat`): no link traffic until its next core
-    netplay_refused,  // a guest refused: `guest_bye` (netplay_app: `info.name`, it never joined; netplay_core /
-                      // netplay_build: `peer`, `netplay_seat`, `netplay_check`, `netplay_core`; its closed follows)
+    netplay_refused,  // a guest refused: `guest_bye` (netplay_app: `info.name`, it never joined;
+                      // netplay_core: `peer`, `netplay_seat`, `netplay_check`, `netplay_core`; its closed follows)
     // LAN asks (net_access_guest_set_lan_room). Accepted, the ask goes on as
     // guest_joined (or guest_full) for the same `peer`.
     // Public rooms: a guest that came through one asks the same way (`guest_public`).

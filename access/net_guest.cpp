@@ -641,7 +641,7 @@ NetGuestCoreCheck net_guest_core_check(const NetGuestCore* host, const NetGuestC
 
 bool net_guest_core_check_ok(NetGuestCoreCheck check)
 {
-    return check == NetGuestCoreCheck::same_build || check == NetGuestCoreCheck::unverified;
+    return check != NetGuestCoreCheck::other_core;
 }
 
 static void netplay_head(uint8_t* out, NetGuestNetplay kind)
