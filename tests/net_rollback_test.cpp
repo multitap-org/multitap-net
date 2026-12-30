@@ -42,6 +42,7 @@ static bool read_any(const uint8_t* data, size_t size)
         case NetRollbackMessage::event: return net_rollback_read_event(exact.data(), size, &event);
         case NetRollbackMessage::end: return net_rollback_read_end(exact.data(), size, &reason);
         case NetRollbackMessage::inputs: return net_rollback_read_inputs(exact.data(), size, &inputs);
+        case NetRollbackMessage::console: return net_rollback_read_console(exact.data(), size, &start);
     }
     return false;
 }
@@ -152,20 +153,31 @@ static void test_playing_messages()
               hash == 0x1122334455667788ull,
           "hash: round trip");
 
+    NetRollbackStart start_read;
+    size = net_rollback_write_console(out, sizeof(out), 1000, 700);
+    check_exact(out, size, "console: exactly its size");
+    check(net_rollback_read_console(out, size, &start_read) && start_read.epoch == 0 && start_read.state_size == 1000 &&
+              start_read.packed_size == 700,
+          "console: round trip");
+    size = net_rollback_write_console(out, sizeof(out), 1000, 0);
+    check(!net_rollback_read_console(out, size, &start_read), "console: nothing in it");
+    size = net_rollback_write_console(out, sizeof(out), static_cast<uint32_t>(NET_ROLLBACK_MAX_STATE + 1), 700);
+    check(!net_rollback_read_console(out, size, &start_read), "console: more than a state may be");
+
     NetRollbackEvent event = NetRollbackEvent::pause;
     size = net_rollback_write_event(out, sizeof(out), NetRollbackEvent::resume);
     check_exact(out, size, "event: exactly its size");
     check(net_rollback_read_event(out, size, &event) && event == NetRollbackEvent::resume, "event: round trip");
     out[1] = 0;
     check(!net_rollback_read_event(out, size, &event), "event: none is no event");
-    out[1] = 3;
+    out[1] = 4;
     check(!net_rollback_read_event(out, size, &event), "event: one we don't know");
 
     NetRollbackEnd reason = NetRollbackEnd::left;
     size = net_rollback_write_end(out, sizeof(out), NetRollbackEnd::no_answer);
     check_exact(out, size, "end: exactly its size");
     check(net_rollback_read_end(out, size, &reason) && reason == NetRollbackEnd::no_answer, "end: round trip");
-    out[1] = 7;
+    out[1] = 9;
     check(!net_rollback_read_end(out, size, &reason), "end: a reason we don't know");
 
     NetRollbackInputs inputs;
@@ -216,7 +228,7 @@ static void test_playing_messages()
     check(!net_rollback_read_inputs(out, size, &read), "inputs: one player alone");
 
     check(net_rollback_kind(out, 0) == NetRollbackMessage::none, "nothing is no message");
-    out[0] = 11;
+    out[0] = 12;
     check(net_rollback_kind(out, 1) == NetRollbackMessage::none, "nor is one we don't know");
 }
 

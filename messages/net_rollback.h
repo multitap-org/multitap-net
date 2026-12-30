@@ -31,6 +31,19 @@
 //                           own pads wait by itself (libretro_rollback.h): it
 //                           only says the first, for the other's choice of the second
 //
+// LINK CABLE plays two linked consoles, each player's own game in its own state
+// (Andrés, 2026-12-29). Every device runs both, so the guest's console goes to
+// the host before the first round, and what a round sends is the two linked:
+//   guest -> host  ready    its game: the host looks for it among its own
+//   host -> guest  event    searching: it still does (every few seconds)
+//   host -> guest  end      game_missing: it doesn't have it
+//   host -> guest  setup    it does: how the host's console is set
+//   guest -> host  setup    how the guest's is
+//   guest -> host  console  the size of the guest's console, whose chunks (and
+//                           the host's got) follow as a state's do, of epoch 0
+//   then the host's setup, start and chunks as above. A setup is always its
+//   sender's own console's: neither plays with the other's options.
+//
 // `epoch` counts the rounds (1..): a message of another round is late, and is
 // dropped by whoever reads it.
 //
@@ -67,6 +80,7 @@ enum class NetRollbackMessage : uint8_t
     end = 8,
     inputs = 9,
     got = 10,
+    console = 11,
 };
 
 // Which message a packet is (none: empty, or one we don't know).
@@ -105,6 +119,7 @@ enum class NetRollbackEvent : uint8_t
 {
     pause = 1,
     resume = 2,
+    searching = 3,   // LINK CABLE: the host looks for the guest's game
 };
 
 enum class NetRollbackEnd : uint8_t
@@ -115,6 +130,8 @@ enum class NetRollbackEnd : uint8_t
     state_refused = 4, // the core didn't take the state
     out_of_sync = 5,   // the games kept drifting apart
     no_answer = 6,     // the other side stopped answering
+    game_missing = 7,  // LINK CABLE: the host doesn't have the guest's game
+    cable_failed = 8,  // LINK CABLE: the other player's console didn't start on one of the devices
 };
 
 struct NetRollbackInput
@@ -148,6 +165,10 @@ size_t net_rollback_write_setup(uint8_t* out, size_t capacity, const NetRollback
 bool   net_rollback_read_setup(const uint8_t* data, size_t size, NetRollbackSetup* setup);
 size_t net_rollback_write_start(uint8_t* out, size_t capacity, const NetRollbackStart* start);
 bool   net_rollback_read_start(const uint8_t* data, size_t size, NetRollbackStart* start);
+// The guest's console (LINK CABLE): what its chunks of epoch 0 add up to, as a
+// start of epoch 0 for net_rollback_receive_begin.
+size_t net_rollback_write_console(uint8_t* out, size_t capacity, uint32_t state_size, uint32_t packed_size);
+bool   net_rollback_read_console(const uint8_t* data, size_t size, NetRollbackStart* start);
 size_t net_rollback_write_chunk(uint8_t* out, size_t capacity, uint32_t epoch, uint32_t offset, const uint8_t* bytes,
                                 size_t count);
 // `bytes` points into `data`.

@@ -226,6 +226,11 @@ static void test_links()
               std::string(url) ==
                   "https://beacon.get-piccolo.app/join/7hqelxhbgx2e3#abcdefghijklmnopqrstuvwxyz&m=rollback&c=snes9x",
           "a ROLLBACK room's link");
+    check(net_guest_link_url_netplay(&link, "beacon.get-piccolo.app", NetGuestNetplayMode::link_cable, "mgba-link", url,
+                                     sizeof(url)) > 0 &&
+              std::string(url) ==
+                  "https://beacon.get-piccolo.app/join/7hqelxhbgx2e3#abcdefghijklmnopqrstuvwxyz&m=cable&c=mgba-link",
+          "a LINK CABLE room's link");
 
     struct Case
     {
@@ -519,7 +524,7 @@ static void test_netplay_messages()
     bad[4] = NET_GUEST_NETPLAY_MAX_SEATS + 1;
     check(!net_guest_read_netplay_room(bad, size, &read, &seat), "netplay room: at most NET_GUEST_NETPLAY_MAX_SEATS");
     std::memcpy(bad, out, size);
-    bad[2] = 3;
+    bad[2] = 4;
     check(!net_guest_read_netplay_room(bad, size, &read, &seat), "netplay room: a mode we don't know");
     for (uint8_t mode = 1; mode <= 2; mode++)
     {
@@ -558,6 +563,14 @@ static void test_netplay_messages()
     {
         check(!net_guest_read_netplay_room(out, cut, &read, &seat), "rollback room: never a cut one");
     }
+    rollback.mode = NetGuestNetplayMode::link_cable;
+    size = net_guest_write_netplay_room(out, sizeof(out), &rollback, 1);
+    check(net_guest_read_netplay_room(out, size, &read, &seat) && read.mode == NetGuestNetplayMode::link_cable,
+          "link cable room: round trip");
+    out[2] = 4;
+    check(!net_guest_read_netplay_room(out, size, &read, &seat), "a mode newer than us");
+    out[2] = 0;
+    check(!net_guest_read_netplay_room(out, size, &read, &seat), "no mode");
     NetGuestGame other = rollback.game;
     other.size++;
     check(!net_guest_game_same(&other, &rollback.game), "another size is another game");

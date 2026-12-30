@@ -137,7 +137,7 @@ void net_guest_host_check(const BeaconId* meeting, const uint8_t* host_public_ke
 size_t net_guest_link_url(const NetGuestLink* link, const char* beacon, char* out, size_t capacity);
 
 // A netplay room's link: the same, with "&m=<mode>&c=<core>" after the token
-// (mode: "link" or "rollback"), so
+// (mode: "link", "rollback" or "cable"), so
 // the beacon's join page offers piccolo (and piccolo in the browser with that
 // core) instead of piccoletto. Like the token, it never reaches a server.
 // `core`: the core's file name without "_libretro" and its extension
@@ -191,6 +191,11 @@ bool   net_guest_read_port(const uint8_t* data, size_t size, uint8_t* port);
 // ROLLBACK mode (Andrés, 2026-12-29): the same core and game on every device,
 // only the pads cross. The same seats, core check and frames; a seat is a
 // player, and the packets are net_rollback.h's instead of the core's.
+//
+// LINK CABLE mode (Andrés, 2026-12-29): ROLLBACK over two consoles joined by a
+// cable, which every device runs both of. The same core, but each player's own
+// game, save and state: the other one's console goes to both at the start
+// (net_rollback.h). Every device needs both games; no message carries one.
 //
 // In every mode each side says its game: the room the host's, so a guest can
 // pick the same one or one that goes with it, and the guest its own as it
@@ -267,6 +272,7 @@ enum class NetGuestNetplayMode : uint8_t
 {
     link = 1,       // netpacket between the cores
     rollback = 2,   // the same game everywhere, only the pads cross (net_rollback.h)
+    link_cable = 3, // each player's own game, the linked consoles on every device, only the pads cross
 };
 
 constexpr size_t   NET_GUEST_MAX_CORE_NAME = 64;      // library_name
@@ -355,6 +361,8 @@ bool net_guest_core_check_ok(NetGuestCoreCheck check);
 size_t net_guest_write_netplay_app(uint8_t* out, size_t capacity, NetAppKind kind, const NetGuestGame* game);
 bool   net_guest_read_netplay_app(const uint8_t* data, size_t size, NetAppKind* kind, NetGuestGame* game);
 constexpr size_t NET_GUEST_NETPLAY_MAX_APP = 3 + NET_GUEST_NETPLAY_MAX_GAME;
+// A mode as a number on the wire (a room's, or the LAN's ROOM): false for one we don't know.
+bool   net_guest_netplay_mode(uint8_t number, NetGuestNetplayMode* mode);
 size_t net_guest_write_netplay_room(uint8_t* out, size_t capacity, const NetGuestNetplayRoom* room, uint8_t seat);
 bool   net_guest_read_netplay_room(const uint8_t* data, size_t size, NetGuestNetplayRoom* room, uint8_t* seat);
 size_t net_guest_write_netplay_core(uint8_t* out, size_t capacity, const NetGuestCore* core);

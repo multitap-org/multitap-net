@@ -146,7 +146,11 @@ size_t net_guest_link_url_netplay(const NetGuestLink* link, const char* beacon, 
         char c = core[i];
         valid = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
     }
-    const char* mode_name = mode == NetGuestNetplayMode::rollback ? "rollback" : "link";
+    const char* mode_name = "link";
+    if (mode != NetGuestNetplayMode::link)
+    {
+        mode_name = mode == NetGuestNetplayMode::rollback ? "rollback" : "cable";
+    }
     int written = valid ? std::snprintf(out, capacity, "https://%s/join/%s#%s&m=%s&c=%s", beacon, link->room,
                                         link->token, mode_name, core)
                         : 0;
@@ -900,6 +904,16 @@ bool net_guest_read_netplay_players(const uint8_t* data, size_t size, NetGuestPl
     return true;
 }
 
+bool net_guest_netplay_mode(uint8_t number, NetGuestNetplayMode* mode)
+{
+    if (number < static_cast<uint8_t>(NetGuestNetplayMode::link) || number > static_cast<uint8_t>(NetGuestNetplayMode::link_cable))
+    {
+        return false;
+    }
+    *mode = static_cast<NetGuestNetplayMode>(number);
+    return true;
+}
+
 size_t net_guest_write_netplay_room(uint8_t* out, size_t capacity, const NetGuestNetplayRoom* room, uint8_t seat)
 {
     size_t game_at = 5 + core_size(&room->core);
@@ -924,13 +938,11 @@ bool net_guest_read_netplay_room(const uint8_t* data, size_t size, NetGuestNetpl
     {
         return false;
     }
-    bool rollback = data[2] == static_cast<uint8_t>(NetGuestNetplayMode::rollback);
-    if (!rollback && data[2] != static_cast<uint8_t>(NetGuestNetplayMode::link))
+    NetGuestNetplayRoom read;
+    if (!net_guest_netplay_mode(data[2], &read.mode))
     {
         return false;   // a mode newer than us
     }
-    NetGuestNetplayRoom read;
-    read.mode = rollback ? NetGuestNetplayMode::rollback : NetGuestNetplayMode::link;
     read.seats = data[4];
     size_t at = 5;
     if (!get_core(data, size, &at, &read.core) || !get_game(data + at, size - at, &read.game))

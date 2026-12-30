@@ -32,7 +32,7 @@ static_assert(1 + 4 + 4 + NET_ROLLBACK_CHUNK <= NET_GUEST_NETPLAY_MAX_PACKET, "a
 
 NetRollbackMessage net_rollback_kind(const uint8_t* data, size_t size)
 {
-    if (size == 0 || data[0] > static_cast<uint8_t>(NetRollbackMessage::got))
+    if (size == 0 || data[0] > static_cast<uint8_t>(NetRollbackMessage::console))
     {
         return NetRollbackMessage::none;
     }
@@ -116,6 +116,12 @@ bool net_rollback_read_setup(const uint8_t* data, size_t size, NetRollbackSetup*
     return net_wire_done(&reader);
 }
 
+static bool sizes_ok(const NetRollbackStart* start)
+{
+    return start->state_size > 0 && start->state_size <= NET_ROLLBACK_MAX_STATE && start->packed_size > 0 &&
+           start->packed_size <= NET_ROLLBACK_MAX_STATE;
+}
+
 size_t net_rollback_write_start(uint8_t* out, size_t capacity, const NetRollbackStart* start)
 {
     NetWriter writer = message_begin(out, capacity, NetRollbackMessage::start);
@@ -141,9 +147,25 @@ bool net_rollback_read_start(const uint8_t* data, size_t size, NetRollbackStart*
     start->packed_size = net_wire_get_u32(&reader);
     return net_wire_done(&reader) && start->epoch != 0 && start->players >= 2 &&
            start->players <= NET_ROLLBACK_MAX_PLAYERS && start->player >= 1 && start->player < start->players &&
-           delay_mode <= 1 && start->state_size > 0 &&
-           start->state_size <= NET_ROLLBACK_MAX_STATE && start->packed_size > 0 &&
-           start->packed_size <= NET_ROLLBACK_MAX_STATE;
+           delay_mode <= 1 && sizes_ok(start);
+}
+
+size_t net_rollback_write_console(uint8_t* out, size_t capacity, uint32_t state_size, uint32_t packed_size)
+{
+    NetWriter writer = message_begin(out, capacity, NetRollbackMessage::console);
+    net_wire_put_u32(&writer, state_size);
+    net_wire_put_u32(&writer, packed_size);
+    return net_wire_writer_end(&writer);
+}
+
+bool net_rollback_read_console(const uint8_t* data, size_t size, NetRollbackStart* start)
+{
+    NetReader reader = reader_begin(data, size, NetRollbackMessage::console);
+    *start = {};
+    start->epoch = 0;
+    start->state_size = net_wire_get_u32(&reader);
+    start->packed_size = net_wire_get_u32(&reader);
+    return net_wire_done(&reader) && sizes_ok(start);
 }
 
 size_t net_rollback_write_chunk(uint8_t* out, size_t capacity, uint32_t epoch, uint32_t offset, const uint8_t* bytes,
@@ -240,7 +262,7 @@ bool net_rollback_read_event(const uint8_t* data, size_t size, NetRollbackEvent*
     NetReader reader = reader_begin(data, size, NetRollbackMessage::event);
     uint8_t kind = net_wire_get_u8(&reader);
     if (!net_wire_done(&reader) || kind < static_cast<uint8_t>(NetRollbackEvent::pause) ||
-        kind > static_cast<uint8_t>(NetRollbackEvent::resume))
+        kind > static_cast<uint8_t>(NetRollbackEvent::searching))
     {
         return false;
     }
@@ -260,7 +282,7 @@ bool net_rollback_read_end(const uint8_t* data, size_t size, NetRollbackEnd* rea
     NetReader reader = reader_begin(data, size, NetRollbackMessage::end);
     uint8_t kind = net_wire_get_u8(&reader);
     if (!net_wire_done(&reader) || kind < static_cast<uint8_t>(NetRollbackEnd::left) ||
-        kind > static_cast<uint8_t>(NetRollbackEnd::no_answer))
+        kind > static_cast<uint8_t>(NetRollbackEnd::cable_failed))
     {
         return false;
     }

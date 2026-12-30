@@ -101,7 +101,7 @@ bool net_discovery_read_reply(const uint8_t* data, size_t size, NetDiscoveryRepl
 // The request is padded to 84 bytes so a reply (361 at most) is never more
 // than 4.5 times what asked for it (the amplification a spoofed source gets;
 // the rate limits below hold for both pairs together). `mode`: the room's
-// (NetGuestNetplayMode, net_guest.h: 1 = LINK, 2 = ROLLBACK). `key_id`: as in
+// (NetGuestNetplayMode, net_guest.h: 1 = LINK, 2 = ROLLBACK, 3 = LINK CABLE). `key_id`: as in
 // REPLY v3, so the guest checks the host it connects to is the one that
 // answered. The texts are what the guest's list shows: the host's name as its
 // guests see it, the game's title (net_guest_title_clean), and the core, which
