@@ -197,6 +197,9 @@ struct NetShareProgress
 };
 
 void net_share_engine_progress(NetShareEngine* engine, NetShareProgress* progress);
+// A receiver whose copy finished well (until net_share_engine_clear): the whole
+// file's hash, checked against what was written. False for any other.
+bool net_share_engine_received_hash(NetShareEngine* engine, uint8_t* hash);
 
 // The host paths of the copy running, if one is (the file a sender reads; a
 // receiver's part file and its target), added to `paths`.

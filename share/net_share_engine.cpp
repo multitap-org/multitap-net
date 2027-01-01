@@ -729,6 +729,17 @@ void net_share_engine_progress(NetShareEngine* engine, NetShareProgress* progres
     progress->reason = engine->reason;
 }
 
+bool net_share_engine_received_hash(NetShareEngine* engine, uint8_t* hash)
+{
+    std::lock_guard<std::mutex> guard(engine->lock);
+    if (engine->role != NetShareRole::receiver || !engine->finished || engine->status != NetShareStatus::ok)
+    {
+        return false;
+    }
+    std::memcpy(hash, engine->expected, NET_SHARE_HASH_SIZE);   // the sender's, and the file matched it
+    return true;
+}
+
 void net_share_engine_busy_paths(NetShareEngine* engine, std::vector<std::string>* paths)
 {
     std::lock_guard<std::mutex> guard(engine->lock);

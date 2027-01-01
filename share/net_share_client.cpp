@@ -1,9 +1,12 @@
 #include "net_share_client.h"
 
 #include <chrono>
+#include <cstring>
 #include <thread>
 
+#include "host_fs.h"
 #include "host_log.h"
+#include "net_wire.h"
 
 void net_share_client_start(NetShareClient* client, const NetShareFolders* local)
 {
@@ -127,10 +130,20 @@ uint32_t net_share_client_copy(NetShareClient* client, bool to_remote, const cha
     return copy.id;
 }
 
+uint32_t net_share_client_get_into(NetShareClient* client, const char* into, const char* local, const char* remote,
+                                   uint64_t size, uint64_t mtime, uint8_t flags)
+{
+    uint32_t id = net_share_client_copy(client, false, local, remote, size, mtime, flags);
+    client->queue.back().into = into;
+    return id;
+}
+
 static void finish_current(NetShareClient* client, NetShareStatus status,
                            NetShareReason reason = NetShareReason::none)
 {
     NetShareClientDone done;
+    done.hashed = status == NetShareStatus::ok && client->step == NetShareClientStep::copying && client->received_hashed;
+    std::memcpy(done.hash, client->received_hash, NET_SHARE_HASH_SIZE);
     done.copy = client->current;
     done.status = status;
     done.reason = reason;
@@ -172,6 +185,39 @@ static bool parts_swept(NetShareClient* client)
     return false;
 }
 
+// Where the current get goes, checked before anything is asked: in our shared
+// folders, or in the folder the app named, taken as the only shared one.
+static NetShareStatus begin_get(NetShareClient* client)
+{
+    const NetShareClientCopy* copy = &client->current;
+    if (copy->into.empty())
+    {
+        NetShareStatus status = net_share_begin_put(client->local, copy->local.c_str(), copy->size, copy->mtime, copy->flags,
+                                                    &client->target, &client->part, &client->offset);
+        if (status == NetShareStatus::ok)
+        {
+            // The part files together have a cap, as a device's put on
+            // our host does: its folder exists now.
+            status = net_part_sweeper_check(&client->sweeper, client->part.c_str(), copy->size);
+        }
+        return status;
+    }
+    char folder[NET_WIRE_TEXT_MAX] = {};
+    if (!host_fs_make_directories(copy->into.c_str()) || !host_fs_canonical(copy->into.c_str(), folder, sizeof(folder)))
+    {
+        return NetShareStatus::failed;
+    }
+    NetShareFolders own;
+    NetShareRoot root;
+    root.name = "INTO";
+    root.path = folder;
+    own.roots.push_back(root);
+    own.config_refused = client->local->config_refused;
+    std::string path = root.name + "/" + copy->local;
+    return net_share_begin_put(&own, path.c_str(), copy->size, copy->mtime, copy->flags, &client->target, &client->part,
+                               &client->offset);
+}
+
 // The next copy in the queue, checked on our side before anything is asked.
 static void begin_next(NetShareClient* client)
 {
@@ -188,7 +234,8 @@ static void begin_next(NetShareClient* client)
         // Swept before the part is looked at: an old part of this very file
         // swept now starts again at 0.
         if (net_share_engine_task_running(&client->engine) ||
-            (client->local != nullptr && !client->queue.front().to_remote && !parts_swept(client)))
+            (client->local != nullptr && !client->queue.front().to_remote && client->queue.front().into.empty() &&
+             !parts_swept(client)))
         {
             return;
         }
@@ -206,14 +253,7 @@ static void begin_next(NetShareClient* client)
         }
         else
         {
-            status = net_share_begin_put(client->local, client->current.local.c_str(), client->current.size,
-                                         client->current.mtime, client->current.flags, &client->target, &client->part, &client->offset);
-            if (status == NetShareStatus::ok)
-            {
-                // The part files together have a cap, as a device's put on
-                // our host does: its folder exists now.
-                status = net_part_sweeper_check(&client->sweeper, client->part.c_str(), client->current.size);
-            }
+            status = begin_get(client);
         }
         if (status != NetShareStatus::ok)
         {
@@ -516,6 +556,10 @@ size_t net_share_client_take(NetShareClient* client, bool may_send, uint8_t* out
     }
     NetShareProgress progress;
     net_share_engine_progress(&client->engine, &progress);
+    if (progress.finished)
+    {
+        client->received_hashed = net_share_engine_received_hash(&client->engine, client->received_hash);
+    }
     if (progress.finished && net_share_engine_clear(&client->engine))
     {
         finish_current(client, progress.status, progress.reason);

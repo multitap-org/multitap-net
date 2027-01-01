@@ -1893,6 +1893,80 @@ static void test_client_parts(Fixture* fixture)
     delete client;
 }
 
+// Sends `text` as the whole file of the get `id`, with its hash or a wrong one,
+// and waits for the copy's end.
+static void answer_get(NetShareClient* client, uint32_t id, const char* text, bool right_hash)
+{
+    uint8_t wire[NET_LINK_MAX_PAYLOAD];
+    NetChannel wire_channel = NetChannel::control;
+    const uint8_t* bytes = static_cast<const uint8_t*>(static_cast<const void*>(text));
+    size_t length = std::strlen(text);
+    size_t size = net_share_write_get_ready(wire, sizeof(wire), id, NetShareStatus::ok, length, 1700000000);
+    net_share_client_handle(client, wire, size);
+    size = net_share_write_chunk(wire, sizeof(wire), id, 0, bytes, length);
+    net_share_client_handle(client, wire, size);
+    uint8_t hash[NET_SHARE_HASH_SIZE];
+    crypto_blake2b(hash, sizeof(hash), bytes, length);
+    hash[0] = static_cast<uint8_t>(right_hash ? hash[0] : hash[0] ^ 1);
+    size = net_share_write_end(wire, sizeof(wire), id, hash);
+    net_share_client_handle(client, wire, size);
+    for (int i = 0; i < 5000 && client->done.empty(); i++)
+    {
+        net_share_client_take(client, true, wire, sizeof(wire), &wire_channel);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
+// A get into a folder of the app's own (its cache): it isn't shared and isn't
+// swept, the file lands inside it with its hash told, and the checks of any
+// other get hold.
+static void test_client_get_into(Fixture* fixture)
+{
+    std::string cache = fixture->base + "/cache/0123456789abcdef";   // not there yet
+    std::string landed = cache + "/gba/Fusion.gba";
+    uint8_t wire[NET_LINK_MAX_PAYLOAD];
+    NetChannel wire_channel = NetChannel::control;
+    NetShareClient* client = new NetShareClient();
+    net_share_client_start(client, &fixture->folders);
+
+    uint32_t id = net_share_client_get_into(client, cache.c_str(), "gba/Fusion.gba", "roms/gba/Fusion.gba", 6,
+                                            1700000000, 0);
+    check(net_share_client_take(client, true, wire, sizeof(wire), &wire_channel) > 0 && client->sweeper.sweeps == 0,
+          "get into: asked at once, no sweep of the shared folders");
+    answer_get(client, id, "FUSION", true);
+    uint8_t expected[NET_SHARE_HASH_SIZE];
+    crypto_blake2b(expected, sizeof(expected), static_cast<const uint8_t*>(static_cast<const void*>("FUSION")), 6);
+    check(client->done.size() == 1 && client->done[0].status == NetShareStatus::ok && client->done[0].copy.id == id &&
+              host_fs_exists(landed.c_str()),
+          "get into: the file is in the app's folder");
+    check(client->done.size() == 1 && client->done[0].hashed &&
+              std::memcmp(client->done[0].hash, expected, sizeof(expected)) == 0,
+          "get into: with the file's hash");
+    client->done.clear();
+
+    id = net_share_client_get_into(client, cache.c_str(), "gba/Broken.gba", "roms/gba/Broken.gba", 6, 1700000000, 0);
+    net_share_client_take(client, true, wire, sizeof(wire), &wire_channel);
+    answer_get(client, id, "BROKEN", false);
+    check(client->done.size() == 1 && client->done[0].status == NetShareStatus::mismatch && !client->done[0].hashed &&
+              !host_fs_exists((cache + "/gba/Broken.gba").c_str()),
+          "get into: a damaged file isn't kept, and no hash is told");
+    client->done.clear();
+
+    const char* outside[4] = {"../Escaped.gba", "gba/../../Escaped.gba", "/Escaped.gba", ""};
+    for (size_t i = 0; i < 4; i++)
+    {
+        net_share_client_get_into(client, cache.c_str(), outside[i], "roms/x.gba", 6, 0, 0);
+        check(net_share_client_take(client, true, wire, sizeof(wire), &wire_channel) == 0 && client->done.size() == 1 &&
+                  client->done[0].status != NetShareStatus::ok,
+              "get into: a path leading out of the folder is refused");
+        client->done.clear();
+    }
+    check(!host_fs_exists((fixture->base + "/cache/Escaped.gba").c_str()), "get into: nothing was written outside");
+    net_share_client_disconnected(client);
+    net_share_client_stop(client);
+    delete client;
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2)
@@ -1932,6 +2006,7 @@ int main(int argc, char** argv)
     test_part_sweep_stopped(&fixture);
     test_host_parts(&fixture);
     test_client_parts(&fixture);
+    test_client_get_into(&fixture);
     test_link_presence(&fixture);
     test_file_manager(&fixture);
 

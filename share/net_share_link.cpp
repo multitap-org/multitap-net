@@ -543,6 +543,13 @@ uint32_t net_share_link_copy(NetShareLink* link, bool to_remote, const char* loc
     return net_share_client_copy(&link->share, to_remote, local, remote, size, mtime, flags);
 }
 
+uint32_t net_share_link_get_into(NetShareLink* link, const char* into, const char* local, const char* remote,
+                                 uint64_t size, uint64_t mtime, uint8_t flags)
+{
+    std::lock_guard<std::mutex> guard(link->lock);
+    return net_share_client_get_into(&link->share, into, local, remote, size, mtime, flags);
+}
+
 void net_share_link_cancel(NetShareLink* link)
 {
     std::lock_guard<std::mutex> guard(link->lock);

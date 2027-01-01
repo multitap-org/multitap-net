@@ -9,7 +9,8 @@
 //
 // Local paths are virtual too: this piccolo's own shared folders
 // (net_share_folders.h), so a copy only ever writes inside them, whichever
-// way it goes.
+// way it goes. The one exception is the app's own: a get into a folder it
+// names (net_share_client_get_into: piccolo's cache), with the same checks.
 
 #include <atomic>
 #include <cstddef>
@@ -40,6 +41,7 @@ struct NetShareClientCopy
     uint8_t     flags = 0;          // NET_SHARE_PUT_REPLACE: an existing file may be replaced (either side)
     uint64_t    size = 0;           // a get: as listed (the host's get_ready must say the same)
     uint64_t    mtime = 0;          // a get: as listed (a file of this size and date here already is `same`)
+    std::string into;               // a get: `local` is inside this host folder (net_share_client_get_into); "" = our shared folders
 };
 
 // A copy that ended, for the frontend to show.
@@ -48,6 +50,8 @@ struct NetShareClientDone
     NetShareClientCopy copy;
     NetShareStatus     status = NetShareStatus::ok;
     NetShareReason     reason = NetShareReason::none;   // why it stopped (ours, or the host's why); none if it didn't say
+    bool               hashed = false;                  // a get that ended ok: `hash` is the file's
+    uint8_t            hash[NET_SHARE_HASH_SIZE] = {};
 };
 
 // The file manager's changes on the host (net_share.h: rename / delete /
@@ -112,6 +116,8 @@ struct NetShareClient
     uint64_t                        offset = 0;
     uint64_t                        put_size = 0;
     uint64_t                        put_mtime = 0;
+    bool                            received_hashed = false;   // the copy finished as a get: `received_hash` is its file's
+    uint8_t                         received_hash[NET_SHARE_HASH_SIZE] = {};
     bool                            cancel_due = false;
     bool                            engine_draining = false;   // a copy cancelled by a disconnect: the engine is cleared before the next
     std::vector<NetShareClientDone> done;   // drained by the frontend
@@ -150,6 +156,13 @@ bool net_share_client_listing(const NetShareClient* client, std::string* path, N
 // shared folders) ends `no_space` before anything is asked.
 uint32_t net_share_client_copy(NetShareClient* client, bool to_remote, const char* local, const char* remote,
                                uint64_t size, uint64_t mtime, uint8_t flags);
+// Queues a get into a folder of the app's own that isn't shared (its cache):
+// `into` is a host path (made if it isn't there), `local` the file's path
+// inside it. Everything a get checks is checked (safe parts, nothing outside
+// `into`, the room, the hash). The part files' cap isn't: whoever owns the
+// folder keeps its size, and its part files aren't swept.
+uint32_t net_share_client_get_into(NetShareClient* client, const char* into, const char* local, const char* remote,
+                                   uint64_t size, uint64_t mtime, uint8_t flags);
 // Stops the copy running and drops the queue.
 void net_share_client_cancel(NetShareClient* client);
 
