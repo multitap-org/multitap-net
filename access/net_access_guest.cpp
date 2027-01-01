@@ -182,7 +182,7 @@ static bool name_in_room(const NetAccess* access, uint32_t index, const char* na
     return false;
 }
 
-// A stranger's name in a public room: made up as the room's, from its key (the
+// A name for somebody in a public room: made up as the room's, from its key (the
 // same one when the same key comes back), and nobody else's in the room.
 static void make_up_name(NetAccess* access, uint32_t index)
 {
@@ -196,6 +196,19 @@ static void make_up_name(NetAccess* access, uint32_t index)
         {
             break;
         }
+    }
+    std::snprintf(peer->guest_name, sizeof(peer->guest_name), "%s", name);
+}
+
+// The room decides, not the way in: a public one's players all have made-up
+// names, a private one's (by its link or the local network) the name they gave.
+static void name_guest(NetAccess* access, uint32_t index, const char* name)
+{
+    NetAccessPeer* peer = &access->peers[index];
+    if (access->public_open)
+    {
+        make_up_name(access, index);
+        return;
     }
     std::snprintf(peer->guest_name, sizeof(peer->guest_name), "%s", name);
 }
@@ -228,11 +241,7 @@ void net_access_on_guest_hello(NetAccess* access, uint32_t index, const uint8_t*
         net_access_close_peer(access, index);
         return;
     }
-    std::snprintf(peer->guest_name, sizeof(peer->guest_name), "%s", name);
-    if (peer->guest_public)
-    {
-        make_up_name(access, index);
-    }
+    name_guest(access, index, name);
     if (access->netplay)
     {
         // A netplay room takes piccolo only: the answer waits for its app
@@ -1097,7 +1106,7 @@ void net_access_on_guest_ask(NetAccess* access, uint32_t index, const uint8_t* d
         peer->state = NetAccessPeerState::none;
         return;
     }
-    std::snprintf(peer->guest_name, sizeof(peer->guest_name), "%s", name);
+    name_guest(access, index, name);
     if (!lan_listed(access) || (access->public_open && peer->remote))
     {
         // With a public room open, only the local network asks this way: the

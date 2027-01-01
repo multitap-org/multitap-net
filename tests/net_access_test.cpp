@@ -3451,7 +3451,8 @@ static void test_public_room(const char* folder)
               joined.guest_level == NetGuestLevel::play && raw_welcomed_by(friend_guest, &loop->link) &&
               host_count(loop, NetAccessEventType::guest_asking, from, nullptr) == 0,
           "public: the link's guest joins at once, unasked");
-    check(std::strcmp(joined.info.name, "Guest") == 0, "public: and by its own name");
+    check(std::strcmp(joined.info.name, "Guest") != 0 && std::strchr(joined.info.name, ' ') != nullptr,
+          "public: by a made-up name too: the room is public");
     netplay_pump(loop, 20);
     check(beacon_room_info_decode(host->signal.listing.info, &shown) && shown.players_in == 1,
           "public: the list hears of the seat taken");
