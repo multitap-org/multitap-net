@@ -48,6 +48,11 @@ var LibraryNetWebRtc = {
       console.warn('net_webrtc: ' + text);
     },
 
+    // net_channel_reliable: control, files and link arrive, in order.
+    isReliable: function(channel) {
+      return channel === 0 || channel === 3 || channel === NetWebRtc.LINK;
+    },
+
     // A candidate's kind: host / host-ipv6 / mdns (a host hidden behind a
     // .local name, useless across the internet) / srflx / srflx-ipv6 / other.
     candidateKind: function(line) {
@@ -240,7 +245,7 @@ var LibraryNetWebRtc = {
       var wanted = instance.ping ? 1 : NetWebRtc.CHANNELS;
       for (var c = 0; c < NetWebRtc.CHANNELS; c++) {
         if (instance.ping && c !== NetWebRtc.INPUT) continue;
-        var reliable = c === 0 || c === 3 || c === NetWebRtc.LINK;
+        var reliable = NetWebRtc.isReliable(c);
         var options = {negotiated: true, id: c, ordered: reliable};
         if (!reliable) options.maxRetransmits = 0;
         var channel = pc.createDataChannel(NetWebRtc.LABELS[c], options);
@@ -367,7 +372,7 @@ var LibraryNetWebRtc = {
       }
     },
 
-    sendPeer: function(instance, index, channel, at, size) {
+    sendPeer: function(id, instance, index, channel, at, size) {
       var slot = index * NetWebRtc.CHANNELS + channel;
       Atomics.sub(HEAPU32, (instance.queued >>> 2) + slot, size);
       var peer = instance.peers[index];
@@ -377,7 +382,15 @@ var LibraryNetWebRtc = {
       try {
         dc.send(HEAPU8.slice(at, at + size));
       } catch (e) {
-        return;   // a full buffer on an unreliable channel: a lost packet
+        // A full buffer. On an unreliable channel, a lost packet. On a reliable
+        // one nothing may be lost: the other side would only fail later, its
+        // nonces out of step, without the cause.
+        if (NetWebRtc.isReliable(channel)) {
+          NetWebRtc.log('connection ' + index + ': a send of ' + size + ' bytes on ' + NetWebRtc.LABELS[channel] +
+                        ' failed: ' + e);
+          NetWebRtc.closePeer(id, instance, index, true);
+        }
+        return;
       }
       Atomics.store(HEAPU32, (instance.buffered >>> 2) + slot, dc.bufferedAmount >>> 0);
     },
@@ -454,7 +467,7 @@ var LibraryNetWebRtc = {
         if (instance) NetWebRtc.signalPeer(owner, instance, index, HEAPU8.slice(at, at + size));
         break;
       case NetWebRtc.CMD_PEER_SEND:
-        if (instance) NetWebRtc.sendPeer(instance, index, channel, at, size);
+        if (instance) NetWebRtc.sendPeer(owner, instance, index, channel, at, size);
         break;
       case NetWebRtc.CMD_PEER_CLOSE:
         if (!instance) break;

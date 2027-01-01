@@ -20,6 +20,7 @@
 // renamed over it only once the whole file is there and its hash matched
 // (net_share_finish_put). Archives are plain files here.
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -152,9 +153,11 @@ bool net_share_is_part_name(const char* name);
 // 1970), except the host paths in `busy` (a copy is about to write them).
 // Only names net_share_is_part_name accepts, regular files, are touched.
 // The part files left are added to `kept` (host paths, each once). Returns
-// how many were removed (each logged).
+// how many were removed (each logged). `stop` (may be null): set by another
+// thread, the walk ends at the next file, `kept` incomplete.
 uint32_t net_share_sweep_parts(const std::vector<NetShareRoot>* roots, uint64_t now,
-                               const std::vector<std::string>* busy, std::vector<std::string>* kept);
+                               const std::vector<std::string>* busy, std::vector<std::string>* kept,
+                               const std::atomic<bool>* stop = nullptr);
 
 // The cap for the part files when a put goes into `folder` (an existing
 // folder): the smaller of NET_SHARE_PARTS_CAP and the free space there
@@ -209,11 +212,13 @@ bool net_part_sweeper_update(NetPartSweeper* sweeper, std::chrono::steady_clock:
 // The two halves of net_part_sweeper_update. Begin (under the lock): false
 // if no sweep is due; else `roots` gets the folders and the request is
 // cleared. Finish (lock free): the sweep of `roots`, `parts` and `swept_at`
-// (`now`) updated, `sweeps` counted.
+// (`now`) updated, `sweeps` counted; none of it if `stop`
+// (net_share_sweep_parts) ended it early.
 bool net_part_sweeper_begin(NetPartSweeper* sweeper, std::chrono::steady_clock::time_point now,
                             std::vector<NetShareRoot>* roots);
 void net_part_sweeper_finish(NetPartSweeper* sweeper, const std::vector<NetShareRoot>* roots,
-                             std::chrono::steady_clock::time_point now, const std::vector<std::string>* busy);
+                             std::chrono::steady_clock::time_point now, const std::vector<std::string>* busy,
+                             const std::atomic<bool>* stop = nullptr);
 // May a new part file `part` (a host path in an existing folder) of
 // `file_size` bytes begin? net_share_check_parts against the parts known,
 // with net_share_parts_cap of its folder: min(NET_SHARE_PARTS_CAP, free /

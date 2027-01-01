@@ -120,6 +120,9 @@ void net_client_destroy(NetClient* client)
     client->via_beacon = false;
     client->via_signal = false;
     client->state = NetClientState::idle;
+    // (A FORGET that was telling its host: the next connection isn't its.)
+    client->unpair_phase = NetClientUnpair::none;
+    crypto_wipe(client->unpair_key, sizeof(client->unpair_key));
 }
 
 // --- refusals ---------------------------------------------------------------
@@ -987,6 +990,9 @@ void net_client_close(NetClient* client)
         client->via_signal = false;
         client->via_beacon = false;
         client->state = NetClientState::idle;
+        net_client_forget_secrets(client);
+        crypto_wipe(client->named_code, sizeof(client->named_code));
+        net_guest_link_wipe(&client->named_guest);
         net_client_guest_done(client);
         return;
     }

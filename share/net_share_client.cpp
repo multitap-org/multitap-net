@@ -9,6 +9,7 @@ void net_share_client_start(NetShareClient* client, const NetShareFolders* local
 {
     client->local = local;
     client->sweeper = NetPartSweeper();
+    client->sweep_stop.store(false);
     net_share_engine_start(&client->engine);
     client->started = true;
 }
@@ -17,6 +18,7 @@ void net_share_client_stop(NetShareClient* client)
 {
     if (client->started)
     {
+        client->sweep_stop.store(true);
         net_share_engine_stop(&client->engine);
         client->started = false;
     }
@@ -139,10 +141,18 @@ static void finish_current(NetShareClient* client, NetShareStatus status,
              client->current.remote.c_str(), static_cast<unsigned>(status));
 }
 
-// Before a get: the sweeper follows our shared folders (swept again when they
-// changed, and daily). The disk is walked here, on the client's thread, at
-// most once a day and once per change of folders.
-static void sweep_parts(NetShareClient* client)
+// The engine's worker: the walk begun by parts_swept.
+static void sweep_task(void* user)
+{
+    NetShareClient* client = static_cast<NetShareClient*>(user);
+    net_part_sweeper_finish(&client->sweeper, &client->sweep_roots, std::chrono::steady_clock::now(), nullptr,
+                            &client->sweep_stop);
+}
+
+// Before a get, with no sweep running: the sweeper follows our shared folders
+// (swept again when they changed, and daily). False: a sweep was due and
+// begins now, on the engine's worker; the get waits for it.
+static bool parts_swept(NetShareClient* client)
 {
     const std::vector<NetShareRoot>* roots = &client->local->roots;
     bool same = roots->size() == client->sweeper.roots.size();
@@ -154,7 +164,12 @@ static void sweep_parts(NetShareClient* client)
     {
         net_part_sweeper_folders_changed(&client->sweeper, roots);
     }
-    net_part_sweeper_update(&client->sweeper, std::chrono::steady_clock::now(), nullptr);
+    if (!net_part_sweeper_begin(&client->sweeper, std::chrono::steady_clock::now(), &client->sweep_roots))
+    {
+        return true;
+    }
+    net_share_engine_run_task(&client->engine, sweep_task, client);
+    return false;
 }
 
 // The next copy in the queue, checked on our side before anything is asked.
@@ -170,6 +185,13 @@ static void begin_next(NetShareClient* client)
     }
     while (client->step == NetShareClientStep::idle && !client->queue.empty())
     {
+        // Swept before the part is looked at: an old part of this very file
+        // swept now starts again at 0.
+        if (net_share_engine_task_running(&client->engine) ||
+            (client->local != nullptr && !client->queue.front().to_remote && !parts_swept(client)))
+        {
+            return;
+        }
         client->current = client->queue.front();
         client->queue.erase(client->queue.begin());
         NetShareStatus status = NetShareStatus::ok;
@@ -184,9 +206,6 @@ static void begin_next(NetShareClient* client)
         }
         else
         {
-            // Swept before the part is looked at: an old part of this very
-            // file swept now starts again at 0.
-            sweep_parts(client);
             status = net_share_begin_put(client->local, client->current.local.c_str(), client->current.size,
                                          client->current.mtime, client->current.flags, &client->target, &client->part, &client->offset);
             if (status == NetShareStatus::ok)

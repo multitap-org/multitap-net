@@ -72,6 +72,21 @@ static bool answers_to(const NetHost* host, const ENetAddress* from)
     return !host->discovery_local_only || net_host_is_local(host, net_address_from_enet(from));
 }
 
+// May a request of either kind be answered now? They share the limits, and the
+// first one dropped is logged.
+static bool rate_allows(NetHost* host, const ENetAddress* from)
+{
+    if (net_discovery_rate_allow(&host->discovery_rate, net_address_from_enet(from), net_seconds()))
+    {
+        return true;
+    }
+    if (host->discovery_rate.dropped == 1)
+    {
+        host_log(LogLevel::info, "Network: too many discovery requests, some go unanswered (logged once)");
+    }
+    return false;
+}
+
 // A listener answers a discovery request from `from` (whichever of its sockets
 // it came in on) from its game port, which the reply carries: the asker
 // connects there.
@@ -85,12 +100,8 @@ static void answer_request(NetHost* host, const ENetAddress* from, uint32_t nonc
     {
         return;
     }
-    if (!net_discovery_rate_allow(&host->discovery_rate, net_address_from_enet(from), net_seconds()))
+    if (!rate_allows(host, from))
     {
-        if (host->discovery_rate.dropped == 1)
-        {
-            host_log(LogLevel::info, "Network: too many discovery requests, some go unanswered (logged once)");
-        }
         return;
     }
     NetDiscoveryReply reply;
@@ -122,9 +133,9 @@ static void answer_rooms_request(NetHost* host, const ENetAddress* from, uint32_
     {
         return;
     }
-    if (!net_discovery_rate_allow(&host->discovery_rate, net_address_from_enet(from), net_seconds()))
+    if (!rate_allows(host, from))
     {
-        return;   // (the first drop is logged by answer_request's counter)
+        return;
     }
     NetDiscoveryRoom room = host->room;
     room.nonce = nonce;

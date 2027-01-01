@@ -29,6 +29,7 @@
 
 #include <enet.h>
 
+#include "host_log.h"
 #include "net_discovery.h"
 #include "net_host.h"
 #include "net_memory.h"
@@ -432,6 +433,71 @@ static void test_room_answers()
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
+    net_host_destroy(&client);
+    net_host_destroy(&listener);
+}
+
+// The lines of `path` with `text` in them.
+static uint32_t count_lines(const char* path, const char* text)
+{
+    uint32_t count = 0;
+    std::FILE* file = std::fopen(path, "r");
+    char line[512];
+    while (file != nullptr && std::fgets(line, sizeof(line), file) != nullptr)
+    {
+        count += std::strstr(line, text) != nullptr ? 1u : 0u;
+    }
+    if (file != nullptr)
+    {
+        std::fclose(file);
+    }
+    return count;
+}
+
+// The first request dropped is logged, once, also when it is a ROOMS one.
+static void test_rate_logged()
+{
+    NetHost listener;
+    NetHost client;
+    check(net_host_create_listener(&listener, 0, "Living room") && net_host_create_client(&client), "rate log: hosts");
+    NetDiscoveryRoom room;
+    room.mode = 1;
+    room.seats = 3;
+    room.seats_free = 3;
+    std::snprintf(room.host_name, sizeof(room.host_name), "%s", "Living room");
+    net_host_set_room(&listener, &room);
+    NetAddress at;
+    net_address_from_text("127.0.0.1", net_host_port(&listener), &at);
+    const char* log_path = "net_test_rate.log";   // in ctest's folder, removed below
+    check(host_log_file_open(log_path), "rate log: a log file");
+    uint32_t lines[2] = {0, 0};
+    for (int round = 0; round < 2; round++)
+    {
+        for (uint32_t i = 0; i < 3 * NET_DISCOVERY_REPLIES_PER_ADDRESS; i++)
+        {
+            if (round == 0)
+            {
+                net_host_discover_rooms_at(&client, at);
+            }
+            else
+            {
+                net_host_discover_at(&client, at);
+            }
+        }
+        for (int i = 0; i < 20; i++)
+        {
+            NetEvent event;
+            while (net_host_poll(&listener, &event))
+            {
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        lines[round] = count_lines(log_path, "too many discovery requests");
+    }
+    host_log_file_close();
+    std::remove(log_path);
+    check(lines[0] == 1, "rate log: a ROOMS request dropped first is logged");
+    check(lines[1] == 1 && listener.discovery_rate.dropped > 1, "rate log: and only once, whichever comes next");
     net_host_destroy(&client);
     net_host_destroy(&listener);
 }
@@ -1508,6 +1574,7 @@ int main()
     test_broadcasts();
     test_discovery_port();
     test_room_answers();
+    test_rate_logged();
     test_ipv6();
     test_host_with_two_addresses();
     test_session();

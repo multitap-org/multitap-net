@@ -16,7 +16,8 @@
 // polled state: a refusal within one frame is never lost).
 //
 // NetPairOffer, GENERATE PAIRING CODE and a device's request (this side shows
-// the code): the shown code, the one request at a time, PAIRED WITH. It runs
+// the code): the shown code, the one request at a time (another one waits for
+// its turn), PAIRED WITH. It runs
 // on the app's NetAccess and its events; the NetAccess times both waits out
 // (code_expired, request_expired), so it has no timer of its own.
 //
@@ -132,6 +133,13 @@ constexpr uint32_t NET_PAIR_NEWS_CODE_GONE = 1u << 1;   // the shown code ended 
                                                         // no request or PAIRED WITH up: a window on that mode may close
 constexpr uint32_t NET_PAIR_NEWS_NOTICE = 1u << 2;      // a new notice (notice, notice_at)
 
+// A request that came while another one was up.
+struct NetPairWaiting
+{
+    NetAccessEvent event;         // its last pairing_requested (a wrong code brings a new one)
+    double         since = 0.0;   // when it first came
+};
+
 struct NetPairOffer
 {
     bool          shown = false;
@@ -146,7 +154,9 @@ struct NetPairOffer
     bool          request_signed = false;
     char          request_code[NET_PAIR_CODE_DIGITS + 1] = {};
     NetCaps       request_grants = 0;         // the ticks (the library's default until the app changes them)
-    double        request_since = 0.0;        // when it came (not when it came back)
+    double        request_since = 0.0;        // when it came (not when it came back, nor its turn)
+    NetPairWaiting waiting[NET_MAX_WAITING_PEERS];   // the next ones, in order: up once the request and PAIRED WITH end
+    uint32_t      waiting_count = 0;
     bool          done = false;               // PAIRED WITH
     uint32_t      done_peer = 0;
     NetDeviceInfo done_info;                  // as it said in hello (the app may name it as its list does)
@@ -173,12 +183,12 @@ void net_pair_offer_set_shown_grants(NetPairOffer* o, NetAccess* access, NetCaps
 // The ticks of the request from `peer` changed. False if that request isn't
 // the one up any more.
 bool net_pair_offer_set_request_grants(NetPairOffer* o, NetAccess* access, uint32_t peer, NetCaps grants);
-// The request is refused (CANCEL, CLOSE).
+// The request is refused (CANCEL, CLOSE). One waiting comes up at once.
 void net_pair_offer_refuse(NetPairOffer* o, NetAccess* access);
-// PAIRED WITH is dismissed.
+// PAIRED WITH is dismissed. A request waiting comes up at once.
 void net_pair_offer_end_done(NetPairOffer* o);
 // Networking stopped (off, or the listener restarted): the request and the
-// shown code were that NetAccess's. The ticks and PAIRED WITH stay.
+// shown code were that NetAccess's (those waiting too). The ticks and PAIRED WITH stay.
 void net_pair_offer_network_stopped(NetPairOffer* o);
 // One NetAccess event: pairing_requested, paired, granted, closed (a request
 // gone), pairing_failed, code_expired, code_ended, request_expired; the rest

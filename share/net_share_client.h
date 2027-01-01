@@ -11,6 +11,7 @@
 // (net_share_folders.h), so a copy only ever writes inside them, whichever
 // way it goes.
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -117,10 +118,15 @@ struct NetShareClient
 
     // The part files in our shared folders (net_share_folders.h): a get's part
     // is held to the same cap as a device's put on our host (the sweep's parts
-    // and each get's, net_part_sweeper_check). Swept on the first get, when
-    // `local`'s folders change and then daily, as a get begins (so on the
-    // thread that runs this client).
+    // and each get's, net_part_sweeper_check). Swept before the first get,
+    // when `local`'s folders changed and then daily. Walking them takes
+    // seconds on a slow disk, so the engine's worker does it, on a copy of the
+    // folders (`sweep_roots`), and the queue waits for it
+    // (net_share_engine_task_running): while it runs, the sweeper is the
+    // worker's, and no copy begins whose part file it could remove.
     NetPartSweeper                  sweeper;
+    std::vector<NetShareRoot>       sweep_roots;
+    std::atomic<bool>               sweep_stop{false};   // net_share_client_stop doesn't wait for the whole walk
 
     // The file manager's changes: the first is sent, the rest wait for its answer.
     std::vector<NetShareClientOp>     ops;

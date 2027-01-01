@@ -37,7 +37,10 @@ static void finish(NetShareEngine* engine, NetShareStatus status, NetShareReason
 }
 
 // Hashes the first `count` bytes of `file` (already open at 0) through the
-// worker's scratch chunk. False if the file is shorter or can't be read.
+// worker's scratch chunk. False if the file is shorter or can't be read, or
+// the copy was stopped meanwhile (then it has its status already, and the
+// file is as it was). Gigabytes take minutes on a slow disk: each chunk counts
+// as moving (net_share_engine_check_idle) and looks for a stop.
 static bool hash_prefix(NetShareEngine* engine, HostFsFile* file, uint64_t count, crypto_blake2b_ctx* context)
 {
     uint64_t left = count;
@@ -51,6 +54,12 @@ static bool hash_prefix(NetShareEngine* engine, HostFsFile* file, uint64_t count
         }
         crypto_blake2b_update(context, scratch(engine), got);
         left -= got;
+        std::lock_guard<std::mutex> guard(engine->lock);
+        if (should_stop(engine))
+        {
+            return false;
+        }
+        engine->activity += got;
     }
     return true;
 }
@@ -227,6 +236,16 @@ static void run(NetShareEngine* engine)
     std::unique_lock<std::mutex> guard(engine->lock);
     while (!engine->quit)
     {
+        if (engine->task != nullptr)
+        {
+            NetShareEngineTask task = engine->task;
+            void* user = engine->task_user;
+            guard.unlock();
+            task(user);
+            guard.lock();
+            engine->task = nullptr;
+            continue;
+        }
         bool pending = engine->role != NetShareRole::none && !engine->started && !engine->cancelled &&
                        !engine->finished;
         if (!pending)
@@ -275,6 +294,23 @@ void net_share_engine_stop(NetShareEngine* engine)
     {
         engine->worker.join();
     }
+    engine->task = nullptr;   // one that never began doesn't run after another start
+}
+
+void net_share_engine_run_task(NetShareEngine* engine, NetShareEngineTask task, void* user)
+{
+    {
+        std::lock_guard<std::mutex> guard(engine->lock);
+        engine->task = task;
+        engine->task_user = user;
+    }
+    engine->wake.notify_all();
+}
+
+bool net_share_engine_task_running(NetShareEngine* engine)
+{
+    std::lock_guard<std::mutex> guard(engine->lock);
+    return engine->task != nullptr;
 }
 
 // With the lock held: ready for a new copy.
@@ -319,7 +355,7 @@ static bool begin(NetShareEngine* engine, NetShareRole role, uint32_t id, const 
 {
     {
         std::lock_guard<std::mutex> guard(engine->lock);
-        if (engine->role != NetShareRole::none || engine->worker_busy || offset > file_size)
+        if (engine->role != NetShareRole::none || engine->worker_busy || engine->task != nullptr || offset > file_size)
         {
             return false;
         }

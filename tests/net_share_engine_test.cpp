@@ -8,7 +8,8 @@
 // fails the sender; chunks out of order are refused; empty files copy; a
 // copy where nothing moves for the idle limit ends `timed_out` on the side
 // that counts it, which then cancels the other (and anything moving restarts
-// the count, and so does a hold: net_share_engine_hold).
+// the count, and so does a hold: net_share_engine_hold); the part a resumed
+// copy hashes first counts as moving, and hashing it stops at once.
 //
 // Usage: multitap_net_share_engine_test <scratch folder>
 // Exit code 0 = all checks passed. Each failure is printed.
@@ -21,6 +22,10 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#if !defined(_WIN32)
+#include <unistd.h>   // truncate
+#endif
 
 #include "host_fs.h"
 #include "net_link.h"
@@ -391,6 +396,8 @@ int main(int argc, char** argv)
         check(pump_until_done(&sender, &receiver, &again, &second, 8, 0) && same_files(&source, &target),
               "resumed copy is whole");
         check(second.chunk_bytes == size - offset, "only the rest was sent");
+        check(sender.activity >= offset && receiver.activity >= offset,
+              "the part hashed first counts as moving, on both sides");
         clear_both(&sender, &receiver);
     }
 
@@ -555,6 +562,65 @@ int main(int argc, char** argv)
         clear_both(&sender, &receiver);
         net_share_discard_put(part.c_str());
     }
+
+#if !defined(_WIN32)
+    // A resumed copy whose part takes long to hash (sparse: a second or so of
+    // work): each side stops within a chunk, cancelled or stopped, and the
+    // part is still whole for the next try.
+    {
+        uint64_t size = 1024ull * 1024 * 1024;
+        std::string source = local + "/long.bin";
+        target = games + "/long.bin";
+        part = net_share_part_path(target.c_str());
+        host_fs_write_file(source.c_str(), "x", 1);
+        host_fs_write_file(part.c_str(), "x", 1);
+        check(truncate(source.c_str(), static_cast<off_t>(size)) == 0 &&
+                  truncate(part.c_str(), static_cast<off_t>(size - 1)) == 0,
+              "long hash: files made");
+        check(net_share_engine_send(&sender, 13, source.c_str(), size, size - 1) &&
+                  net_share_engine_receive(&receiver, 13, part.c_str(), target.c_str(), size, 0, size - 1),
+              "long hash: both begin");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        check(!net_share_engine_check_idle(&receiver, 1000.0, NET_SHARE_IDLE_TIMEOUT), "long hash: the count starts");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        check(!net_share_engine_check_idle(&receiver, 1000.0 + NET_SHARE_IDLE_TIMEOUT, NET_SHARE_IDLE_TIMEOUT),
+              "long hash: not idle while it hashes");
+        net_share_engine_cancel(&sender);
+        net_share_engine_cancel(&receiver);
+        uint64_t hashed[2] = {0, 0};
+        NetShareEngine* engines[2] = {&sender, &receiver};
+        for (int i = 0; i < 2; i++)
+        {
+            bool busy = true;
+            for (int wait = 0; wait < 5000 && busy; wait++)
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                std::lock_guard<std::mutex> guard(engines[i]->lock);
+                busy = engines[i]->worker_busy;
+                hashed[i] = engines[i]->activity;
+            }
+            check(!busy && hashed[i] < size - 1, "long hash: cancelled before the end of the part");
+        }
+        NetShareProgress b;
+        net_share_engine_progress(&receiver, &b);
+        check(b.status == NetShareStatus::failed && b.reason == NetShareReason::stopped,
+              "long hash: it ends as stopped, not as a file that can't be read");
+        clear_both(&sender, &receiver);
+        uint64_t left = 0;
+        uint64_t left_mtime = 0;
+        check(host_fs_file_info(part.c_str(), &left, &left_mtime) && left == size - 1, "long hash: the part is kept whole");
+
+        check(net_share_engine_receive(&receiver, 14, part.c_str(), target.c_str(), size, 0, size - 1),
+              "long hash: again");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        net_share_engine_stop(&receiver);
+        check(receiver.activity < size - 1, "long hash: stopping doesn't wait for the whole part");
+        check(host_fs_file_info(part.c_str(), &left, &left_mtime) && left == size - 1 && !host_fs_exists(target.c_str()),
+              "long hash: stopped: the part is kept whole");
+        net_share_discard_put(part.c_str());
+        host_fs_remove_file(source.c_str());
+    }
+#endif
 
     net_share_engine_stop(&sender);
     net_share_engine_stop(&receiver);

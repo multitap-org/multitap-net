@@ -145,6 +145,8 @@ enum class Queued : uint8_t
     channel_open,
     failed,
     link_closed,   // only the `link` channel closed (net_rtc.h): the peer stays
+    came_up,       // these two: ICE connected or gave up, for the line of say_candidates only
+    gave_up,
 };
 
 struct QueuedEvent
@@ -168,9 +170,11 @@ struct NetRtcPeer
     double   started = -1.0;          // net_rtc_poll's clock, set at its first look
     int      pc = -1;
     int      dc[NET_CHANNEL_COUNT] = {};   // -1 = none (set by open_peer / teardown)
-    // The candidates each side offered, by kind (candidate_kind), for the
-    // line said when the connection comes up or fails (which pairs could
-    // there be: Andrés, 2026-12-17, a browser that never reached a VM host).
+    // The candidates each side offered, by kind (candidate_kind), for the line
+    // said when the connection comes up or fails (which pairs could there be:
+    // Andrés, 2026-12-17, a browser that never reached a VM host). `ours` are
+    // counted by libdatachannel's thread, under the NetRtc's lock; `theirs`
+    // and `told` are the network thread's.
     uint16_t ours[6] = {};
     uint16_t theirs[6] = {};
     bool     told = false;            // that line was said for this connection
@@ -194,7 +198,8 @@ static void push(NetRtcPeer* peer, Queued kind, const uint8_t* first, size_t fir
 {
     NetRtc* rtc = peer->owner;
     size_t second_size = second != nullptr ? std::strlen(second) : 0;
-    uint32_t room = kind == Queued::signal ? QUEUE_SIZE - QUEUE_KEPT : QUEUE_SIZE;
+    bool can_lose = kind == Queued::signal || kind == Queued::came_up || kind == Queued::gave_up;
+    uint32_t room = can_lose ? QUEUE_SIZE - QUEUE_KEPT : QUEUE_SIZE;
     rtc->lock.lock();
     if (rtc->count >= room || first_size + second_size > NET_RTC_MAX_SIGNAL)
     {
@@ -290,6 +295,7 @@ static void count_sdp_candidates(const char* sdp, uint16_t* counts)
     }
 }
 
+// On the network thread.
 static void say_candidates(NetRtcPeer* peer, const char* outcome)
 {
     if (peer->told)
@@ -297,7 +303,10 @@ static void say_candidates(NetRtcPeer* peer, const char* outcome)
         return;
     }
     peer->told = true;
-    const uint16_t* o = peer->ours;
+    uint16_t o[6];
+    peer->owner->lock.lock();
+    std::memcpy(o, peer->ours, sizeof(o));
+    peer->owner->lock.unlock();
     const uint16_t* t = peer->theirs;
     host_log(LogLevel::info,
              "WebRTC: peer %u %s. Ours: host %u IPv4 / %u IPv6, STUN %u IPv4 / %u IPv6, other %u. Theirs: host %u IPv4 / "
@@ -327,7 +336,10 @@ static void RTC_API on_candidate(int pc, const char* candidate, const char* mid,
 {
     (void)pc;
     NetRtcPeer* peer = static_cast<NetRtcPeer*>(user);
-    peer->ours[candidate_kind(candidate)]++;
+    int kind = candidate_kind(candidate);
+    peer->owner->lock.lock();
+    peer->ours[kind]++;
+    peer->owner->lock.unlock();
     push_signal(peer, 'c', mid, candidate);
 }
 
@@ -336,11 +348,11 @@ static void RTC_API on_state(int pc, rtcState state, void* user)
     (void)pc;
     if (state == RTC_CONNECTED)
     {
-        say_candidates(static_cast<NetRtcPeer*>(user), "connected");
+        push(static_cast<NetRtcPeer*>(user), Queued::came_up, nullptr, 0, nullptr);
     }
     if (state == RTC_FAILED)
     {
-        say_candidates(static_cast<NetRtcPeer*>(user), "failed");
+        push(static_cast<NetRtcPeer*>(user), Queued::gave_up, nullptr, 0, nullptr);   // before the `failed` that ends it
     }
     if (state == RTC_FAILED || state == RTC_CLOSED || state == RTC_DISCONNECTED)
     {
@@ -664,6 +676,12 @@ bool net_rtc_poll(NetRtc* rtc, NetRtcEvent* event, double now)
                 host_log(LogLevel::warning, "Network: WebRTC peer %u closed the link channel (an older build)",
                          static_cast<unsigned>(peer->index));
             }
+            break;
+        case Queued::came_up:
+            say_candidates(peer, "connected");
+            break;
+        case Queued::gave_up:
+            say_candidates(peer, "failed");
             break;
         }
     }

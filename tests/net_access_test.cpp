@@ -1820,10 +1820,68 @@ static void test_unpair_when_reachable(const char* folder)
     net_share_link_stop(link);
     delete link;
 
+    // The client destroyed while a FORGET is telling its host, then created
+    // again: the next connection's events are the caller's, and that host stays.
+    net_client_destroy(client);
+    trust.devices.clear();
+    net_trust_add(&trust, client_key.public_key, "REACH CLIENT");
+    check(net_trust_save(&trust, host_trust.c_str()), "reach: host list written for the restart");
+    trust.devices.clear();
+    net_trust_add(&trust, host_key.public_key, "REACH HOST");
+    check(net_trust_save(&trust, client_trust.c_str()), "reach: client list written for the restart");
+    check(net_client_create(client, &client_key, &client_info, client_trust.c_str()) &&
+              net_client_unpair_when_reachable(client, 0, &nobody),
+          "reach: a FORGET runs");
+    net_client_destroy(client);
+    check(net_client_create(client, &client_key, &client_info, client_trust.c_str()) && !net_client_unpairing(client),
+          "reach: created again: no FORGET");
+    check(net_client_connect(client, address, false), "reach: created again: it connects");
+    bool ready = false;
+    for (int i = 0; i < 300 && !ready; i++)
+    {
+        NetAccessEvent host_event;
+        while (net_access_poll(host, &host_event))
+        {
+        }
+        NetClientEvent event;
+        while (net_client_poll(client, &event))
+        {
+            ready = ready || event.type == NetClientEventType::ready;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    check(ready, "reach: created again: the connection's events reach the caller");
+    check(client->paired.trust.devices.size() == 1 && host->paired.trust.devices.size() == 1,
+          "reach: created again: nobody was forgotten");
+
     net_client_destroy(client);
     net_access_destroy(host);
     delete client;
     delete host;
+}
+
+// A code typed for a beacon isn't left in memory once its pairing is over
+// before it met anyone.
+static void test_codes_wiped(const char* folder)
+{
+    std::string client_trust = std::string(folder) + "/wiped_client_devices.cfg";
+    std::remove(client_trust.c_str());
+    NetKeypair key;
+    net_keypair_generate(&key);
+    NetDeviceInfo info = make_info("WIPED", NetAppKind::piccoletto, 0, NET_CAP_GAMEPAD);
+    NetClient* client = new NetClient();
+    check(net_client_create(client, &key, &info, client_trust.c_str()), "wiped: client created");
+    NetAddress nobody;
+    net_address_from_text("127.0.0.1", 9, &nobody);
+    check(net_client_pair_beacon(client, &nobody, 1, "123456789") && client->code[0] == '1', "wiped: a pairing meets");
+    net_client_close(client);
+    check(client->state == NetClientState::idle && client->code[0] == '\0' && !client->has_code,
+          "wiped: closed while meeting: the code is gone");
+    check(net_client_pair_beacon_named(client, "127.0.0.1", "123456789"), "wiped: a pairing by name");
+    net_client_close(client);
+    check(client->named_code[0] == '\0' && client->code[0] == '\0', "wiped: closed: its code is gone too");
+    net_client_destroy(client);
+    delete client;
 }
 
 // A discovery reply from `ip`:`port` as the client's host reports it.
@@ -3933,6 +3991,7 @@ int main(int argc, char** argv)
         test_link_events(argv[1]);
         test_link_trust_unreadable(argv[1]);
         test_unpair_when_reachable(argv[1]);
+        test_codes_wiped(argv[1]);
         test_netplay_host(argv[1]);
         test_netplay_who(argv[1]);
         test_netplay_client(argv[1]);

@@ -8,6 +8,7 @@
 #include <chrono>
 
 #include "host_log.h"
+#include "monocypher.h"
 #include "net_link.h"
 #include "net_share_host.h"
 
@@ -49,6 +50,13 @@ static bool event_kept(const NetShareLink* link, const NetClientEvent* event)
                    event->type == NetClientEventType::refused || event->type == NetClientEventType::closed ||
                    event->type == NetClientEventType::caps;
     return pairing && (!link->closing || link->unpaired_by_host);
+}
+
+// With the lock held: the code of a pairing that has it now, or won't start.
+static void forget_code(NetShareLink* link)
+{
+    crypto_wipe(link->connect_code.data(), link->connect_code.size());
+    link->connect_code.clear();
 }
 
 // With the lock held: the connection's events, then what the copies send.
@@ -139,6 +147,7 @@ static void poll_client(NetShareLink* link)
                 // The code our user typed, shown by the other device in
                 // GENERATE PAIRING CODE, which waits in the code's pairing room.
                 started = net_client_pair_beacon_named(&link->client, name, link->connect_code.c_str());
+                forget_code(link);   // (the client has its copy)
             }
         }
         link->state = started ? NetShareLinkState::connecting : NetShareLinkState::idle;
@@ -247,6 +256,7 @@ void net_share_link_stop(NetShareLink* link)
     // host frees our slot now instead of when its timeout notices.
     link->lock.lock();
     link->connect_pending = false;
+    forget_code(link);
     if (link->client.state != NetClientState::idle && !link->closing)
     {
         net_client_close(&link->client);
@@ -334,7 +344,7 @@ bool net_share_link_connect(NetShareLink* link, NetAddress address, bool pair)
     link->connect_device = -1;
     link->connect_address = address;
     link->connect_pair = pair;
-    link->connect_code.clear();
+    forget_code(link);
     link->state = NetShareLinkState::connecting;
     link->refusal = NetClientRefusal::none;
     return true;
@@ -378,7 +388,7 @@ bool net_share_link_connect_paired(NetShareLink* link, uint32_t device)
         return false;
     }
     link->connect_device = static_cast<int32_t>(device);
-    link->connect_code.clear();
+    forget_code(link);
     connect_through_beacon(link, &beacon);
     return true;
 }
@@ -411,6 +421,7 @@ void net_share_link_disconnect(NetShareLink* link)
 {
     std::lock_guard<std::mutex> guard(link->lock);
     link->connect_pending = false;
+    forget_code(link);
     if (link->running && link->client.state != NetClientState::idle && !link->closing)
     {
         net_client_close(&link->client);

@@ -103,7 +103,7 @@ void net_access_end_code(NetAccess* access)
     bool was = access->showing;
     access->showing = false;
     crypto_wipe(access->shown_code, sizeof(access->shown_code));
-    std::memset(access->invite_slot, 0, sizeof(access->invite_slot));
+    crypto_wipe(access->invite_slot, sizeof(access->invite_slot));
     access->shown_grants = 0;
     access->shown_attempts = 0;
     end_shown_pairings(access);

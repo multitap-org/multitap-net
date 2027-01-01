@@ -670,7 +670,8 @@ static bool path_listed(const std::vector<std::string>* paths, const std::string
 // One folder of the sweep, and the ones inside it (links are not followed:
 // one leading out, or back up, would be walked as if it were ours).
 static void sweep_folder(const std::string* folder, uint32_t depth, uint64_t now,
-                         const std::vector<std::string>* busy, std::vector<std::string>* kept, uint32_t* removed)
+                         const std::vector<std::string>* busy, std::vector<std::string>* kept, uint32_t* removed,
+                         const std::atomic<bool>* stop)
 {
     std::vector<HostFsEntry> listed;
     if (depth > NET_SHARE_PART_SWEEP_DEPTH || !host_fs_list_directory(folder->c_str(), &listed))
@@ -679,6 +680,10 @@ static void sweep_folder(const std::string* folder, uint32_t depth, uint64_t now
     }
     for (size_t i = 0; i < listed.size(); i++)
     {
+        if (stop != nullptr && stop->load())
+        {
+            return;
+        }
         const HostFsEntry* item = &listed[i];
         if (item->is_symlink)
         {
@@ -687,7 +692,7 @@ static void sweep_folder(const std::string* folder, uint32_t depth, uint64_t now
         std::string path = join(folder, &item->name);
         if (item->is_directory)
         {
-            sweep_folder(&path, depth + 1, now, busy, kept, removed);
+            sweep_folder(&path, depth + 1, now, busy, kept, removed, stop);
             continue;
         }
         if (!net_share_is_part_name(item->name.c_str()) || path_listed(kept, &path))
@@ -707,12 +712,13 @@ static void sweep_folder(const std::string* folder, uint32_t depth, uint64_t now
 }
 
 uint32_t net_share_sweep_parts(const std::vector<NetShareRoot>* roots, uint64_t now,
-                               const std::vector<std::string>* busy, std::vector<std::string>* kept)
+                               const std::vector<std::string>* busy, std::vector<std::string>* kept,
+                               const std::atomic<bool>* stop)
 {
     uint32_t removed = 0;
     for (size_t i = 0; i < roots->size(); i++)
     {
-        sweep_folder(&(*roots)[i].path, 0, now, busy, kept, &removed);
+        sweep_folder(&(*roots)[i].path, 0, now, busy, kept, &removed, stop);
     }
     return removed;
 }
@@ -807,11 +813,17 @@ bool net_part_sweeper_begin(NetPartSweeper* sweeper, std::chrono::steady_clock::
 }
 
 void net_part_sweeper_finish(NetPartSweeper* sweeper, const std::vector<NetShareRoot>* roots,
-                             std::chrono::steady_clock::time_point now, const std::vector<std::string>* busy)
+                             std::chrono::steady_clock::time_point now, const std::vector<std::string>* busy,
+                             const std::atomic<bool>* stop)
 {
     std::vector<std::string> none;
     std::vector<std::string> kept;
-    net_share_sweep_parts(roots, static_cast<uint64_t>(std::time(nullptr)), busy != nullptr ? busy : &none, &kept);
+    net_share_sweep_parts(roots, static_cast<uint64_t>(std::time(nullptr)), busy != nullptr ? busy : &none, &kept,
+                          stop);
+    if (stop != nullptr && stop->load())
+    {
+        return;
+    }
     sweeper->parts = kept;
     sweeper->swept_at = now;
     sweeper->sweeps++;

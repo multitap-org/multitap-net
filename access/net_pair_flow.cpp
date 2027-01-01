@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "host_log.h"
+#include "monocypher.h"
 
 // --- PAIR A DEVICE ------------------------------------------------------------
 
@@ -203,7 +204,7 @@ void net_pair_try_leave(NetPairTry* t, const NetPairLinkCalls* calls, bool keep_
 static void offer_clear_shown(NetPairOffer* o)
 {
     o->shown = false;
-    std::memset(o->shown_code, 0, sizeof(o->shown_code));
+    crypto_wipe(o->shown_code, sizeof(o->shown_code));
     o->shown_since = 0.0;
 }
 
@@ -215,9 +216,99 @@ static void offer_clear_request(NetPairOffer* o)
     o->request_peer = 0;
     o->request_info = {};
     o->request_signed = false;
-    std::memset(o->request_code, 0, sizeof(o->request_code));
+    crypto_wipe(o->request_code, sizeof(o->request_code));
     o->request_grants = 0;
     o->request_since = 0.0;
+}
+
+// The waiting request at `index` goes; the ones after it keep their order.
+static void waiting_remove(NetPairOffer* o, uint32_t index)
+{
+    for (uint32_t i = index; i + 1 < o->waiting_count; i++)
+    {
+        o->waiting[i] = o->waiting[i + 1];
+    }
+    o->waiting_count--;
+    crypto_wipe(o->waiting[o->waiting_count].event.code, sizeof(o->waiting[o->waiting_count].event.code));
+    o->waiting[o->waiting_count] = {};
+}
+
+// `peer`'s waiting request, or `waiting_count`: none.
+static uint32_t waiting_find(const NetPairOffer* o, uint32_t peer)
+{
+    uint32_t index = 0;
+    while (index < o->waiting_count && o->waiting[index].event.peer != peer)
+    {
+        index++;
+    }
+    return index;
+}
+
+static void waiting_forget(NetPairOffer* o, uint32_t peer)
+{
+    uint32_t index = waiting_find(o, peer);
+    if (index < o->waiting_count)
+    {
+        waiting_remove(o, index);
+    }
+}
+
+// A request while another is up: kept until its turn (the device asks only
+// once, so dropping it would leave its user at TYPE THE CODE with no code
+// anywhere). Again from the same one (a new code): the new one, since when it
+// first came.
+static void waiting_keep(NetPairOffer* o, const NetAccessEvent* event, double now)
+{
+    uint32_t index = waiting_find(o, event->peer);
+    if (index == NET_MAX_WAITING_PEERS)
+    {
+        return;   // the NetAccess lets no more in than that
+    }
+    if (index == o->waiting_count)
+    {
+        o->waiting_count++;
+        o->waiting[index].since = now;
+    }
+    o->waiting[index].event = *event;
+}
+
+// A device asks on this network: the request, one at a time. Asking again from
+// the same peer (a new code after a wrong one) keeps the ticks.
+static void offer_take_request(NetPairOffer* o, const NetAccessEvent* event, double now)
+{
+    if (o->request && o->request_peer != event->peer)
+    {
+        waiting_keep(o, event, now);
+        return;
+    }
+    waiting_forget(o, event->peer);   // (it waited behind a PAIRED WITH and asked again)
+    bool same = o->request;
+    o->request = true;
+    o->request_fresh = true;
+    o->request_retry = event->retry;
+    o->request_peer = event->peer;
+    o->request_info = event->info;
+    o->request_signed = event->signed_build;
+    std::snprintf(o->request_code, sizeof(o->request_code), "%s", event->code);
+    if (!same)
+    {
+        o->request_grants = event->caps;   // the default ticks, until the user changes them
+        o->request_since = now;
+    }
+}
+
+// Once the request up has ended, the next one waiting, if any. Not over PAIRED
+// WITH: its user still ticks what the device just paired may use here.
+static void offer_next_request(NetPairOffer* o)
+{
+    if (o->request || o->done || o->waiting_count == 0)
+    {
+        return;
+    }
+    NetPairWaiting next = o->waiting[0];
+    waiting_remove(o, 0);
+    offer_take_request(o, &next.event, next.since);
+    crypto_wipe(next.event.code, sizeof(next.event.code));
 }
 
 static uint32_t offer_notice(NetPairOffer* o, NetPairNotice notice, double now)
@@ -278,40 +369,22 @@ void net_pair_offer_refuse(NetPairOffer* o, NetAccess* access)
         net_access_refuse_pairing(access, o->request_peer);
     }
     offer_clear_request(o);
+    offer_next_request(o);
 }
 
 void net_pair_offer_end_done(NetPairOffer* o)
 {
     o->done = false;
+    offer_next_request(o);
 }
 
 void net_pair_offer_network_stopped(NetPairOffer* o)
 {
     offer_clear_request(o);
     offer_clear_shown(o);
-}
-
-// A device asks on this network: the request, one at a time (another one asks
-// again on its own once this one is done). Asking again from the same peer
-// (a new code after a wrong one) keeps the ticks.
-static void offer_take_request(NetPairOffer* o, const NetAccessEvent* event, double now)
-{
-    if (o->request && o->request_peer != event->peer)
+    while (o->waiting_count > 0)
     {
-        return;
-    }
-    bool same = o->request;
-    o->request = true;
-    o->request_fresh = true;
-    o->request_retry = event->retry;
-    o->request_peer = event->peer;
-    o->request_info = event->info;
-    o->request_signed = event->signed_build;
-    std::snprintf(o->request_code, sizeof(o->request_code), "%s", event->code);
-    if (!same)
-    {
-        o->request_grants = event->caps;   // the default ticks, until the user changes them
-        o->request_since = now;
+        waiting_remove(o, 0);
     }
 }
 
@@ -362,7 +435,7 @@ static uint32_t offer_shown_gone(NetPairOffer* o, NetPairNotice notice, double n
     return news;
 }
 
-uint32_t net_pair_offer_take(NetPairOffer* o, const NetAccessEvent* event, double now)
+static uint32_t offer_take_event(NetPairOffer* o, const NetAccessEvent* event, double now)
 {
     switch (event->type)
     {
@@ -421,6 +494,18 @@ uint32_t net_pair_offer_take(NetPairOffer* o, const NetAccessEvent* event, doubl
         break;
     }
     return 0;
+}
+
+uint32_t net_pair_offer_take(NetPairOffer* o, const NetAccessEvent* event, double now)
+{
+    if (event->type == NetAccessEventType::closed || event->type == NetAccessEventType::pairing_failed ||
+        event->type == NetAccessEventType::request_expired || event->type == NetAccessEventType::paired)
+    {
+        waiting_forget(o, event->peer);   // it left, or its time ran out, before its turn
+    }
+    uint32_t news = offer_take_event(o, event, now);
+    offer_next_request(o);
+    return news;
 }
 
 // --- Notices --------------------------------------------------------------------

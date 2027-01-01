@@ -282,6 +282,7 @@ struct RtcPeer
 {
     PeerState state = PeerState::free;
     bool      reported = false;   // `disconnected` already given to the caller (a timeout)
+    bool      close_sent = false; // closing: JS was asked (false: the command ring was full, net_rtc_poll asks again)
     double    started = -1.0;
 };
 
@@ -456,11 +457,17 @@ bool net_rtc_signal(NetRtc* rtc, uint32_t index, const uint8_t* data, size_t siz
     return send_command(Command::peer_signal, 0, rtc->id, static_cast<uint8_t>(index), data, size, nullptr, 0);
 }
 
+static void send_peer_close(NetRtc* rtc, uint32_t index)
+{
+    rtc->peers[index].close_sent = send_command(Command::peer_close, 0, rtc->id, static_cast<uint8_t>(index), nullptr, 0,
+                                                nullptr, 0);
+}
+
 static void close_peer(NetRtc* rtc, uint32_t index, bool reported)
 {
     rtc->peers[index].state = PeerState::closing;
     rtc->peers[index].reported = reported;
-    send_command(Command::peer_close, 0, rtc->id, static_cast<uint8_t>(index), nullptr, 0, nullptr, 0);
+    send_peer_close(rtc, index);
 }
 
 bool net_rtc_poll(NetRtc* rtc, NetRtcEvent* event, double now)
@@ -470,6 +477,15 @@ bool net_rtc_poll(NetRtc* rtc, NetRtcEvent* event, double now)
     {
         ring_release(rtc->ring, rtc->release);
         rtc->release = 0;
+    }
+    // Closes that didn't fit in the command ring: without them JS never says
+    // `disconnected`, and the place stays taken.
+    for (uint32_t i = 0; i < NET_RTC_MAX_PEERS; i++)
+    {
+        if (rtc->peers[i].state == PeerState::closing && !rtc->peers[i].close_sent)
+        {
+            send_peer_close(rtc, i);
+        }
     }
     for (;;)
     {

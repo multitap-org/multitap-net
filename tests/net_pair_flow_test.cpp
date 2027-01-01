@@ -611,7 +611,7 @@ static void test_offer_request()
     event = request_event(5, "BOB", "222222222", NET_CAP_GAMEPAD, false);
     check(net_pair_offer_take(&o, &event, 11.0) == 0 && o.request_peer == 2 && !o.request_fresh &&
               std::strcmp(o.request_code, "111111111") == 0,
-          "request: one at a time (another one asks again later)");
+          "request: one at a time (another one waits for its turn)");
 
     event = request_event(2, "ANA", "333333333", NET_CAP_GAMEPAD | NET_CAP_STREAM, true);
     check(net_pair_offer_take(&o, &event, 12.0) == 0 && o.request_fresh && o.request_retry &&
@@ -621,7 +621,8 @@ static void test_offer_request()
 
     event = access_event(NetAccessEventType::closed, 5);
     net_pair_offer_take(&o, &event, 12.5);
-    check(o.request && o.request_peer == 2, "request: another peer's close: still up");
+    check(o.request && o.request_peer == 2 && o.waiting_count == 0,
+          "request: another peer's close: still up, and that one no longer waits");
 
     event = paired_event(2, "ANA", 9, NET_CAP_STREAM);
     event.signed_build = true;
@@ -656,6 +657,78 @@ static void test_offer_request()
     net_pair_offer_take(&o, &event, 18.0);
     net_pair_offer_refuse(&o, nullptr);
     check(!o.request && o.request_code[0] == '\0', "refuse: gone");
+}
+
+// ANA's request (peer 2) up and BOB's (peer 5) waiting behind it.
+static void two_requests(NetPairOffer* o)
+{
+    *o = {};
+    NetAccessEvent event = request_event(2, "ANA", "111111111", NET_CAP_GAMEPAD, false);
+    net_pair_offer_take(o, &event, 10.0);
+    o->request_fresh = false;   // the app raised its window
+    event = request_event(5, "BOB", "222222222", NET_CAP_STREAM, false);
+    net_pair_offer_take(o, &event, 11.0);
+}
+
+static bool bob_is_up(const NetPairOffer* o, const char* code)
+{
+    return o->request && o->request_fresh && o->request_peer == 5 && std::strcmp(o->request_info.name, "BOB") == 0 &&
+           std::strcmp(o->request_code, code) == 0 && o->request_grants == NET_CAP_STREAM && o->request_since == 11.0 &&
+           o->waiting_count == 0 && o->waiting[0].event.code[0] == '\0';
+}
+
+// A second device that asks meanwhile comes up once the first one ended,
+// however it ended: it asks only once, so nothing else would bring it.
+static void test_offer_waiting()
+{
+    NetPairOffer o;
+    two_requests(&o);
+    check(o.request_peer == 2 && o.waiting_count == 1, "waiting: behind the one up");
+    net_pair_offer_refuse(&o, nullptr);
+    check(bob_is_up(&o, "222222222"), "waiting: up after a refusal, with its code, its ticks and since when it asked");
+
+    NetAccessEventType ends[3] = {NetAccessEventType::closed, NetAccessEventType::pairing_failed,
+                                  NetAccessEventType::request_expired};
+    uint32_t news[3] = {0, NET_PAIR_NEWS_NOTICE, NET_PAIR_NEWS_NOTICE};
+    for (int i = 0; i < 3; i++)
+    {
+        two_requests(&o);
+        NetAccessEvent event = access_event(ends[i], 2);
+        check(net_pair_offer_take(&o, &event, 20.0) == news[i] && bob_is_up(&o, "222222222"),
+              "waiting: up after the first left, failed or timed out");
+    }
+
+    // Paired: PAIRED WITH first, for its ticks.
+    two_requests(&o);
+    NetAccessEvent event = paired_event(2, "ANA", 9, NET_CAP_GAMEPAD);
+    check(net_pair_offer_take(&o, &event, 20.0) == NET_PAIR_NEWS_PAIRED && o.done && !o.request && o.waiting_count == 1,
+          "waiting: not over PAIRED WITH");
+    net_pair_offer_end_done(&o);
+    check(!o.done && bob_is_up(&o, "222222222"), "waiting: up once PAIRED WITH is dismissed");
+
+    // A wrong code typed meanwhile: its new code.
+    two_requests(&o);
+    event = request_event(5, "BOB", "333333333", NET_CAP_STREAM, true);
+    net_pair_offer_take(&o, &event, 12.0);
+    check(o.waiting_count == 1, "waiting: the same one again isn't another");
+    net_pair_offer_refuse(&o, nullptr);
+    check(bob_is_up(&o, "333333333") && o.request_retry, "waiting: up with its last code");
+
+    // It left, or its time ran out, before its turn: never shown, no notice.
+    NetAccessEventType gone[2] = {NetAccessEventType::closed, NetAccessEventType::request_expired};
+    for (int i = 0; i < 2; i++)
+    {
+        two_requests(&o);
+        event = access_event(gone[i], 5);
+        check(net_pair_offer_take(&o, &event, 20.0) == 0 && o.request_peer == 2 && o.waiting_count == 0,
+              "waiting: one that left or timed out no longer waits");
+        net_pair_offer_refuse(&o, nullptr);
+        check(!o.request && o.notice == NetPairNotice::none, "waiting: and isn't shown afterwards");
+    }
+
+    two_requests(&o);
+    net_pair_offer_network_stopped(&o);
+    check(!o.request && o.waiting_count == 0 && o.waiting[0].event.code[0] == '\0', "waiting: gone with the network");
 }
 
 // The waits the NetAccess times out, and the codes guessed too often.
@@ -886,6 +959,7 @@ int main(int argc, char** argv)
     test_try_refusals();
     test_try_expire();
     test_offer_request();
+    test_offer_waiting();
     test_offer_ends();
     if (!net_init())
     {

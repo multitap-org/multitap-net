@@ -275,6 +275,20 @@ static std::string today()
 
 // --- identity ---------------------------------------------------------------
 
+// The identity file as read holds the key in hex.
+static void wipe_values(SettingsFile* file)
+{
+    for (size_t i = 0; i < file->sections.size(); i++)
+    {
+        SettingsFileSection* section = &file->sections[i];
+        for (size_t j = 0; j < section->entries.size(); j++)
+        {
+            std::string* value = &section->entries[j].value;
+            crypto_wipe(value->data(), value->size());
+        }
+    }
+}
+
 NetIdentityLoad net_identity_open_file(const char* path, NetKeypair* identity)
 {
     // host_fs_access, not host_fs_exists (save-permission): a key in a folder
@@ -287,11 +301,17 @@ NetIdentityLoad net_identity_open_file(const char* path, NetKeypair* identity)
         if (settings_file_load(&file, path))
         {
             const char* secret_hex = settings_file_get(&file, "", "secret");
-            uint8_t secret[NET_KEY_SIZE];
-            if (secret_hex != nullptr && host_hex_to_bytes(secret_hex, std::strlen(secret_hex), secret, sizeof(secret)))
+            uint8_t secret[NET_KEY_SIZE] = {};
+            bool good = secret_hex != nullptr &&
+                        host_hex_to_bytes(secret_hex, std::strlen(secret_hex), secret, sizeof(secret));
+            if (good)
             {
                 net_keypair_from_secret(identity, secret);
-                crypto_wipe(secret, sizeof(secret));
+            }
+            crypto_wipe(secret, sizeof(secret));
+            wipe_values(&file);
+            if (good)
+            {
                 return NetIdentityLoad::loaded;
             }
         }

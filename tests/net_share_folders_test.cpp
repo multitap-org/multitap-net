@@ -854,6 +854,22 @@ static void test_listing_after_change(Fixture* fixture)
     delete host;
 }
 
+// The client's take once its sweep of old part files, if this begins one, is
+// over (a get waits for it: the engine's worker walks the folders).
+static size_t take_swept(NetShareClient* client, uint8_t* wire, size_t capacity, NetChannel* channel)
+{
+    size_t size = net_share_client_take(client, true, wire, capacity, channel);
+    if (size > 0)
+    {
+        return size;
+    }
+    for (int i = 0; i < 5000 && net_share_engine_task_running(&client->engine); i++)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return net_share_client_take(client, true, wire, capacity, channel);
+}
+
 // A host that never answers: the page or the change ends `failed` after
 // NET_SHARE_REQUEST_TIMEOUT and what waits behind it goes on.
 static void test_client_no_answer(Fixture* fixture)
@@ -912,7 +928,7 @@ static void test_client_listed_size(Fixture* fixture)
     {
         get_ids[i] = net_share_client_copy(&share_client, false, i == 0 ? "roms/gba/Liar.gba" : "roms/gba/Honest.gba",
                                            "roms/x.gba", 10, 0, 0);
-        check(net_share_client_take(&share_client, true, wire, sizeof(wire), &wire_channel) > 0, "the get is asked");
+        check(take_swept(&share_client, wire, sizeof(wire), &wire_channel) > 0, "the get is asked");
         size_t ready = net_share_write_get_ready(wire, sizeof(wire), get_ids[i], NetShareStatus::ok, get_sizes[i], 0);
         check(net_share_client_handle(&share_client, wire, ready), "get_ready is the share's");
         if (i == 0)
@@ -1242,7 +1258,7 @@ static void test_client_disconnect_busy(Fixture* fixture)
     uint8_t wire[NET_LINK_MAX_PAYLOAD];
     NetChannel wire_channel = NetChannel::control;
     uint32_t id = net_share_client_copy(share_client, false, "roms/gba/Busy.gba", "roms/x.gba", 10, 0, 0);
-    net_share_client_take(share_client, true, wire, sizeof(wire), &wire_channel);
+    take_swept(share_client, wire, sizeof(wire), &wire_channel);
     size_t ready = net_share_write_get_ready(wire, sizeof(wire), id, NetShareStatus::ok, 10, 0);
     net_share_client_handle(share_client, wire, ready);
     check(share_client->step == NetShareClientStep::copying, "busy disconnect: copying");
@@ -1337,7 +1353,7 @@ static void test_held_copy(Fixture* fixture)
     uint8_t wire[NET_LINK_MAX_PAYLOAD];
     NetChannel wire_channel = NetChannel::control;
     uint32_t id = net_share_client_copy(share_client, false, "roms/gba/Held.gba", "roms/held.gba", 10, 0, 0);
-    net_share_client_take(share_client, true, wire, sizeof(wire), &wire_channel);
+    take_swept(share_client, wire, sizeof(wire), &wire_channel);
     size_t ready = net_share_write_get_ready(wire, sizeof(wire), id, NetShareStatus::ok, 10, 0);
     net_share_client_handle(share_client, wire, ready);
     check(share_client->step == NetShareClientStep::copying, "held device: copying");
@@ -1704,6 +1720,29 @@ static void test_part_sweeper(Fixture* fixture)
           "sweeper: a lone part over the cap is accepted");
 }
 
+// A walk told to stop (the client stopping) removes nothing more, and leaves
+// the sweeper as it was.
+static void test_part_sweep_stopped(Fixture* fixture)
+{
+    std::string folder = fixture->base + "/sweep-stopped";
+    host_fs_make_directories(folder.c_str());
+    std::string old_part = folder + "/.Old.gba.piccolo-part";
+    write_text(&old_part, "PART");
+    host_fs_set_mtime(old_part.c_str(), static_cast<uint64_t>(std::time(nullptr)) - NET_SHARE_PART_MAX_AGE - 60);
+    std::vector<NetShareRoot> roots(1);
+    roots[0].name = "GAMES";
+    roots[0].path = folder;
+    NetPartSweeper sweeper;
+    net_part_sweeper_folders_changed(&sweeper, &roots);
+    std::atomic<bool> stop{true};
+    net_part_sweeper_finish(&sweeper, &roots, std::chrono::steady_clock::now(), nullptr, &stop);
+    check(host_fs_exists(old_part.c_str()) && sweeper.sweeps == 0 && sweeper.parts.empty(),
+          "sweep stopped: nothing removed, nothing recorded");
+    stop.store(false);
+    net_part_sweeper_finish(&sweeper, &roots, std::chrono::steady_clock::now(), nullptr, &stop);
+    check(!host_fs_exists(old_part.c_str()) && sweeper.sweeps == 1, "sweep not stopped: the old part goes");
+}
+
 static uint32_t sweeps_done(NetShareHost* host)
 {
     std::lock_guard<std::mutex> guard(host->jobs_lock);
@@ -1764,6 +1803,16 @@ static void test_host_parts(Fixture* fixture)
     delete host;
 }
 
+// Keeps the engine's worker until the flag (`user`) goes, as a slow walk does.
+static void hold_worker(void* user)
+{
+    std::atomic<bool>* held = static_cast<std::atomic<bool>*>(user);
+    while (held->load())
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
 // The client: a get from another device is held to the same cap as a put on
 // our host: the parts in our folders, swept on the first get, plus the new one;
 // a lone part over the cap still goes.
@@ -1791,11 +1840,36 @@ static void test_client_parts(Fixture* fixture)
     NetChannel wire_channel = NetChannel::control;
     NetShareClient* client = new NetShareClient();
     net_share_client_start(client, &folders);
+
+    // The walk isn't on this thread: with the engine's worker held (its lock,
+    // as the walk begins), the take returns and the get waits in the queue.
+    net_share_client_copy(client, false, local.c_str(), "roms/wait.gba", 1000, 0, 0);
+    std::atomic<bool> worker_held{true};
+    net_share_engine_run_task(&client->engine, hold_worker, &worker_held);
+    check(net_share_client_take(client, true, wire, sizeof(wire), &wire_channel) == 0 && client->queue.size() == 1 &&
+              client->sweeper.sweeps == 0 && host_fs_exists(old_part.c_str()),
+          "client sweep: while the worker is busy, the take returns and the get waits");
+    net_share_client_cancel(client);
+    check(client->queue.empty(), "client sweep: a get waiting can be cancelled");
+    worker_held.store(false);
+    for (int i = 0; i < 5000 && net_share_engine_task_running(&client->engine); i++)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    // A put reads our files: it needs no sweep.
+    std::string ours = games + "/Ours.gba";
+    std::string ours_virtual = root + "/Ours.gba";
+    write_text(&ours, "OURS");
+    net_share_client_copy(client, true, ours_virtual.c_str(), "roms/ours.gba", 0, 0, 0);
+    check(net_share_client_take(client, true, wire, sizeof(wire), &wire_channel) > 0 && client->sweeper.sweeps == 0,
+          "client sweep: a put is asked at once, nothing swept");
+    net_share_client_cancel(client);
+    net_share_client_take(client, true, wire, sizeof(wire), &wire_channel);   // its cancel
+    client->done.clear();
     if (big_made)
     {
         net_share_client_copy(client, false, local.c_str(), "roms/x.gba", 1000, 0, 0);
-        check(net_share_client_take(client, true, wire, sizeof(wire), &wire_channel) == 0,
-              "client cap: nothing is asked");
+        check(take_swept(client, wire, sizeof(wire), &wire_channel) == 0, "client cap: nothing is asked");
         check(client->done.size() == 1 && client->done[0].status == NetShareStatus::no_space,
               "client cap: a get passing the cap with the parts there ends no_space");
         check(!host_fs_exists(old_part.c_str()) && client->sweeper.sweeps == 1,
@@ -1810,8 +1884,8 @@ static void test_client_parts(Fixture* fixture)
     uint64_t free_bytes = 0;
     bool room = host_fs_free_space(games.c_str(), &free_bytes) && free_bytes > huge + huge / 4;
     uint32_t id = net_share_client_copy(client, false, local.c_str(), "roms/x.gba", room ? huge : 1000, 0, 0);
-    check(net_share_client_take(client, true, wire, sizeof(wire), &wire_channel) > 0 &&
-              client->step == NetShareClientStep::asked && client->current.id == id,
+    check(take_swept(client, wire, sizeof(wire), &wire_channel) > 0 && client->step == NetShareClientStep::asked &&
+              client->current.id == id,
           "client cap: alone (no other part), the get is asked even over the cap");
     check(!host_fs_exists(old_part.c_str()), "client cap: the old part is gone");
     net_share_client_disconnected(client);
@@ -1855,6 +1929,7 @@ int main(int argc, char** argv)
     test_part_sweep(&fixture);
     test_parts_cap(&fixture);
     test_part_sweeper(&fixture);
+    test_part_sweep_stopped(&fixture);
     test_host_parts(&fixture);
     test_client_parts(&fixture);
     test_link_presence(&fixture);

@@ -44,7 +44,7 @@ constexpr uint64_t NET_SHARE_PROGRESS_STEP = 4 * NET_SHARE_CHUNK;               
 // A copy where nothing moves for this long ends `timed_out` (a device that
 // asked for a copy and went quiet held one of the host's engines, and its part
 // file, until it disconnected). "Moves": a copy message arrives from the other
-// side, we send one, or our worker reads or writes the file. A copy held back
+// side, we send one, or our worker reads, writes or hashes the file. A copy held back
 // on purpose (the host plays remotely, so its chunks wait) is not idle: the
 // host counts the hold as moving and tells the device so (NET_SHARE_HOLD_PING,
 // net_share_host.h; net_share_engine_hold). The client counts this; the host
@@ -66,12 +66,17 @@ struct NetShareSlot
     bool     full = false;   // holds bytes the other thread hasn't taken yet
 };
 
+// Other disk work for the worker, between copies (net_share_engine_run_task).
+typedef void (*NetShareEngineTask)(void* user);
+
 struct NetShareEngine
 {
     std::mutex              lock;
     std::condition_variable wake;    // the worker waits on it
     std::thread             worker;
     bool                    quit = false;
+    NetShareEngineTask      task = nullptr;   // asked for or running (nullptr: none)
+    void*                   task_user = nullptr;
 
     std::vector<uint8_t>      storage;   // NET_SHARE_RING_SLOTS * NET_SHARE_CHUNK
     std::vector<NetShareSlot> slots;
@@ -106,7 +111,8 @@ struct NetShareEngine
     bool           why_sent = false;                // ours told, before the result or cancel
 
     // The idle timeout (net_share_engine_check_idle): `activity` counts what
-    // moved on the network thread's side; `idle_mark` is it plus `disk` when
+    // moved on the network thread's side, and the bytes of a resumed part as
+    // the worker hashes them; `idle_mark` is it plus `disk` when
     // `idle_since` (net_seconds(), -1 = not looked at yet) was taken.
     uint64_t activity = 0;
     uint64_t idle_mark = 0;
@@ -115,10 +121,17 @@ struct NetShareEngine
 
 // The worker thread and the ring. Call once.
 void net_share_engine_start(NetShareEngine* engine);
-// Cancels what runs and joins the worker.
+// Cancels what runs (a receiver keeps its part file) and joins the worker. A
+// task (below) is waited for: whoever gave it stops it first.
 void net_share_engine_stop(NetShareEngine* engine);
 
-// A copy begins (false while another hasn't been cleared). Sender: `path`
+// Runs `task(user)` once on the worker, without the engine's lock; no copy
+// begins until it ended. One at a time, and only with no copy begun.
+void net_share_engine_run_task(NetShareEngine* engine, NetShareEngineTask task, void* user);
+// A task was given and hasn't ended. Once false, what it wrote can be read.
+bool net_share_engine_task_running(NetShareEngine* engine);
+
+// A copy begins (false while another hasn't been cleared, or a task runs). Sender: `path`
 // from `offset` (what the receiver already has). Receiver: into `part`
 // (net_share_begin_put), which already holds `offset` bytes, renamed over
 // `target` with `mtime` once the whole file is there and its hash matches.
