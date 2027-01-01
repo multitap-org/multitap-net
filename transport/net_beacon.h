@@ -102,7 +102,9 @@ struct NetBeaconServer
     double   next_register = 0.0;
     double   last_heard = -1.0;         // net_seconds() of the last valid reply, -1 = never
     double   first_sent = -1.0;
-    bool     registered = false;        // the last REGISTERED accepted every id
+    bool     registered = false;        // the last round's REGISTEREDs accepted every id
+    uint32_t unanswered = 0;            // REGISTERs of this round with no reply yet
+    size_t   accepted = 0;              // ids its replies accepted
     NetAddress observed;                // BOUND from the primary port: how the server sees us
     NetAddress observed_secondary;      // BOUND from the secondary port
     bool     has_observed = false;

@@ -475,6 +475,55 @@ static void test_never_ourselves(const std::string& dir)
     beacon_server_destroy(&world.server);
 }
 
+// A server's answer to one REGISTER, fed by hand.
+static void hear_registered(NetBeaconHost* beacon, NetHost* host, NetAddress server, uint8_t accepted, double now)
+{
+    BeaconMessage reply;
+    reply.type = BeaconType::REGISTERED_REPLY;
+    reply.nonce = beacon->servers[0].nonce;
+    reply.id_count = accepted;
+    check(net_beacon_host_receive(beacon, host, &reply, server, now), "REGISTERED taken");
+}
+
+// More ids than one REGISTER holds: registered only once the server took all
+// of them, whichever of its answers came last.
+static void test_many_ids()
+{
+    NetHost host;
+    check(net_host_create_client(&host), "client socket (many ids)");
+    NetAddress server;
+    net_address_from_text("127.0.0.1", 9, &server);
+    BeaconId ids[BEACON_MAX_IDS + 1];
+    for (uint32_t i = 0; i <= BEACON_MAX_IDS; i++)
+    {
+        ids[i].bytes[0] = static_cast<uint8_t>(i + 1);
+    }
+    NetBeaconHost beacon;
+    net_beacon_host_set_servers(&beacon, &server, 1);
+    net_beacon_host_set_ids(&beacon, ids, BEACON_MAX_IDS + 1);
+    net_beacon_host_update(&beacon, &host, 1.0);
+    BeaconMessage cookie;
+    cookie.type = BeaconType::COOKIE;
+    cookie.nonce = beacon.servers[0].nonce;
+    check(net_beacon_host_receive(&beacon, &host, &cookie, server, 1.1), "COOKIE taken");
+
+    hear_registered(&beacon, &host, server, 0, 1.2);
+    hear_registered(&beacon, &host, server, 1, 1.3);
+    check(!beacon.servers[0].registered, "the first ids refused, the last taken: not registered");
+
+    net_beacon_host_update(&beacon, &host, 30.0);
+    hear_registered(&beacon, &host, server, BEACON_MAX_IDS, 30.1);
+    check(!beacon.servers[0].registered, "half the answers: not yet");
+    hear_registered(&beacon, &host, server, 1, 30.2);
+    check(beacon.servers[0].registered, "every id taken: registered");
+
+    net_beacon_host_update(&beacon, &host, 60.0);
+    hear_registered(&beacon, &host, server, 1, 60.1);
+    hear_registered(&beacon, &host, server, 0, 60.2);
+    check(!beacon.servers[0].registered, "refused later: no longer");
+    net_host_destroy(&host);
+}
+
 // Andrés, 2026-12-29: a guest that left a room while it met (CANCEL, never
 // refused) and opened a link again got "couldn't be joined" each time: the
 // client kept its old state. Stopped and created again, it joins.
@@ -512,6 +561,7 @@ int main(int argc, char** argv)
     }
     test_peer_reflexive();
     test_meeting_ids();
+    test_many_ids();
     test_join_again_after_stop();
     test_end_to_end(argv[1]);
     test_never_ourselves(argv[1]);

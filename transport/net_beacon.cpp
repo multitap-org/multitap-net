@@ -249,6 +249,8 @@ static NetAddress secondary_of(NetAddress primary)
 static void send_registers(NetBeaconHost* beacon, NetHost* host, NetBeaconServer* server)
 {
     size_t total = beacon->ids.size();
+    server->unanswered = 0;
+    server->accepted = 0;
     for (size_t first = 0; first < total; first += BEACON_MAX_IDS)
     {
         BeaconMessage message;
@@ -265,6 +267,7 @@ static void send_registers(NetBeaconHost* beacon, NetHost* host, NetBeaconServer
             message.ids[i] = beacon->ids[first + i];
         }
         send_message(host, server->address, &message);
+        server->unanswered++;
         if (!server->has_cookie)
         {
             break;
@@ -398,15 +401,23 @@ bool net_beacon_host_receive(NetBeaconHost* beacon, NetHost* host, const BeaconM
         }
         std::memcpy(server->cookie, message->cookie, BEACON_COOKIE_SIZE);   // a fresh one for the next round
         server->has_cookie = true;
-        if (!server->registered)
-        {
-            host_log(LogLevel::info, "Network: beacon has our %u meeting id(s)",
-                     static_cast<unsigned>(beacon->ids.size()));
-        }
-        // One REGISTERED per REGISTER; any refusal (server full, our limit) shows.
-        server->registered = message->id_count > 0;
         server->last_heard = now;
-        server->next_register = now + NET_BEACON_REGISTER_SECONDS;
+        // One REGISTERED per REGISTER, each with how many of its ids it took:
+        // the round is judged once all came (one lost: start_round's own time
+        // stays), so any refusal (server full, our limit) shows.
+        server->accepted += message->id_count;
+        server->unanswered -= server->unanswered > 0 ? 1 : 0;
+        if (server->unanswered == 0)
+        {
+            bool all = server->accepted >= beacon->ids.size();
+            if (all && !server->registered)
+            {
+                host_log(LogLevel::info, "Network: beacon has our %u meeting id(s)",
+                         static_cast<unsigned>(beacon->ids.size()));
+            }
+            server->registered = all;
+            server->next_register = now + NET_BEACON_REGISTER_SECONDS;
+        }
         return true;
     case BeaconType::INTRO:
         if (secondary || !host_knows_id(beacon, &message->ids[0]))
