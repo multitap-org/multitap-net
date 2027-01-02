@@ -669,8 +669,7 @@ static void pump_copy(NetShareHost* share, NetShareHostCopy* copy, NetAccess* ac
     hold_copy(share, copy, access, streaming);
     if (net_share_engine_check_idle(&copy->engine, net_seconds(), NET_SHARE_IDLE_TIMEOUT + NET_SHARE_HOST_IDLE_GRACE))
     {
-        host_log(LogLevel::warning, "Network: share: copy %u stalled for %.0f s, stopped (timed out)",
-                 copy->engine.id, NET_SHARE_IDLE_TIMEOUT + NET_SHARE_HOST_IDLE_GRACE);
+        host_log(LogLevel::warning, "Network: share: copy %u stalled, stopped (timed out)", copy->engine.id);
     }
     for (;;)
     {

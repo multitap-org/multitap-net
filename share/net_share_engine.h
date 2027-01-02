@@ -50,7 +50,15 @@ constexpr uint64_t NET_SHARE_PROGRESS_STEP = 4 * NET_SHARE_CHUNK;               
 // net_share_host.h; net_share_engine_hold). The client counts this; the host
 // waits NET_SHARE_HOST_IDLE_GRACE longer (net_share_host.h), so while the
 // device is there it is the one that says TIMED OUT and tells the host.
+//
+// A resumed copy has longer until the other side's first answer (a chunk, its
+// progress or its end). Each side first hashes the part already there and
+// sends nothing meanwhile, so the one with the faster disk would give up on
+// the other: it also waits what a slow disk takes to read that part. From that
+// answer on the limit is the usual one. A lost connection ends the copy at
+// once, as always.
 constexpr double NET_SHARE_IDLE_TIMEOUT = 60.0;   // seconds
+constexpr double NET_SHARE_SLOW_DISK = 4.0 * 1024.0 * 1024.0;   // bytes per second
 
 enum class NetShareRole : uint8_t
 {
@@ -94,6 +102,7 @@ struct NetShareEngine
     bool         started = false; // the worker picked the copy up
     bool         worker_busy = false;
     bool         cancelled = false;
+    bool         answered = false;   // the other side's first chunk, progress or end came
 
     uint64_t disk = 0;       // sender: read into the ring; receiver: written to the part file
     uint64_t moved = 0;      // sender: handed to the network; receiver: accepted from it
@@ -165,7 +174,8 @@ bool net_share_engine_on_why(NetShareEngine* engine, uint32_t id, NetShareReason
 bool net_share_engine_handle(NetShareEngine* engine, const uint8_t* data, size_t size, uint32_t* id, bool* broken);
 
 // Ends the copy `timed_out` when nothing moved (NET_SHARE_IDLE_TIMEOUT) for
-// `limit` seconds up to `now` (net_seconds()). True the one time it ends it:
+// `limit` seconds up to `now` (net_seconds()), longer until a resumed copy's
+// first answer (NET_SHARE_SLOW_DISK). True the one time it ends it:
 // the next take gives the cancel that tells the other side. Call it on each
 // pump while a copy runs; a receiver keeps its part file.
 bool net_share_engine_check_idle(NetShareEngine* engine, double now, double limit);

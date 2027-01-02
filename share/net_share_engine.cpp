@@ -331,6 +331,7 @@ static void reset(NetShareEngine* engine)
     engine->start = 0;
     engine->started = false;
     engine->cancelled = false;
+    engine->answered = false;
     engine->disk = 0;
     engine->moved = 0;
     engine->acked = 0;
@@ -530,6 +531,7 @@ bool net_share_engine_on_chunk(NetShareEngine* engine, uint32_t id, uint64_t off
     slot->full = true;
     engine->fill_index = (engine->fill_index + 1) % NET_SHARE_RING_SLOTS;
     engine->moved += count;
+    engine->answered = true;
     engine->activity++;
     engine->wake.notify_all();
     return true;
@@ -550,6 +552,7 @@ bool net_share_engine_on_progress(NetShareEngine* engine, uint32_t id, uint64_t 
     {
         engine->acked = received;
     }
+    engine->answered = true;
     engine->activity++;
     return true;
 }
@@ -571,6 +574,7 @@ bool net_share_engine_on_end(NetShareEngine* engine, uint32_t id, const uint8_t*
     }
     std::memcpy(engine->expected, hash, NET_SHARE_HASH_SIZE);
     engine->end_received = true;
+    engine->answered = true;
     engine->activity++;
     engine->wake.notify_all();
     return true;
@@ -676,7 +680,9 @@ bool net_share_engine_check_idle(NetShareEngine* engine, double now, double limi
             engine->idle_since = now;
             return false;
         }
-        if (now - engine->idle_since < limit)
+        // The other side may still be hashing the part of a resumed copy.
+        double hashing = engine->answered ? 0.0 : static_cast<double>(engine->start) / NET_SHARE_SLOW_DISK;
+        if (now - engine->idle_since < limit + hashing)
         {
             return false;
         }

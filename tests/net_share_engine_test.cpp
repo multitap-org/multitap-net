@@ -9,7 +9,8 @@
 // copy where nothing moves for the idle limit ends `timed_out` on the side
 // that counts it, which then cancels the other (and anything moving restarts
 // the count, and so does a hold: net_share_engine_hold); the part a resumed
-// copy hashes first counts as moving, and hashing it stops at once.
+// copy hashes first counts as moving, and hashing it stops at once; a resumed
+// copy waits longer for a slow other side, until its first answer.
 //
 // Usage: multitap_net_share_engine_test <scratch folder>
 // Exit code 0 = all checks passed. Each failure is printed.
@@ -561,6 +562,54 @@ int main(int argc, char** argv)
         net_share_engine_cancel(&receiver);
         clear_both(&sender, &receiver);
         net_share_discard_put(part.c_str());
+    }
+
+    // A resumed copy: the other side may still be hashing the part on a slow
+    // disk, so it has longer, but only until it answers. Each side alone: the
+    // other never sends anything here.
+    {
+        uint64_t size = 1024 * 1024;
+        uint64_t start = size - 2 * NET_SHARE_CHUNK;
+        double longer = NET_SHARE_IDLE_TIMEOUT + static_cast<double>(start) / NET_SHARE_SLOW_DISK;
+        std::string source = local + "/slow.bin";
+        make_file(&source, static_cast<size_t>(size), 8);
+        check(net_share_engine_send(&sender, 15, source.c_str(), size, start), "slow peer: the sender begins");
+        std::vector<uint8_t> message(NET_SHARE_CHUNK + 64);
+        for (int wait = 0; wait < 5000 && sender.moved < size; wait++)
+        {
+            net_share_engine_take(&sender, true, message.data(), message.size());
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        check(sender.moved == size, "slow peer: the sender sent all it may");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        net_share_engine_take(&sender, true, message.data(), message.size());   // the end
+        check(!net_share_engine_check_idle(&sender, 1000.0, NET_SHARE_IDLE_TIMEOUT), "slow peer: the count starts");
+        check(!net_share_engine_check_idle(&sender, 1000.0 + NET_SHARE_IDLE_TIMEOUT, NET_SHARE_IDLE_TIMEOUT),
+              "slow peer: the sender waits longer for the first progress");
+        check(net_share_engine_on_progress(&sender, 15, start + NET_SHARE_CHUNK), "slow peer: progress");
+        check(!net_share_engine_check_idle(&sender, 2000.0, NET_SHARE_IDLE_TIMEOUT), "slow peer: the count starts again");
+        check(net_share_engine_check_idle(&sender, 2000.0 + NET_SHARE_IDLE_TIMEOUT, NET_SHARE_IDLE_TIMEOUT),
+              "slow peer: after the first progress, the usual limit");
+
+        target = games + "/slow.bin";
+        part = net_share_part_path(target.c_str());
+        make_file(&part, static_cast<size_t>(start), 8);
+        check(net_share_engine_receive(&receiver, 15, part.c_str(), target.c_str(), size, 0, start),
+              "slow peer: the receiver begins");
+        for (int wait = 0; wait < 5000 && receiver.activity < start; wait++)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        check(!net_share_engine_check_idle(&receiver, 1000.0, NET_SHARE_IDLE_TIMEOUT), "slow peer: the count starts");
+        check(!net_share_engine_check_idle(&receiver, 1000.0 + NET_SHARE_IDLE_TIMEOUT, NET_SHARE_IDLE_TIMEOUT),
+              "slow peer: the receiver waits longer for the first chunk");
+        check(net_share_engine_check_idle(&receiver, 1000.0 + longer, NET_SHARE_IDLE_TIMEOUT),
+              "slow peer: but not for ever");
+        net_share_engine_cancel(&sender);
+        net_share_engine_cancel(&receiver);
+        clear_both(&sender, &receiver);
+        net_share_discard_put(part.c_str());
+        host_fs_remove_file(source.c_str());
     }
 
 #if !defined(_WIN32)
